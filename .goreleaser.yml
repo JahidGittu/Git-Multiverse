@@ -62,7 +62,7 @@ archives:
     format_overrides:
       - goos: windows
         format: zip
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: "GitMultiverse-{{ if eq .Os \"darwin\" }}macOS{{ else }}{{ title .Os }}{{ end }}-{{ .Arch }}-{{ .Version }}"
     files:
       - LICENSE*
       - README.md
