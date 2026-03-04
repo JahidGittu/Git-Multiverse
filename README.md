@@ -1,35 +1,80 @@
 # GitMultiverse
 
-**Your complete Git workflow manager** — From clone to commit, one tool handles it all.
+**One tool for your entire Git workflow** — accounts, clones, commits, rules, hooks, backups.
 
-> Stop juggling accounts. Start shipping with confidence.
+> Stop switching identities manually. Start shipping with confidence.
 
 ---
 
-## In One Sentence
+## Table of Contents
 
-GitMultiverse manages your **whole Git workflow** — accounts, clones, commits, rules, hooks, and backups — so you never push with the wrong identity again.
+1. [What is GitMultiverse?](#what-is-gitmultiverse)
+2. [The Problem](#the-problem)
+3. [The Solution](#the-solution)
+4. [Quick Start](#quick-start)
+5. [Installation](#installation)
+6. [First Steps](#first-steps)
+7. [All CLI Commands](#all-cli-commands)
+8. [All Features](#all-features)
+9. [Desktop App](#desktop-app)
+10. [GitHub Action (CI)](#github-action-ci)
+11. [Build from Source](#build-from-source)
+12. [Tech Stack](#tech-stack)
+13. [Project Structure](#project-structure)
+14. [How It Works](#how-it-works)
+15. [Troubleshooting](#troubleshooting)
+16. [License](#license)
 
 ---
 
 ## What is GitMultiverse?
 
-GitMultiverse **manages your entire Git workflow**, not just accounts. It handles:
+GitMultiverse manages your **complete Git workflow**, not just accounts. It handles:
 
-- **Cloning** — Pick the right identity before you clone
-- **Identity** — Switch name, email, SSH key, GPG in one command
-- **Commits** — Fix wrong authors, rename messages, re-author in bulk
-- **Rules** — Auto-apply the right identity when you enter a folder
-- **Hooks** — Block commits that use the wrong identity
-- **Backup** — Export and restore everything when you change machines
+| Area | What It Does |
+|------|--------------|
+| **Accounts** | Add, switch, and manage multiple Git identities (work, personal, open source) |
+| **Cloning** | Clone repos with the correct identity already configured |
+| **Identity** | One command sets name, email, SSH key, and GPG signing |
+| **Rules** | Auto-apply the right identity when you enter a folder |
+| **Commits** | Fix wrong authors, rename messages, re-author in bulk |
+| **Hooks** | Block commits that use the wrong identity |
+| **Backup** | Export and restore your setup when you change machines |
+| **Health** | Diagnose and fix Git, SSH, and PATH issues |
 
-One tool. One flow. No more mistakes.
+**One tool. One flow. No more mistakes.**
+
+---
+
+## The Problem
+
+If you use multiple Git accounts (work, personal, open source), you face:
+
+- **Wrong identity commits** — You forget to switch and push with the wrong email. Your contribution graph breaks. Credentials can leak.
+- **Manual work** — You run `git config user.email`, `user.name`, `ssh-add`, `ssh-add -D` over and over.
+- **No automation** — Bash aliases break. Scripts don’t work on all systems.
+- **Low visibility** — You can’t easily see which identity is active before you commit.
+- **Directory chaos** — `~/work/` and `~/personal/` need different identities. Manual switching fails.
+
+---
+
+## The Solution
+
+GitMultiverse fixes this:
+
+| Task | Manual Way | With GitMultiverse |
+|------|------------|--------------------|
+| Switch identity | Run several git config + ssh-add commands | `gitm use work` |
+| Clone a repo | Clone, then configure manually | `gitm clone url` — auto-configured |
+| Fix wrong commit | Manual rebase, easy to break | `gitm fix --apply` |
+| Check active identity | Dig through git config | `gitm status` |
+| Per-folder identity | Complex `includeIf` in .gitconfig | `gitm rule add --dir ~/work --account work` |
 
 ---
 
 ## Quick Start
 
-**Install (pick one):**
+**1. Install** (pick one):
 
 ```bash
 # Windows — Scoop
@@ -43,197 +88,226 @@ brew install gitmultiverse
 # Any platform — Go
 go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest
 
-# Windows — Download MSI
+# Windows — Download MSI (double-click to install)
 # https://github.com/JahidGittu/Git-Multiverse/releases
 ```
 
-**First steps:**
+**2. Add accounts and switch:**
 
 ```bash
-# 1. Add your work account
 gitm account add --name work --email you@company.com --username you --provider github
-
-# 2. Add your personal account
 gitm account add --name personal --email you@gmail.com --username you --provider github
-
-# 3. Switch when you need to
-gitm use work          # Use work identity in this repo
-gitm use personal      # Use personal identity
-
-# 4. Check what’s active
+gitm use work
 gitm status
 ```
 
 ---
 
-## Why GitMultiverse?
+## Installation
 
-### The Problem
+| Method | Command |
+|--------|---------|
+| **Scoop (Windows)** | `scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket` then `scoop install gitmultiverse` |
+| **Homebrew (macOS/Linux)** | `brew tap JahidGittu/homebrew-tap` then `brew install gitmultiverse` |
+| **Go** | `go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest` |
+| **Windows MSI** | [Download from Releases](https://github.com/JahidGittu/Git-Multiverse/releases) |
+| **Linux .deb/.rpm/.apk** | Download from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases) |
+| **Shell script (macOS/Linux)** | `curl -fsSL https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.sh \| bash` |
+| **PowerShell (Windows)** | `irm https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.ps1 \| iex` |
 
-You have work repos, personal repos, and open-source repos. Each needs a different:
-- Name and email
-- SSH key
-- GPG key (if you sign commits)
-
-**Without GitMultiverse:**
-- You forget to switch → push with wrong email
-- You juggle `ssh-add` and `git config` all day
-- Scripts and aliases break or don’t work everywhere
-- You can’t easily see which identity is active
-
-### The Solution
-
-**GitMultiverse does it for you:**
-
-| Task | Before | With GitMultiverse |
-|------|--------|---------------------|
-| Switch identity | Several `git config` + `ssh-add` | `gitm use work` |
-| Clone a repo | Clone, then configure | `gitm clone url` — auto-configured |
-| Fix wrong commit | Manual rebase, easy to mess up | `gitm fix --apply` |
-| Know active identity | Check git config | `gitm status` |
-| Different identity per folder | Complex `includeIf` setup | `gitm rule add --dir ~/work --account work` |
+**Requirements:** Git 2.x+ must be installed. No Go or Node needed for end users.
 
 ---
 
-## What Can You Do?
-
-### 1. Manage Your Git Accounts
-
-Add, list, update, and switch between accounts.
+## First Steps
 
 ```bash
+# 1. Add accounts
 gitm account add --name work --email you@company.com --username you --provider github
-gitm account list
-gitm use work
-```
+gitm account add --name personal --email you@gmail.com --username you --provider github
 
-### 2. Clone Repos With the Right Identity
+# 2. Switch identity
+gitm use work          # Use work identity in this repo
+gitm use personal      # Use personal identity
 
-Clone and configure in one step.
+# 3. Check what's active
+gitm status
 
-```bash
+# 4. Clone with right identity
 gitm clone https://github.com/company/repo
-gitm clone https://github.com/you/personal-project --auto-rule   # Also add folder rule
-```
 
-### 3. Auto-Switch by Folder
-
-Set a rule so when you `cd` into `~/work`, work identity applies automatically.
-
-```bash
+# 5. Set folder rule (auto-switch when you cd into ~/work)
 gitm rule add --dir ~/work --account work
-gitm rule add --dir ~/personal --account personal
-gitm rule list
-```
-
-### 4. Fix Wrong-Identity Commits
-
-Find and fix commits that used the wrong email — before you push.
-
-```bash
-gitm fix              # See what’s wrong
-gitm fix --apply      # Fix unpushed commits
-```
-
-### 5. Manage Commits
-
-View, rename, and change authors on commits.
-
-```bash
-gitm commit list
-gitm commit rename <hash> --message "Better message"
-gitm commit reauth <hash> --name "You" --email "correct@email.com"
-```
-
-### 6. Backup and Restore
-
-Move your setup to a new computer.
-
-```bash
-gitm backup --output backup.json
-# On new machine:
-gitm restore --input backup.json
-```
-
-### 7. Health Check
-
-Diagnose Git, SSH, and PATH issues.
-
-```bash
-gitm doctor
-```
-
-### 8. Block Bad Commits
-
-Install a hook so wrong-identity commits are blocked.
-
-```bash
-gitm hook install
 ```
 
 ---
 
-## All Commands (Simple List)
+## All CLI Commands
 
-| Command | What it does |
-|---------|--------------|
-| `gitm account add` | Add a Git account |
-| `gitm account list` | Show all accounts |
-| `gitm use <name>` | Switch to this account |
-| `gitm status` | Show current identity |
-| `gitm clone <url>` | Clone with right account |
-| `gitm rule add` | Auto-use account in a folder |
-| `gitm rule list` | Show all rules |
+### Accounts & Identity
+
+| Command | Description |
+|---------|-------------|
+| `gitm account add` | Add a new Git account |
+| `gitm account list` | List all accounts |
+| `gitm account update [id]` | Update an account |
+| `gitm account delete [id]` | Delete an account |
+| `gitm account set-default [id]` | Set default account |
+| `gitm use <name>` | Switch identity in current repo |
+| `gitm use <name> --global` | Switch identity globally |
+| `gitm use <name> --dir <path>` | Switch identity for a directory |
+| `gitm status` | Show current identity and system status |
+
+### Clone & Detect
+
+| Command | Description |
+|---------|-------------|
+| `gitm clone <url> [path]` | Clone with correct account |
+| `gitm clone <url> --auto-rule` | Clone and add folder rule |
+| `gitm detect <url>` | See which account would be used for a URL |
+
+### Directory Rules
+
+| Command | Description |
+|---------|-------------|
+| `gitm rule add --dir <path> --account <name>` | Auto-apply account in folder |
+| `gitm rule list` | List all rules |
+| `gitm rule remove --dir <path>` | Remove a rule |
+
+### Commits & Fix Identity
+
+| Command | Description |
+|---------|-------------|
 | `gitm fix` | Find wrong-identity commits |
-| `gitm fix --apply` | Fix them |
-| `gitm commit list` | List recent commits |
-| `gitm commit reauth` | Change commit author |
-| `gitm backup` | Export your setup |
-| `gitm restore` | Import your setup |
-| `gitm doctor` | Fix Git/SSH issues |
-| `gitm scan` | Check repos for problems |
-| `gitm report` | Identity health report |
-| `gitm auth github` | Import from GitHub |
-| `gitm ssh-key generate` | Create SSH key |
-| `gitm hook install` | Install pre-commit hook |
+| `gitm fix --apply` | Rewrite unpushed commits |
+| `gitm fix --last N` | Check last N commits |
+| `gitm commit list` | List commits with authors |
+| `gitm commit rename <hash> --message "..."` | Rename commit message |
+| `gitm commit reauth <hash> --name X --email Y` | Change author of one commit |
+| `gitm commit reauth-all --old-email X --name Y --email Z` | Bulk re-author |
+
+### OAuth & Import
+
+| Command | Description |
+|---------|-------------|
+| `gitm auth github --token ghp_xxx` | Import from GitHub |
+| `gitm auth gitlab --token glpat_xxx` | Import from GitLab |
+
+### SSH Keys
+
+| Command | Description |
+|---------|-------------|
+| `gitm ssh-key generate` | Generate new SSH key |
+| `gitm ssh-key add` | Add existing key |
+| `gitm ssh-key list` | List keys |
+| `gitm ssh-key delete [id]` | Delete key |
+| `gitm ssh-key show [id]` | Show key details |
+
+### Backup & Restore
+
+| Command | Description |
+|---------|-------------|
+| `gitm backup --output <file>` | Export all data |
+| `gitm backup --include-keys --password X --output <file>` | Export with encrypted SSH keys |
+| `gitm restore --input <file>` | Restore from backup |
+
+### System & Tools
+
+| Command | Description |
+|---------|-------------|
+| `gitm doctor` | Diagnose and fix Git/SSH/PATH |
+| `gitm scan [path]` | Scan repos for identity issues |
+| `gitm report [path]` | Identity health report (text or JSON) |
+| `gitm init` | Init repo and select identity |
+| `gitm prompt` | Show current identity for shell |
+| `gitm prompt --install bash` | Install bash integration |
+| `gitm prompt --install zsh` | Install zsh integration |
+| `gitm prompt --install powershell` | Install PowerShell integration |
+| `gitm hook install` | Install pre-commit identity hook |
+| `gitm hook remove` | Remove hook |
+| `gitm install` | Install git-interceptor |
+| `gitm uninstall` | Uninstall git-interceptor |
+
+### Shortcuts
+
+| Full | Short |
+|------|-------|
+| `account` | `acc` |
+| `ssh-key` | `key` |
+| `delete` | `del` |
+| `remove-user` | `rm-user` |
+| `reword` | `rename` |
+| `reauthor` | `reauth` |
 
 ---
 
-## Desktop App (Windows)
+## All Features
 
-GitMultiverse has a **Windows desktop app** with a nice interface:
+| Feature | What It Does |
+|---------|--------------|
+| **Profile Switcher** | One command sets name, email, SSH key, GPG |
+| **Directory Rules** | Auto-apply identity based on folder |
+| **Smart Clone** | Clone URL → auto-detect and configure account |
+| **Commit Fixer** | Find and rewrite wrong-identity commits |
+| **Commit Manager** | List, rename, re-author commits |
+| **OAuth Import** | Import from GitHub/GitLab |
+| **Backup/Restore** | Export/import with optional encrypted keys |
+| **Config Doctor** | Diagnose Git, SSH, PATH |
+| **Git Interceptor** | Wraps `git clone`/`git init` with identity setup |
+| **Shell Prompt** | Show identity in Bash/Zsh/PowerShell/Starship |
+| **Pre-commit Hook** | Block wrong-identity commits |
+| **Repo Scanner** | Find repos and check identity |
+| **Health Report** | `gitm report` — summary table or JSON |
+| **GitHub Action** | CI identity enforcement |
+
+---
+
+## Desktop App
+
+**Windows desktop app** (Wails + React):
 
 - Dashboard
 - Account management
-- Repository scan
-- Rules setup
+- SSH key linking
+- Repository scan and detection
+- Clone with account selection
+- Directory rules
 - Config doctor
+- Audit logs
 - Settings
 
-Install the MSI from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases), or build from source (see below).
+**Install:** Download the MSI from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
 
 ---
 
 ## GitHub Action (CI)
 
-Use GitMultiverse in your CI to enforce commit rules:
+Enforce commit identity in your CI:
 
 ```yaml
 - uses: JahidGittu/Git-Multiverse/action@main
   with:
-    allowed-domains: 'company.com'
+    allowed-domains: 'company.com,corp.net'
     require-signing: 'true'
+    block-noreply: 'true'
 ```
 
-See [action/README.md](action/README.md) for details.
+See [action/README.md](action/README.md) for full options.
 
 ---
 
 ## Build from Source
 
-**What you need:** Go 1.22+ (and Node.js + Wails if you want the desktop app).
+### Prerequisites
 
-**Step 1 — Build CLI and tools:**
+| Tool | Version | Install |
+|------|---------|---------|
+| Go | 1.22+ | https://go.dev/dl/ |
+| Node.js | 18+ | https://nodejs.org/ (for desktop app) |
+| Wails | v2 | `go install github.com/wailsapp/wails/v2/cmd/wails@latest` (for desktop) |
+| WiX | v3.11+ | `choco install wixtoolset` (for MSI) |
+
+### Step 1: Build CLI, Server, Interceptor
 
 ```powershell
 go build -o bin/gitm.exe ./cmd/cli
@@ -241,57 +315,98 @@ go build -o bin/gitmultiverse-server.exe ./cmd/backend
 go build -o bin/git-interceptor.exe ./cmd/git-interceptor
 ```
 
-**Step 2 — Build desktop app (optional):**
+### Step 2: Build Desktop App (Optional)
 
 ```powershell
 cd frontend; npm install; npm run build; cd ..
-copy bin\*.exe cmd\GitMultiverse\bin\
+New-Item -ItemType Directory -Path cmd/GitMultiverse/bin -Force
+Copy-Item bin/gitm.exe, bin/gitmultiverse-server.exe, bin/git-interceptor.exe cmd/GitMultiverse/bin/
 go build -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 ```
 
-**Step 3 — Build MSI installer (optional):**
+### Step 3: Build MSI Installer (Optional)
 
 ```powershell
 # Install WiX first: choco install wixtoolset
 .\installer\build-msi.ps1 1.0.0
+# Output: installer/GitMultiverse-1.0.0.msi
 ```
 
-**Run all checks:**
+### Run All Checks
 
 ```powershell
 .\scripts\run-all-checks.ps1
 ```
 
-Full build guide: [docs/BUILD_WORKFLOW.md](docs/BUILD_WORKFLOW.md)
+Full build guide: [docs/BUILD_WORKFLOW.md](docs/BUILD_WORKFLOW.md)  
+Local development: [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md)
 
 ---
 
-## How It Works (Simple)
+## Tech Stack
+
+| Layer | Technology |
+|-------|------------|
+| CLI | Go, Cobra |
+| Backend API | Go, net/http, GORM |
+| Desktop GUI | Wails v2, React, TypeScript, Tailwind, Vite |
+| Database | SQLite (local), optional PostgreSQL |
+| Encryption | AES-256-GCM for SSH key backup |
+| Installer | WiX Toolset (MSI) |
+
+---
+
+## Project Structure
 
 ```
-You add accounts (work, personal, etc.)
-        ↓
-You switch with one command — or set folder rules
-        ↓
-GitMultiverse sets: name, email, SSH key, GPG
-        ↓
-You clone, commit, push — with the right identity every time
+cmd/
+  cli/              # gitm CLI
+  backend/          # REST API server
+  git-interceptor/  # Git wrapper
+  GitMultiverse/    # Desktop app (Wails)
+
+internal/
+  cmd/              # CLI commands (Cobra)
+  config/           # Configuration
+  handlers/         # HTTP handlers
+  middleware/       # Auth, logging
+  models/           # Data models
+  repository/       # Database layer
+  services/         # Business logic
+
+frontend/           # React app for desktop
+shell/              # Shell prompt scripts
+action/             # GitHub Action
+installer/          # WiX MSI
+scripts/            # Build and test scripts
+docs/               # Documentation
 ```
 
 ---
 
-## Install Options
+## How It Works
 
-| Method | Command |
-|--------|---------|
-| **Scoop (Windows)** | `scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket` → `scoop install gitmultiverse` |
-| **Homebrew (Mac/Linux)** | `brew tap JahidGittu/homebrew-tap` → `brew install gitmultiverse` |
-| **Go** | `go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest` |
-| **MSI (Windows)** | Download from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases) |
-| **Script (Mac/Linux)** | `curl -fsSL .../install.sh \| bash` |
+```
+1. You add accounts (work, personal, etc.)
+2. You switch with one command — or set folder rules
+3. GitMultiverse sets: name, email, SSH key, GPG
+4. You clone, commit, push — with the right identity every time
+```
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|--------|-----|
+| `gitm: command not found` | Ensure `bin/` or install path is in your PATH |
+| Wrong identity still active | Run `gitm status` and `gitm use <correct-account>` |
+| Hook not blocking | Run `gitm hook install` in the repo |
+| Doctor finds issues | Run `gitm doctor` and follow its suggestions |
+| Backup/restore fails | Ensure file path is writable and has space |
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).
