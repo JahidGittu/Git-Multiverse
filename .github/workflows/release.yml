@@ -68,6 +68,9 @@ jobs:
         with:
           go-version: "1.22"
 
+      - name: Install WiX Toolset
+        run: choco install wixtoolset -y
+
       - name: Build all binaries
         run: |
           New-Item -ItemType Directory -Path bin -Force | Out-Null
@@ -83,7 +86,24 @@ jobs:
           Copy-Item bin/git-interceptor.exe cmd/GitMultiverse/bin/
           go build -ldflags="-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 
+      - name: Build MSI installer
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          .\installer\build-msi.ps1 $version
+        shell: pwsh
+
+      - name: Upload MSI to GitHub Release
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $msi = "installer/GitMultiverse-$version.msi"
+          gh release upload "${{ github.ref_name }}" $msi --repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+
       - uses: actions/upload-artifact@v4
         with:
           name: GitMultiverse-Windows-${{ github.ref_name }}
-          path: bin/*.exe
+          path: |
+            bin/*.exe
+            installer/*.msi
