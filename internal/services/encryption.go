@@ -1,0 +1,180 @@
+package services
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// EncryptionService handles encryption/decryption of sensitive data
+type EncryptionService struct {
+	masterKey []byte
+}
+
+// NewEncryptionService creates a new encryption service
+func NewEncryptionService(masterKey string) (*EncryptionService, error) {
+	if masterKey == "" {
+		return nil, errors.New("master key cannot be empty")
+	}
+
+	// Derive a 32-byte key from the master key using SHA-256
+	hash := sha256.Sum256([]byte(masterKey))
+
+	return &EncryptionService{
+		masterKey: hash[:],
+	}, nil
+}
+
+// Encrypt encrypts plaintext using AES-256-GCM
+func (es *EncryptionService) Encrypt(plaintext string) (string, error) {
+	return es.EncryptBytes([]byte(plaintext))
+}
+
+// EncryptBytes encrypts byte slice using AES-256-GCM
+func (es *EncryptionService) EncryptBytes(plaintext []byte) (string, error) {
+	block, err := aes.NewCipher(es.masterKey)
+	if err != nil {
+		return "", fmt.Errorf("failed to create cipher: %w", err)
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("failed to create GCM: %w", err)
+	}
+
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", fmt.Errorf("failed to generate nonce: %w", err)
+	}
+
+	ciphertext := gcm.Seal(nonce, nonce, plaintext, nil)
+	return base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+// Decrypt decrypts ciphertext using AES-256-GCM
+func (es *EncryptionService) Decrypt(ciphertext string) (string, error) {
+	bytes, err := es.DecryptBytes(ciphertext)
+	return string(bytes), err
+}
+
+// DecryptBytes decrypts base64-encoded ciphertext
+func (es *EncryptionService) DecryptBytes(ciphertext string) ([]byte, error) {
+	data, err := base64.StdEncoding.DecodeString(ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode base64: %w", err)
+	}
+
+	block, err := aes.NewCipher(es.masterKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cipher: %w", err)
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create GCM: %w", err)
+	}
+
+	nonceSize := gcm.NonceSize()
+	if len(data) < nonceSize {
+		return nil, errors.New("ciphertext too short")
+	}
+
+	nonce, ciphertextBytes := data[:nonceSize], data[nonceSize:]
+	plaintext, err := gcm.Open(nil, nonce, ciphertextBytes, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt: %w", err)
+	}
+
+	return plaintext, nil
+}
+
+// GenerateSSHKeyPair generates a new SSH key pair (ED25519 or RSA)
+func (es *EncryptionService) GenerateSSHKeyPair(keyType string, bits int) (privateKey, publicKey, fingerprint string, err error) {
+	var pubKey ssh.PublicKey
+	var privKey interface{}
+
+	switch keyType {
+	case "ed25519":
+		_, privKey, err = ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return "", "", "", fmt.Errorf("failed to generate ed25519 key: %w", err)
+		}
+	case "rsa":
+		if bits == 0 {
+			bits = 4096
+		}
+		privKey, err = rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			return "", "", "", fmt.Errorf("failed to generate rsa key: %w", err)
+		}
+	default:
+		return "", "", "", fmt.Errorf("unsupported key type: %s", keyType)
+	}
+
+	// Get public key
+	pubKey, err = ssh.NewPublicKey(privKey.(interface {
+		Public() interface{}
+	}).Public())
+	if err != nil {
+		return "", "", "", fmt.Errorf("failed to create public key: %w", err)
+	}
+
+	// Serialize private key to PEM
+	privateKeyPEM, err := serializePrivateKeyToPEM(privKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("failed to serialize private key: %w", err)
+	}
+
+	// Generate fingerprint
+	fingerprint = ssh.FingerprintSHA256(pubKey)
+
+	return privateKeyPEM, string(ssh.MarshalAuthorizedKey(pubKey)), fingerprint, nil
+}
+
+// HashPassword creates a SHA-256 hash of a password for local encryption
+func (es *EncryptionService) HashPassword(password string) string {
+	hash := sha256.Sum256([]byte(password))
+	return hex.EncodeToString(hash[:])
+}
+
+// serializePrivateKeyToPEM serializes a private key to PEM format
+func serializePrivateKeyToPEM(key interface{}) (string, error) {
+	var pemBlock *pem.Block
+
+	switch k := key.(type) {
+	case *ed25519.PrivateKey:
+		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(*k)
+		if err != nil {
+			return "", err
+		}
+		pemBlock = &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: pkcs8Bytes,
+		}
+	case *rsa.PrivateKey:
+		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(k)
+		if err != nil {
+			return "", err
+		}
+		pemBlock = &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: pkcs8Bytes,
+		}
+	default:
+		return "", fmt.Errorf("unsupported key type: %T", key)
+	}
+
+	return string(pem.EncodeToMemory(pemBlock)), nil
+}
