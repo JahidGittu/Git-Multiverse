@@ -94,7 +94,7 @@ echo Compiling WiX source...
 candle.exe -nologo -arch x64 GitMultiverse.wxs -ext WixUIExtension -ext WixUtilExtension
 if %ERRORLEVEL% NEQ 0 (
     echo ERROR: Compilation failed!
-    pause
+    if not "%GITHUB_ACTIONS%"=="true" pause
     exit /b 1
 )
 
@@ -104,7 +104,7 @@ echo Linking MSI...
 light.exe -nologo GitMultiverse.wixobj -out GitMultiverse-1.0.0.msi -ext WixUIExtension -ext WixUtilExtension
 if %ERRORLEVEL% NEQ 0 (
     echo ERROR: Linking failed!
-    pause
+    if not "%GITHUB_ACTIONS%"=="true" pause
     exit /b 1
 )
 
@@ -119,7 +119,7 @@ echo.
 echo To install, double-click the MSI file
 echo or run: msiexec /i GitMultiverse-1.0.0.msi
 echo.
-pause
+if not "%GITHUB_ACTIONS%"=="true" pause
 exit /b 0
 
 :createPlaceholderFiles

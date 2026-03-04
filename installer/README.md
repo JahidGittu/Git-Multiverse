@@ -19,6 +19,13 @@ choco install wixtoolset
 
 ## Build the Installer
 
+**Option A: PowerShell (recommended, supports version)**
+```powershell
+.\installer\build-msi.ps1          # Uses 1.0.0 or from tag
+.\installer\build-msi.ps1 1.2.3    # Specific version
+```
+
+**Option B: Batch**
 ```cmd
 cd installer
 build-msi.bat
