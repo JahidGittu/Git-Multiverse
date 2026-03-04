@@ -89,14 +89,20 @@ jobs:
       - name: Build MSI installer
         run: |
           $version = "${{ github.ref_name }}" -replace '^v', ''
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
           .\installer\build-msi.ps1 $version
         shell: pwsh
 
       - name: Upload MSI to GitHub Release
         run: |
           $version = "${{ github.ref_name }}" -replace '^v', ''
-          $msi = "installer/GitMultiverse-$version.msi"
-          gh release upload "${{ github.ref_name }}" $msi --repo "${{ github.repository }}"
+          $msiSrc = "installer/GitMultiverse-$version.msi"
+          if (-not (Test-Path $msiSrc)) {
+            Write-Error "MSI not found: $msiSrc"
+          }
+          Copy-Item $msiSrc -Destination "installer/GitMultiverse-Windows-Installer-$version.msi"
+          gh release upload "${{ github.ref_name }}" "installer/GitMultiverse-Windows-Installer-$version.msi" --repo "${{ github.repository }}" --clobber
+          Write-Host "Uploaded: GitMultiverse-Windows-Installer-$version.msi"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
