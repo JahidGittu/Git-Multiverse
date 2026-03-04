@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
@@ -656,72 +658,97 @@ func (a *App) GetInstallProgress() *InstallProgress {
 }
 
 func (a *App) performInstallation(targetDir string) {
-	total := 8
-
+	total := 12
 	send := func(step, pct int, msg string) {
 		a.installChan <- InstallProgress{Step: step, TotalSteps: total, Message: msg, Percent: pct}
 	}
 
-	send(1, 5, "Detecting Git installation...")
-	time.Sleep(500 * time.Millisecond)
+	// 1. Detect Git
+	send(1, 2, "Detecting Git installation...")
+	time.Sleep(300 * time.Millisecond)
 	if _, err := exec.Command("git", "--version").Output(); err != nil {
-		a.installChan <- InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: "Git is not installed. Please install Git first."}
+		a.installChan <- InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 2, Error: "Git is not installed. Please install Git first."}
 		return
 	}
 
-	send(2, 15, "Creating installation directories...")
+	// 2. Create directories
+	send(2, 10, "Creating installation directories...")
 	os.MkdirAll(targetDir, 0755)
 	binDir := filepath.Join(targetDir, "bin")
 	os.MkdirAll(binDir, 0755)
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 
-	send(3, 30, "Installing CLI tools (gitm.exe)...")
-	cliPath := filepath.Join(binDir, "gitm.exe")
-	appRestoreBinary("bin/gitm.exe", cliPath)
-	time.Sleep(600 * time.Millisecond)
+	// 3. Install CLI (gitm.exe)
+	send(3, 20, "Installing CLI tools (gitm.exe)...")
+	appRestoreBinary("bin/gitm.exe", filepath.Join(binDir, "gitm.exe"))
+	time.Sleep(300 * time.Millisecond)
 
-	send(4, 45, "Installing background server...")
-	serverPath := filepath.Join(binDir, "gitmultiverse-server.exe")
-	appRestoreBinary("bin/gitmultiverse-server.exe", serverPath)
-	time.Sleep(600 * time.Millisecond)
+	// 4. Install background server
+	send(4, 30, "Installing background server...")
+	appRestoreBinary("bin/gitmultiverse-server.exe", filepath.Join(binDir, "gitmultiverse-server.exe"))
+	time.Sleep(300 * time.Millisecond)
 
-	send(5, 55, "Installing Git interceptor...")
-	interceptorPath := filepath.Join(binDir, "git-interceptor.exe")
-	appRestoreBinary("bin/git-interceptor.exe", interceptorPath)
-	time.Sleep(400 * time.Millisecond)
+	// 5. Install Git interceptor
+	send(5, 40, "Installing Git interceptor...")
+	appRestoreBinary("bin/git-interceptor.exe", filepath.Join(binDir, "git-interceptor.exe"))
+	time.Sleep(200 * time.Millisecond)
 
-	send(6, 65, "Importing existing Git accounts...")
+	// 6. Import existing Git accounts (skip if already imported in wizard)
+	send(6, 50, "Importing existing Git accounts...")
 	user, _ := a.getGuestUser()
 	if user != nil {
 		accounts, _ := services.ImportGitAccounts(user.ID)
 		accRepo := repository.NewAccountRepository(a.db)
 		for _, acc := range accounts {
-			accRepo.Create(a.ctx, &acc)
+			var existing models.Account
+			if a.db.WithContext(a.ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error != nil {
+				_ = accRepo.Create(a.ctx, &acc)
+			}
 		}
 	}
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
 
-	send(7, 80, "Configuring environment (PATH, shortcuts)...")
+	// 7. Import SSH keys
+	send(7, 58, "Importing SSH keys...")
+	if user != nil {
+		sshKeys, _ := services.DiscoverSSHKeys()
+		if len(sshKeys) > 0 {
+			sshKeyRepo := repository.NewSSHKeyRepository(a.db)
+			for _, key := range sshKeys {
+				key.UserID = user.ID
+				key.EncryptedPrivateKey = "imported-public-only"
+				sshKeyRepo.Create(a.ctx, &key)
+			}
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+
+	// 8. Set default Git identity (if accounts imported)
+	send(8, 65, "Setting default Git identity...")
+	appSetDefaultAccount(a.db, a.ctx, user)
+	time.Sleep(200 * time.Millisecond)
+
+	// 9. Copy main app, add to PATH, create shortcuts
+	send(9, 78, "Configuring environment (PATH, shortcuts)...")
 	self, _ := os.Executable()
 	selfData, _ := os.ReadFile(self)
 	appPath := filepath.Join(targetDir, "GitMultiverse.exe")
 	os.WriteFile(appPath, selfData, 0755)
 	appAddToSystemPATH(binDir)
 	appCreateShortcuts(appPath)
-	time.Sleep(600 * time.Millisecond)
-
-	send(8, 95, "Importing SSH keys...")
-	sshKeys, _ := services.DiscoverSSHKeys()
-	if user != nil && len(sshKeys) > 0 {
-		sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-		for _, key := range sshKeys {
-			key.UserID = user.ID
-			key.EncryptedPrivateKey = "imported-public-only"
-			sshKeyRepo.Create(a.ctx, &key)
-		}
-	}
 	time.Sleep(400 * time.Millisecond)
 
+	// 10. Install PowerShell prompt integration
+	send(10, 88, "Installing shell prompt integration...")
+	appInstallPowerShellPrompt(binDir)
+	time.Sleep(200 * time.Millisecond)
+
+	// 11. Broadcast environment change (PATH visible in new terminals)
+	send(11, 95, "Refreshing environment...")
+	appBroadcastEnvChange()
+	time.Sleep(200 * time.Millisecond)
+
+	send(12, 100, "Installation complete!")
 	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Installation complete!", Percent: 100, Done: true}
 }
 
@@ -816,6 +843,59 @@ func appCreateShortcuts(targetPath string) {
 		$Shortcut.Save()
 	`, shortcutPath, targetPath, filepath.Dir(targetPath))
 	exec.Command("powershell", "-Command", psScript).Run()
+}
+
+// appSetDefaultAccount sets the first imported account as global Git identity
+func appSetDefaultAccount(db *gorm.DB, ctx context.Context, user *models.User) {
+	if user == nil {
+		return
+	}
+	accRepo := repository.NewAccountRepository(db)
+	accounts, _ := accRepo.FindByUserID(ctx, user.ID)
+	if len(accounts) == 0 {
+		return
+	}
+	acc := accounts[0]
+	_ = exec.Command("git", "config", "--global", "user.name", acc.Username).Run()
+	_ = exec.Command("git", "config", "--global", "user.email", acc.Email).Run()
+}
+
+// appInstallPowerShellPrompt appends GitMultiverse prompt integration to PowerShell $PROFILE
+func appInstallPowerShellPrompt(binDir string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	marker := "# GitMultiverse prompt"
+	line := fmt.Sprintf("\n\n%s\n$env:PATH = \"%s;$env:PATH\"; gitm prompt --install powershell | Invoke-Expression\n", marker, binDir)
+	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
+		profileDir := filepath.Join(home, "Documents", subDir)
+		profilePath := filepath.Join(profileDir, "Microsoft.PowerShell_profile.ps1")
+		if data, err := os.ReadFile(profilePath); err == nil && strings.Contains(string(data), marker) {
+			continue
+		}
+		_ = os.MkdirAll(profileDir, 0755)
+		if f, err := os.OpenFile(profilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
+			f.WriteString(line)
+			f.Close()
+		}
+	}
+}
+
+// appBroadcastEnvChange notifies Windows that PATH changed so new terminals see it
+func appBroadcastEnvChange() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	const (
+		HWND_BROADCAST    = 0xFFFF
+		WM_SETTINGCHANGE  = 0x001A
+		SMTO_ABORTIFHUNG  = 0x0002
+	)
+	user32 := syscall.NewLazyDLL("user32.dll")
+	sendMsg := user32.NewProc("SendMessageTimeoutW")
+	env, _ := syscall.UTF16PtrFromString("Environment")
+	sendMsg.Call(HWND_BROADCAST, WM_SETTINGCHANGE, 0, uintptr(unsafe.Pointer(env)), SMTO_ABORTIFHUNG, 1000, 0)
 }
 
 func providerToDomain(provider string) string {

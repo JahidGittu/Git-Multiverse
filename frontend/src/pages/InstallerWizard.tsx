@@ -146,10 +146,10 @@ function WelcomeStep() {
       </div>
       <h2 className="text-2xl font-bold text-brand-text-primary">Welcome to GitMultiverse</h2>
       <p className="text-brand-text-secondary mt-3 max-w-md mx-auto">
-        The ultimate multi-account Git identity manager. This wizard will guide you through the installation process.
+        The ultimate multi-account Git identity manager. This wizard will import your Git accounts, set up the CLI, configure your environment, and install all features.
       </p>
       <div className="mt-8 grid grid-cols-2 gap-3 text-left max-w-md mx-auto">
-        {['Auto-detect Git identity', 'SSH key management', 'Smart clone with auto-config', 'AES-256 encrypted storage'].map((f) => (
+        {['Import existing Git accounts', 'CLI + shell prompt setup', 'Default identity configured', 'SSH keys & environment ready'].map((f) => (
           <div key={f} className="flex items-center gap-2 text-sm text-brand-text-secondary">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             {f}
@@ -221,32 +221,50 @@ function ImportStep({ onImported, onKeysDiscovered, importedCount, discoveredKey
     setScanning(false);
   };
 
+  // Auto-scan when step is shown (preview what will be imported during install)
+  useEffect(() => {
+    let cancelled = false;
+    const doScan = async () => {
+      setScanning(true);
+      try {
+        const [count, keys] = await Promise.all([importGitAccounts(), discoverSSHKeys()]);
+        if (!cancelled) {
+          onImported(count);
+          onKeysDiscovered(keys || []);
+          setScanned(true);
+          toast('Scan complete', 'success');
+        }
+      } catch {
+        if (!cancelled) toast('Scan failed', 'error');
+      }
+      if (!cancelled) setScanning(false);
+    };
+    doScan();
+    return () => { cancelled = true; };
+  }, []);
+
   return (
     <div>
       <h2 className="text-xl font-bold text-brand-text-primary mb-4">Import Existing Configuration</h2>
       <p className="text-sm text-brand-text-secondary mb-6">
-        Scan your system for existing Git accounts and SSH keys to import into GitMultiverse.
+        Your system is being scanned for existing Git accounts and SSH keys. These will be imported during installation.
       </p>
 
       {!scanned ? (
-        <button className="btn-primary w-full py-3" onClick={handleScan} disabled={scanning}>
-          {scanning ? (
-            <span className="flex items-center justify-center gap-2">
-              <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              Scanning system...
-            </span>
-          ) : 'Scan & Import'}
-        </button>
+        <div className="flex flex-col items-center gap-4 py-6">
+          <span className="w-8 h-8 border-2 border-brand-accent/30 border-t-brand-accent rounded-full animate-spin" />
+          <p className="text-sm text-brand-text-secondary">Scanning system...</p>
+        </div>
       ) : (
         <div className="space-y-4 slide-up">
           <div className="grid grid-cols-2 gap-3">
             <div className="p-4 rounded-lg bg-brand-success/5 border border-brand-success/20">
               <p className="text-2xl font-bold text-brand-success">{importedCount}</p>
-              <p className="text-xs text-brand-text-secondary mt-1">Git accounts imported</p>
+              <p className="text-xs text-brand-text-secondary mt-1">Git accounts to import</p>
             </div>
             <div className="p-4 rounded-lg bg-brand-accent/5 border border-brand-accent/20">
               <p className="text-2xl font-bold text-brand-accent">{discoveredKeys.length}</p>
-              <p className="text-xs text-brand-text-secondary mt-1">SSH keys discovered</p>
+              <p className="text-xs text-brand-text-secondary mt-1">SSH keys to import</p>
             </div>
           </div>
           {discoveredKeys.length > 0 && (
@@ -260,6 +278,9 @@ function ImportStep({ onImported, onKeysDiscovered, importedCount, discoveredKey
               ))}
             </div>
           )}
+          <button className="btn-ghost text-sm mt-2" onClick={handleScan} disabled={scanning}>
+            Rescan
+          </button>
         </div>
       )}
     </div>
@@ -299,12 +320,16 @@ function InstallingStep({ targetDir, progress, setProgress, onDone }: {
   const steps = [
     'Detecting Git installation',
     'Creating directories',
-    'Installing CLI tools',
+    'Installing CLI (gitm.exe)',
     'Installing background server',
     'Installing Git interceptor',
     'Importing Git accounts',
-    'Configuring environment',
     'Importing SSH keys',
+    'Setting default Git identity',
+    'Configuring PATH & shortcuts',
+    'Installing shell prompt integration',
+    'Refreshing environment',
+    'Complete',
   ];
 
   return (
@@ -372,10 +397,13 @@ function FinishStep({ importedCount, keysCount }: { importedCount: number; keysC
         {[
           'GitMultiverse GUI installed',
           'gitm CLI added to PATH',
-          'Git interceptor ready',
-          `${importedCount} account(s) imported`,
-          `${keysCount} SSH key(s) discovered`,
+          'Background server & Git interceptor ready',
+          `${importedCount} Git account(s) imported`,
+          `${keysCount} SSH key(s) imported`,
+          'Default Git identity configured',
+          'PowerShell prompt integration installed',
           'Desktop shortcut created',
+          'Environment refreshed (restart terminal to use CLI)',
         ].map((item) => (
           <div key={item} className="flex items-center gap-2 text-sm text-brand-text-primary">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
