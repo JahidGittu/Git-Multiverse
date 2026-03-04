@@ -1,0 +1,9 @@
+# GitMultiverse integration for Starship prompt
+# Merge this into your ~/.config/starship.toml
+
+[custom.gitm]
+command = "gitm prompt --format short"
+when = "gitm prompt --format short"
+format = "[$output]($style) "
+style = "bold cyan"
+description = "Current Git identity from GitMultiverse"
