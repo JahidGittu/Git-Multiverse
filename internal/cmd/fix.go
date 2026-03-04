@@ -1,0 +1,95 @@
+package cmd
+
+import (
+	"fmt"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/spf13/cobra"
+)
+
+var fixCmd = &cobra.Command{
+	Use:   "fix",
+	Short: "Detect and fix wrong-identity commits",
+	Long: `Scans recent commits for identity mismatches and optionally rewrites
+the author on unpushed commits to match the correct account.
+
+Examples:
+  gitm fix              # scan for mismatches
+  gitm fix --apply      # rewrite unpushed commits
+  gitm fix --last 10    # check last 10 commits`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		apply, _ := cmd.Flags().GetBool("apply")
+		last, _ := cmd.Flags().GetInt("last")
+		repoPath, _ := cmd.Flags().GetString("repo")
+		if repoPath == "" {
+			repoPath = "."
+		}
+
+		mismatched, err := services.FindMismatchedCommits(repoPath, last)
+		if err != nil {
+			return err
+		}
+
+		if len(mismatched) == 0 {
+			fmt.Println("All recent commits match the configured identity.")
+			return nil
+		}
+
+		unpushed := 0
+		pushed := 0
+		for _, c := range mismatched {
+			if c.IsPushed {
+				pushed++
+			} else {
+				unpushed++
+			}
+		}
+
+		fmt.Printf("Found %d mismatched commit(s):\n\n", len(mismatched))
+
+		for _, c := range mismatched {
+			status := "UNPUSHED (fixable)"
+			if c.IsPushed {
+				status = "PUSHED (cannot rewrite)"
+			}
+			fmt.Printf("  %s %s\n", c.Hash[:8], c.Subject)
+			fmt.Printf("    Author:   %s <%s>\n", c.AuthorName, c.AuthorEmail)
+			fmt.Printf("    Expected: %s <%s>\n", c.ExpectedName, c.ExpectedEmail)
+			fmt.Printf("    Status:   %s\n\n", status)
+		}
+
+		if unpushed > 0 {
+			fmt.Printf("Summary: %d fixable (unpushed), %d already pushed\n", unpushed, pushed)
+		}
+
+		if !apply {
+			if unpushed > 0 {
+				fmt.Println("\nRun 'gitm fix --apply' to rewrite unpushed commits.")
+			}
+			return nil
+		}
+
+		if unpushed == 0 {
+			fmt.Println("No unpushed commits to fix.")
+			return nil
+		}
+
+		expectedName := mismatched[0].ExpectedName
+		expectedEmail := mismatched[0].ExpectedEmail
+
+		fixed, err := services.FixMismatchedCommits(repoPath, expectedName, expectedEmail, last)
+		if err != nil {
+			return err
+		}
+
+		fmt.Printf("\nRewrote %d commit(s) to %s <%s>\n", fixed, expectedName, expectedEmail)
+		return nil
+	},
+}
+
+func init() {
+	fixCmd.Flags().Bool("apply", false, "Rewrite unpushed commits with correct identity")
+	fixCmd.Flags().Int("last", 20, "Number of recent commits to check")
+	fixCmd.Flags().String("repo", "", "Repository path (default: current directory)")
+	RootCmd.AddCommand(fixCmd)
+}
