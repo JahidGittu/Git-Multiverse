@@ -1,0 +1,139 @@
+version: 2
+
+project_name: gitmultiverse
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: gitm
+    main: ./cmd/cli
+    binary: gitm
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+
+  - id: gitmultiverse-server
+    main: ./cmd/backend
+    binary: gitmultiverse-server
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+  - id: git-interceptor
+    main: ./cmd/git-interceptor
+    binary: git-interceptor
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
+archives:
+  - id: cli-archive
+    builds:
+      - gitm
+      - gitmultiverse-server
+      - git-interceptor
+    format: tar.gz
+    format_overrides:
+      - goos: windows
+        format: zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE*
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+brews:
+  - ids:
+      - cli-archive
+    repository:
+      owner: JahidGittu
+      name: homebrew-tap
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    commit_author:
+      name: GitMultiverse
+      email: releases@gitmultiverse.dev
+    homepage: "https://github.com/JahidGittu/Git-Multiverse"
+    description: "Multi-account Git identity manager CLI"
+    license: "MIT"
+    install: |
+      bin.install "gitm"
+      bin.install "gitmultiverse-server"
+      bin.install "git-interceptor"
+
+scoops:
+  - ids:
+      - cli-archive
+    repository:
+      owner: JahidGittu
+      name: scoop-bucket
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    commit_author:
+      name: GitMultiverse
+      email: releases@gitmultiverse.dev
+    homepage: "https://github.com/JahidGittu/Git-Multiverse"
+    description: "Multi-account Git identity manager CLI"
+    license: "MIT"
+
+nfpms:
+  - id: linux-packages
+    builds:
+      - gitm
+      - gitmultiverse-server
+      - git-interceptor
+    vendor: GitMultiverse
+    homepage: "https://github.com/JahidGittu/Git-Multiverse"
+    maintainer: "GitMultiverse Team <team@gitmultiverse.dev>"
+    description: "Multi-account Git identity manager"
+    license: "MIT"
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/local/bin
+
+dockers:
+  - ids:
+      - gitm
+    image_templates:
+      - "ghcr.io/jahidgittu/gitm:{{ .Version }}"
+      - "ghcr.io/jahidgittu/gitm:latest"
+    dockerfile: Dockerfile
+    build_flag_templates:
+      - "--label=org.opencontainers.image.title={{ .ProjectName }}"
+      - "--label=org.opencontainers.image.version={{ .Version }}"

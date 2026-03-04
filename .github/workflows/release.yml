@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: goreleaser
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.build
+          push: true
+          tags: |
+            ghcr.io/jahidgittu/gitm:${{ github.ref_name }}
+            ghcr.io/jahidgittu/gitm:latest
+
+  windows-installer:
+    runs-on: windows-latest
+    needs: goreleaser
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build all binaries
+        run: |
+          New-Item -ItemType Directory -Path bin -Force | Out-Null
+          go build -ldflags="-s -w" -o bin/gitm.exe ./cmd/cli
+          go build -ldflags="-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
+          go build -ldflags="-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
+
+      - name: Build GUI
+        run: |
+          New-Item -ItemType Directory -Path cmd/GitMultiverse/bin -Force | Out-Null
+          Copy-Item bin/gitm.exe cmd/GitMultiverse/bin/
+          Copy-Item bin/gitmultiverse-server.exe cmd/GitMultiverse/bin/
+          Copy-Item bin/git-interceptor.exe cmd/GitMultiverse/bin/
+          go build -ldflags="-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitMultiverse-Windows-${{ github.ref_name }}
+          path: bin/*.exe

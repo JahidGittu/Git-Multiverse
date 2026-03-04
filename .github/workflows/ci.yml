@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-cross-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build CLI
+        run: go build ./cmd/cli
+
+      - name: Build Server
+        run: go build ./cmd/backend
+
+      - name: Build Interceptor
+        run: go build ./cmd/git-interceptor
+
+      - name: Run cross-platform tests
+        run: go test $(go list ./... | grep -v '/installer' | grep -v '/ui' | grep -v 'cmd/GitMultiverse') -v -count=1
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build CLI binaries first (needed for embed)
+        run: |
+          go build -o cmd/GitMultiverse/bin/gitm.exe ./cmd/cli
+          go build -o cmd/GitMultiverse/bin/gitmultiverse-server.exe ./cmd/backend
+          go build -o cmd/GitMultiverse/bin/git-interceptor.exe ./cmd/git-interceptor
+
+      - name: Build all (including Windows GUI)
+        run: go build ./...
+
+      - name: Run all tests
+        run: go test ./... -v -count=1
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          args: --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/...
