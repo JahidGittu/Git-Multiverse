@@ -61,7 +61,9 @@ cmd/GitMultiverse/bin/*.exe
 *.wixpdb
 
 # Generated icon PNGs (gen_icon.go output)
+icon_*.png
 scripts/icon_*.png
+installer/icon_*.png
 
 # Keys and secrets
 *.key
