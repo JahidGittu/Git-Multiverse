@@ -27,9 +27,12 @@ foreach ($f in $required) {
 }
 Write-Host "All binaries found" -ForegroundColor Green
 
-# Update version in WXS
+# Update version in WXS - only match Product Version (not XML declaration, not InstallerVersion)
 $wxsPath = Join-Path $InstallerDir "GitMultiverse.wxs"
-(Get-Content $wxsPath -Raw) -replace 'Version="[^"]+"', "Version=`"$Version`"" | Set-Content $wxsPath -NoNewline
+$content = Get-Content $wxsPath -Raw
+$content = $content -creplace '(?<!\w)Version="[\d\.]+"', "Version=`"$Version`""
+$utf8NoBom = New-Object System.Text.UTF8Encoding $False
+[System.IO.File]::WriteAllText($wxsPath, $content, $utf8NoBom)
 
 # Generate icon/banner (optional)
 Set-Location $ProjectRoot
