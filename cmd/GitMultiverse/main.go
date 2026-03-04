@@ -21,7 +21,7 @@ var embeddedBinaries embed.FS
 
 const (
 	appName    = "GitMultiverse"
-	appVersion = "1.1.0"
+	appVersion = "1.2.0"
 )
 
 var (
