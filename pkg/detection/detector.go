@@ -1,0 +1,253 @@
+package detection
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/gitmultiverse/gitmultiverse/pkg/git"
+)
+
+// DetectionResult represents the result of account detection
+type DetectionResult struct {
+	Account         *models.Account
+	Pattern         *models.Pattern
+	Confidence      float64
+	Provider        string
+	RepositoryName  string
+	MatchedCriteria []string
+}
+
+// Detector handles automatic account detection based on patterns
+type Detector struct {
+	patterns []models.Pattern
+	accounts []models.Account
+}
+
+// NewDetector creates a new detector with patterns and accounts
+func NewDetector(patterns []models.Pattern, accounts []models.Account) *Detector {
+	// Sort patterns by priority (highest first)
+	sort.Slice(patterns, func(i, j int) bool {
+		return patterns[i].Priority > patterns[j].Priority
+	})
+	
+	return &Detector{
+		patterns: patterns,
+		accounts: accounts,
+	}
+}
+
+// Detect determines which account to use for a given Git URL
+func (d *Detector) Detect(gitURL string) *DetectionResult {
+	parsed := git.ParseURL(gitURL)
+	if !parsed.IsValid {
+		return &DetectionResult{
+			Confidence: 0,
+		}
+	}
+	
+	// Build a map of account IDs to accounts for quick lookup
+	accountMap := make(map[string]*models.Account)
+	for i := range d.accounts {
+		acc := &d.accounts[i]
+		accountMap[acc.ID.String()] = acc
+	}
+	
+	// Score each pattern
+	type scoredPattern struct {
+		pattern  *models.Pattern
+		account  *models.Account
+		score    float64
+		matched  []string
+	}
+	
+	var scores []scoredPattern
+	
+	for i := range d.patterns {
+		pattern := &d.patterns[i]
+		if !pattern.IsEnabled {
+			continue
+		}
+		
+		account, ok := accountMap[pattern.AccountID.String()]
+		if !ok {
+			continue
+		}
+		
+		score, matched := d.matchPattern(pattern, parsed)
+		if score > 0 {
+			scores = append(scores, scoredPattern{
+				pattern: pattern,
+				account: account,
+				score:   score * float64(pattern.Priority) / 10.0,
+				matched: matched,
+			})
+		}
+	}
+	
+	// Sort by score (highest first)
+	sort.Slice(scores, func(i, j int) bool {
+		return scores[i].score > scores[j].score
+	})
+	
+	// Return the best match
+	if len(scores) > 0 {
+		best := scores[0]
+		return &DetectionResult{
+			Account:         best.account,
+			Pattern:         best.pattern,
+			Confidence:      best.score,
+			Provider:        parsed.Provider,
+			RepositoryName: parsed.Repo,
+			MatchedCriteria: best.matched,
+		}
+	}
+	
+	// No match found, try to find a default account
+	for _, account := range d.accounts {
+		if account.IsDefault {
+			return &DetectionResult{
+				Account:         &account,
+				Confidence:      0.5, // Lower confidence for default
+				Provider:        parsed.Provider,
+				RepositoryName: parsed.Repo,
+				MatchedCriteria: []string{"default_account"},
+			}
+		}
+	}
+	
+	return &DetectionResult{
+		Confidence:      0,
+		Provider:       parsed.Provider,
+		RepositoryName: parsed.Repo,
+	}
+}
+
+// matchPattern checks if a pattern matches the Git URL
+func (d *Detector) matchPattern(pattern *models.Pattern, parsed *git.GitURL) (float64, []string) {
+	var score float64
+	var matched []string
+	
+	switch pattern.PatternType {
+	case models.PatternTypeDomain:
+		if d.matchDomain(pattern.Pattern, parsed) {
+			score = 1.0
+			matched = append(matched, "domain:"+pattern.Pattern)
+		}
+		
+	case models.PatternTypeRegex:
+		if d.matchRegex(pattern.Pattern, parsed) {
+			score = 0.95
+			matched = append(matched, "regex:"+pattern.Pattern)
+		}
+		
+	case models.PatternTypeOrg:
+		if d.matchOrg(pattern.Pattern, parsed) {
+			score = 0.9
+			matched = append(matched, "org:"+pattern.Pattern)
+		}
+		
+	case models.PatternTypePath:
+		if d.matchPath(pattern.Pattern, parsed) {
+			score = 0.85
+			matched = append(matched, "path:"+pattern.Pattern)
+		}
+		
+	case models.PatternTypeEmail:
+		// Email matching would be done separately
+		score = 0.8
+		matched = append(matched, "email:"+pattern.Pattern)
+	}
+	
+	return score, matched
+}
+
+// matchDomain checks if the domain matches
+func (d *Detector) matchDomain(pattern string, parsed *git.GitURL) bool {
+	host := strings.ToLower(parsed.Host)
+	pattern = strings.ToLower(pattern)
+	
+	// Exact match
+	if host == pattern {
+		return true
+	}
+	
+	// Subdomain match
+	if strings.HasSuffix(host, "."+pattern) {
+		return true
+	}
+	
+	return false
+}
+
+// matchRegex checks if the URL matches a regex pattern
+func (d *Detector) matchRegex(pattern string, parsed *git.GitURL) bool {
+	// Try to compile the regex
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return false
+	}
+	
+	// Test against full URL
+	if re.MatchString(parsed.Original) {
+		return true
+	}
+	
+	// Test against host
+	if re.MatchString(parsed.Host) {
+		return true
+	}
+	
+	// Test against path
+	if re.MatchString(parsed.Path) {
+		return true
+	}
+	
+	// Test against owner
+	if re.MatchString(parsed.Owner) {
+		return true
+	}
+	
+	return false
+}
+
+// matchOrg checks if the organization matches
+func (d *Detector) matchOrg(pattern string, parsed *git.GitURL) bool {
+	owner := strings.ToLower(parsed.Owner)
+	pattern = strings.ToLower(pattern)
+	
+	// Exact match
+	if owner == pattern {
+		return true
+	}
+	
+	// Pattern match for multiple orgs (comma-separated)
+	patterns := strings.Split(pattern, ",")
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == owner {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// matchPath checks if the local path matches
+func (d *Detector) matchPath(pattern string, parsed *git.GitURL) bool {
+	// This would match against local paths in future implementations
+	// For now, just check if the pattern appears in the path
+	path := strings.ToLower(parsed.Path)
+	pattern = strings.ToLower(pattern)
+	
+	return strings.Contains(path, pattern)
+}
+
+// DetectProvider detects the provider from a URL
+func DetectProvider(gitURL string) string {
+	parsed := git.ParseURL(gitURL)
+	if !parsed.IsValid {
+		return ""
+	}
+	return parsed.Provider
+}
