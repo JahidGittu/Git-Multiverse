@@ -1,0 +1,22 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "GitMultiverse",
+  "outputfilename": "GitMultiverse",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "GitMultiverse Team",
+    "email": "team@gitmultiverse.dev"
+  },
+  "info": {
+    "companyName": "GitMultiverse",
+    "productName": "GitMultiverse",
+    "productVersion": "1.1.0",
+    "copyright": "Copyright 2024 GitMultiverse Team",
+    "comments": "Multi-Account Git Identity Manager"
+  },
+  "frontend:dir": "frontend",
+  "wailsjsdir": "frontend/src/wailsjs"
+}
