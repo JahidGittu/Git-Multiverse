@@ -1,0 +1,69 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/cli
+/backend
+/git-interceptor
+/dist/
+
+# Test binary
+*.test
+*.out
+
+# Go
+vendor/
+go.work
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Temp
+*.tmp
+*.bak
+
+# Node
+node_modules/
+
+# Frontend build output
+frontend/dist/
+
+# Embedded binaries (copied during build)
+cmd/GitMultiverse/bin/*.exe
+
+# Installer build artifacts
+*.msi
+*.wixobj
+*.wixpdb
+
+# Generated icon PNGs (gen_icon.go output)
+scripts/icon_*.png
+
+# Keys and secrets
+*.key
+*.pem
+*.crt
