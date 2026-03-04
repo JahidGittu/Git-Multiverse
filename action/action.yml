@@ -1,0 +1,142 @@
+name: 'GitMultiverse Identity Check'
+description: 'Validate that all commits in a PR use allowed email domains and identities'
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  allowed-emails:
+    description: 'Comma-separated list of allowed email addresses'
+    required: false
+    default: ''
+  allowed-domains:
+    description: 'Comma-separated list of allowed email domains (e.g., company.com,org.net)'
+    required: false
+    default: ''
+  require-signing:
+    description: 'Require all commits to be GPG signed'
+    required: false
+    default: 'false'
+  block-noreply:
+    description: 'Block GitHub noreply emails'
+    required: false
+    default: 'false'
+  base-ref:
+    description: 'Base ref to compare against (default: auto-detected from PR)'
+    required: false
+    default: ''
+
+outputs:
+  violations:
+    description: 'Number of violations found'
+    value: ${{ steps.check.outputs.violations }}
+  details:
+    description: 'JSON array of violation details'
+    value: ${{ steps.check.outputs.details }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check commit identities
+      id: check
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        ALLOWED_EMAILS="${{ inputs.allowed-emails }}"
+        ALLOWED_DOMAINS="${{ inputs.allowed-domains }}"
+        REQUIRE_SIGNING="${{ inputs.require-signing }}"
+        BLOCK_NOREPLY="${{ inputs.block-noreply }}"
+        BASE_REF="${{ inputs.base-ref }}"
+
+        if [ -z "$BASE_REF" ]; then
+          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            BASE_REF="origin/$GITHUB_BASE_REF"
+          else
+            BASE_REF="HEAD~10"
+          fi
+        fi
+
+        git fetch origin "$GITHUB_BASE_REF" --depth=50 2>/dev/null || true
+
+        VIOLATIONS=0
+        DETAILS="[]"
+
+        check_email() {
+          local email="$1"
+
+          if [ -n "$BLOCK_NOREPLY" ] && [ "$BLOCK_NOREPLY" = "true" ]; then
+            if echo "$email" | grep -q "noreply.github.com"; then
+              return 1
+            fi
+          fi
+
+          if [ -n "$ALLOWED_EMAILS" ]; then
+            IFS=',' read -ra EMAILS <<< "$ALLOWED_EMAILS"
+            for allowed in "${EMAILS[@]}"; do
+              allowed=$(echo "$allowed" | xargs)
+              if [ "$email" = "$allowed" ]; then
+                return 0
+              fi
+            done
+          fi
+
+          if [ -n "$ALLOWED_DOMAINS" ]; then
+            IFS=',' read -ra DOMAINS <<< "$ALLOWED_DOMAINS"
+            domain="${email#*@}"
+            for allowed in "${DOMAINS[@]}"; do
+              allowed=$(echo "$allowed" | xargs)
+              if [ "$domain" = "$allowed" ]; then
+                return 0
+              fi
+            done
+          fi
+
+          if [ -z "$ALLOWED_EMAILS" ] && [ -z "$ALLOWED_DOMAINS" ]; then
+            return 0
+          fi
+
+          return 1
+        }
+
+        while IFS='|' read -r hash name email signed subject; do
+          VIOLATION=""
+
+          if ! check_email "$email"; then
+            VIOLATION="unauthorized email: $email"
+          fi
+
+          if [ "$REQUIRE_SIGNING" = "true" ] && [ "$signed" != "G" ] && [ "$signed" != "U" ]; then
+            if [ -n "$VIOLATION" ]; then
+              VIOLATION="$VIOLATION; unsigned commit"
+            else
+              VIOLATION="unsigned commit"
+            fi
+          fi
+
+          if [ -n "$VIOLATION" ]; then
+            VIOLATIONS=$((VIOLATIONS + 1))
+            echo "::error::Commit ${hash:0:8} by $name <$email>: $VIOLATION"
+            echo "  Subject: $subject"
+            DETAILS=$(echo "$DETAILS" | python3 -c "
+        import json, sys
+        d = json.load(sys.stdin)
+        d.append({'hash': '${hash:0:8}', 'email': '$email', 'name': '$name', 'violation': '$VIOLATION'})
+        print(json.dumps(d))
+        " 2>/dev/null || echo "$DETAILS")
+          fi
+        done < <(git log "$BASE_REF..HEAD" --format="%H|%an|%ae|%G?|%s" 2>/dev/null || true)
+
+        echo "violations=$VIOLATIONS" >> "$GITHUB_OUTPUT"
+        echo "details=$DETAILS" >> "$GITHUB_OUTPUT"
+
+        if [ "$VIOLATIONS" -gt 0 ]; then
+          echo ""
+          echo "::error::Found $VIOLATIONS identity violation(s). All commits must use authorized email addresses."
+          echo ""
+          echo "Allowed emails: ${ALLOWED_EMAILS:-any}"
+          echo "Allowed domains: ${ALLOWED_DOMAINS:-any}"
+          exit 1
+        fi
+
+        echo "All commits pass identity validation."
