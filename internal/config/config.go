@@ -162,11 +162,14 @@ func getJWTSecret() string {
 func getDefaultDBPath() string {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		log.Fatalf("Error getting home directory: %v", err)
+		log.Printf("Error getting home directory: %v, using temp", err)
+		homeDir = os.TempDir()
 	}
 	dbDir := filepath.Join(homeDir, ".config", "gitmultiverse")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
-		log.Fatalf("Error creating database directory: %v", err)
+		log.Printf("Error creating database directory: %v, using temp", err)
+		dbDir = filepath.Join(os.TempDir(), "gitmultiverse")
+		_ = os.MkdirAll(dbDir, 0755)
 	}
 	return filepath.Join(dbDir, "gitmultiverse.db")
 }
@@ -296,6 +299,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     provider TEXT DEFAULT 'github',
     account_type TEXT DEFAULT 'personal',
     ssh_key_id TEXT,
+    gpg_key_id TEXT DEFAULT '',
     settings TEXT DEFAULT '{}',
     is_active INTEGER DEFAULT 1,
     is_default INTEGER DEFAULT 0,
@@ -399,5 +403,10 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 	`
-	return db.Exec(sql).Error
+	if err := db.Exec(sql).Error; err != nil {
+		return err
+	}
+	// Add gpg_key_id to existing accounts tables (migration for DBs created before this column existed)
+	_ = db.Exec("ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''").Error
+	return nil
 }
