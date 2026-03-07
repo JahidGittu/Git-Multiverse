@@ -834,15 +834,15 @@ func appCreateShortcuts(targetPath string) {
 	home, _ := os.UserHomeDir()
 	desktop := filepath.Join(home, "Desktop")
 	shortcutPath := filepath.Join(desktop, "GitMultiverse.lnk")
-	psScript := fmt.Sprintf(`
-		$WshShell = New-Object -ComObject WScript.Shell
-		$Shortcut = $WshShell.CreateShortcut("%s")
-		$Shortcut.TargetPath = "%s"
-		$Shortcut.WorkingDirectory = "%s"
-		$Shortcut.Description = "GitMultiverse - Multi-Account Git Manager"
-		$Shortcut.Save()
-	`, shortcutPath, targetPath, filepath.Dir(targetPath))
-	exec.Command("powershell", "-Command", psScript).Run()
+	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut("%s");$S.TargetPath="%s";$S.WorkingDirectory="%s";$S.Description="GitMultiverse - Multi-Account Git Manager";$S.Save()`, shortcutPath, targetPath, filepath.Dir(targetPath))
+	appRunNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+}
+
+// appRunNoWindow runs a command without showing a console window (Windows).
+func appRunNoWindow(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	return cmd.Run()
 }
 
 // appSetDefaultAccount sets the first imported account as global Git identity

@@ -8,6 +8,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
+	"strings"
+	"syscall"
+	"unsafe"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/cmd"
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
@@ -30,16 +34,33 @@ var (
 )
 
 func main() {
+	// Recover from panics and show error (app is built with -H=windowsgui, so no console)
+	defer func() {
+		if r := recover(); r != nil {
+			showFatalError(fmt.Sprintf("GitMultiverse crashed: %v", r))
+			os.Exit(1)
+		}
+	}()
+	// --uninstall: run uninstall wizard first (no db needed)
+	if len(os.Args) >= 2 {
+		arg := strings.ToLower(os.Args[1])
+		if arg == "--uninstall" || arg == "-uninstall" || arg == "/uninstall" {
+			installer.RunUninstaller()
+			return
+		}
+	}
+
 	var err error
 	cfg = config.NewConfig()
 	db, err = config.InitializeDB(cfg)
 	if err != nil {
-		log.Printf("Database initialization warning: %v", err)
+		showFatalError(fmt.Sprintf("Database initialization failed: %v", err))
+		os.Exit(1)
 	}
 
 	// --setup or -setup: run installer wizard even if already installed (reinstall/repair)
 	if len(os.Args) >= 2 {
-		arg := os.Args[1]
+		arg := strings.ToLower(os.Args[1])
 		if arg == "--setup" || arg == "-setup" || arg == "/setup" {
 			installer.RunInstaller(db, embeddedBinaries)
 			return
@@ -77,6 +98,25 @@ func runCLI() {
 
 func runGUI() {
 	if err := ui.RunApp(db, cfg); err != nil {
-		log.Fatal(err)
+		showFatalError(fmt.Sprintf("Failed to start: %v", err))
+		os.Exit(1)
 	}
+}
+
+// showFatalError displays an error to the user (Windows GUI has no console).
+func showFatalError(msg string) {
+	log.Print(msg)
+	if runtime.GOOS == "windows" {
+		// Use MessageBox when built with windowsgui
+		showMessageBox(msg)
+	}
+}
+
+func showMessageBox(msg string) {
+	// Use syscall to show MessageBox - avoids importing walk (which might fail)
+	user32 := syscall.NewLazyDLL("user32.dll")
+	msgBox := user32.NewProc("MessageBoxW")
+	msgPtr, _ := syscall.UTF16PtrFromString(msg)
+	titlePtr, _ := syscall.UTF16PtrFromString("GitMultiverse Error")
+	msgBox.Call(0, uintptr(unsafe.Pointer(msgPtr)), uintptr(unsafe.Pointer(titlePtr)), 0x10) // MB_OK | MB_ICONERROR
 }
