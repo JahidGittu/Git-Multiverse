@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
@@ -32,6 +33,9 @@ func (m *AccountModel) RowCount() int {
 }
 
 func (m *AccountModel) Value(row, col int) interface{} {
+	if row < 0 || row >= len(m.items) {
+		return ""
+	}
 	item := m.items[row]
 	switch col {
 	case 0:
@@ -47,8 +51,6 @@ func (m *AccountModel) Value(row, col int) interface{} {
 }
 
 func (m *AccountModel) Refresh() error {
-	// Always scope accounts to the solo-mode guest user so the GUI
-	// shows exactly the same identities as the CLI.
 	userRepo := repository.NewUserRepository(m.db)
 	u, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 	if err != nil {
@@ -59,6 +61,15 @@ func (m *AccountModel) Refresh() error {
 	accounts, err := accountRepo.FindByUserID(context.Background(), u.ID)
 	if err != nil {
 		return err
+	}
+
+	// Auto-import from Git config when dashboard is empty
+	if len(accounts) == 0 {
+		discovered, _ := services.ImportGitAccounts(u.ID)
+		for _, acc := range discovered {
+			_ = accountRepo.Create(context.Background(), &acc)
+		}
+		accounts, _ = accountRepo.FindByUserID(context.Background(), u.ID)
 	}
 
 	m.items = accounts
@@ -88,15 +99,34 @@ func cliAvailable() bool {
 	return false
 }
 
+func refreshAccountsTable(table *walk.TableView, countLabel *walk.Label, model *AccountModel) {
+	if model == nil {
+		return
+	}
+	_ = model.Refresh()
+	if countLabel != nil {
+		countLabel.SetText(fmt.Sprintf("%d account(s)", len(model.items)))
+	}
+	if table != nil {
+		table.Invalidate()
+	}
+}
+
 func RunApp(db *gorm.DB, cfg *config.Config) error {
 	var mainWindow *walk.MainWindow
 	var statusBar *walk.StatusBarItem
 	var cliStatusLabel *walk.Label
 	var accountTable *walk.TableView
+	var accountCountLabel *walk.Label
+	var accountsPanel *walk.Composite
+	var cliPanel *walk.Composite
 	var model *AccountModel
 
 	model = &AccountModel{db: db}
 	model.Refresh()
+
+	// Build CLI panel children (categories and cards)
+	cliCategories := CLIReference()
 
 	// Run the main window with a light, native-style theme
 	if err := (declarative.MainWindow{
@@ -125,8 +155,34 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 					},
 					declarative.VSpacer{Size: 32},
 					declarative.PushButton{
-						Text: "Accounts",
-						Font: declarative.Font{PointSize: 10},
+						Text:      "Accounts",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() {
+							if accountsPanel != nil {
+								accountsPanel.SetVisible(true)
+							}
+							if cliPanel != nil {
+								cliPanel.SetVisible(false)
+							}
+							if statusBar != nil {
+								statusBar.SetText("Ready")
+							}
+						},
+					},
+					declarative.PushButton{
+						Text:      "CLI Reference",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() {
+							if accountsPanel != nil {
+								accountsPanel.SetVisible(false)
+							}
+							if cliPanel != nil {
+								cliPanel.SetVisible(true)
+							}
+							if statusBar != nil {
+								statusBar.SetText("CLI Reference")
+							}
+						},
 					},
 					declarative.PushButton{
 						Text:      "Clone repository",
@@ -148,10 +204,15 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 					declarative.VSpacer{Size: 16},
 				},
 			},
-			// Main content
+			// Main content — switchable between Accounts and CLI
 			declarative.Composite{
 				Layout: declarative.VBox{Margins: declarative.Margins{Left: 32, Right: 32, Top: 32, Bottom: 32}},
 				Children: []declarative.Widget{
+					// Accounts panel (default)
+					declarative.Composite{
+						AssignTo: &accountsPanel,
+						Layout:   declarative.VBox{MarginsZero: true},
+						Children: []declarative.Widget{
 					declarative.Composite{
 						Layout: declarative.HBox{MarginsZero: true},
 						Children: []declarative.Widget{
@@ -162,26 +223,82 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 							},
 							declarative.HSpacer{},
 							declarative.PushButton{
+								Text:      "Import from Git",
+								Font:      declarative.Font{PointSize: 10},
+								MinSize:   declarative.Size{Width: 120, Height: 36},
+								OnClicked: func() {
+									u, _ := repository.NewUserRepository(db).FindOrCreateGuest(context.Background(), "GitMultiverse User")
+									accRepo := repository.NewAccountRepository(db)
+									discovered, _ := services.ImportGitAccounts(u.ID)
+									existing, _ := accRepo.FindByUserID(context.Background(), u.ID)
+									existingEmails := make(map[string]bool)
+									for _, e := range existing {
+										existingEmails[strings.ToLower(strings.TrimSpace(e.Email))] = true
+									}
+									n := 0
+									var lastErr error
+									for _, acc := range discovered {
+										if existingEmails[strings.ToLower(strings.TrimSpace(acc.Email))] {
+											continue
+										}
+										if err := accRepo.Create(context.Background(), &acc); err != nil {
+											lastErr = err
+										} else {
+											n++
+										}
+									}
+									// When accounts exist (newly imported or already present), ensure model and display are in sync
+									if n > 0 {
+										existing, _ = accRepo.FindByUserID(context.Background(), u.ID)
+									}
+									model.items = existing
+									model.PublishRowsReset()
+									refreshAccountsTable(accountTable, accountCountLabel, model)
+									if n > 0 {
+										walk.MsgBox(mainWindow, "Import", fmt.Sprintf("Imported %d account(s) from Git config.", n), walk.MsgBoxIconInformation)
+									} else if len(discovered) == 0 {
+										walk.MsgBox(mainWindow, "Import", "No Git identity found. Set user.name and user.email (git config --global user.email you@example.com)", walk.MsgBoxIconInformation)
+									} else if len(existing) > 0 {
+										walk.MsgBox(mainWindow, "Import", fmt.Sprintf("Your %d account(s) are already imported and shown below.", len(existing)), walk.MsgBoxIconInformation)
+									} else {
+										msg := "Could not import accounts. Try adding them manually with \"Add account\"."
+										if lastErr != nil {
+											msg = fmt.Sprintf("Import failed: %v", lastErr)
+										}
+										walk.MsgBox(mainWindow, "Import", msg, walk.MsgBoxIconWarning)
+									}
+								},
+							},
+							declarative.PushButton{
 								Text:      "Add account",
 								Font:      declarative.Font{PointSize: 10},
 								MinSize:   declarative.Size{Width: 120, Height: 36},
-								OnClicked: func() { RunAddAccountDialog(mainWindow, model, db) },
+								OnClicked: func() { RunAddAccountDialog(mainWindow, model, db, accountTable, accountCountLabel) },
 							},
 						},
 					},
-					declarative.VSpacer{Size: 24},
+					declarative.Label{
+						AssignTo:  &accountCountLabel,
+						Text:      "0 account(s)",
+						Font:      declarative.Font{PointSize: 10},
+						TextColor: walk.RGB(80, 80, 80),
+					},
+					declarative.VSpacer{Size: 8},
 					declarative.TableView{
 						AssignTo:         &accountTable,
 						Model:            model,
 						AlternatingRowBG: true,
+						ColumnsSizable:   true,
+						MinSize:          declarative.Size{Width: 580, Height: 200},
+						MaxSize:          declarative.Size{Width: 580, Height: 400},
 						Columns: []declarative.TableViewColumn{
-							{Title: "Name", Width: 180},
-							{Title: "Email", Width: 240},
-							{Title: "Username", Width: 160},
-							{Title: "Provider", Width: 100},
+							{Title: "Name", Width: 160},
+							{Title: "Email", Width: 220},
+							{Title: "Username", Width: 120},
+							{Title: "Provider", Width: 70},
 						},
 					},
-					declarative.VSpacer{Size: 20},
+					declarative.VSpacer{Size: 12},
 					declarative.Composite{
 						Layout: declarative.HBox{MarginsZero: true},
 						Children: []declarative.Widget{
@@ -189,9 +306,12 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 								Text:    "Edit",
 								MinSize: declarative.Size{Height: 36, Width: 90},
 								OnClicked: func() {
-									idx := accountTable.CurrentIndex()
+									idx := -1
+									if accountTable != nil {
+										idx = accountTable.CurrentIndex()
+									}
 									if idx >= 0 && idx < len(model.items) {
-										RunEditAccountDialog(mainWindow, model, db, &model.items[idx])
+										RunEditAccountDialog(mainWindow, model, db, &model.items[idx], accountTable, accountCountLabel)
 									}
 								},
 							},
@@ -199,19 +319,36 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 								Text:    "Remove",
 								MinSize: declarative.Size{Height: 36, Width: 90},
 								OnClicked: func() {
-									idx := accountTable.CurrentIndex()
-									if idx >= 0 {
+									idx := -1
+									if accountTable != nil {
+										idx = accountTable.CurrentIndex()
+									}
+									if idx >= 0 && idx < len(model.items) {
 										item := model.items[idx]
 										if walk.MsgBox(mainWindow, "Remove account",
 											fmt.Sprintf("Remove '%s'?", item.Name),
 											walk.MsgBoxIconQuestion|walk.MsgBoxYesNo) == walk.DlgCmdYes {
 											db.Delete(&item)
-											model.Refresh()
+											refreshAccountsTable(accountTable, accountCountLabel, model)
 										}
 									}
 								},
 							},
 							declarative.HSpacer{},
+						},
+					},
+						},
+					},
+					// CLI Reference panel (hidden by default)
+					declarative.Composite{
+						AssignTo: &cliPanel,
+						Layout:   declarative.VBox{MarginsZero: true},
+						Visible:  false,
+						Children: []declarative.Widget{
+							declarative.ScrollView{
+								Layout:   declarative.VBox{Margins: declarative.Margins{Right: 8}},
+								Children: buildCLIPanelChildren(func() walk.Form { return mainWindow }, cliCategories),
+							},
 						},
 					},
 				},
@@ -227,6 +364,9 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 	}.Create()); err != nil {
 		return err
 	}
+
+	// Refresh model and display after UI is built (accounts may have been added by installer or auto-import)
+	refreshAccountsTable(accountTable, accountCountLabel, model)
 
 	// Center main window on screen
 	screenW := int(win.GetSystemMetrics(win.SM_CXSCREEN))
@@ -264,7 +404,7 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 	return nil
 }
 
-func RunAddAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB) {
+func RunAddAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, table *walk.TableView, countLabel *walk.Label) {
 	var dlg *walk.Dialog
 	var name, email, user, provider *walk.LineEdit
 
@@ -297,7 +437,7 @@ func RunAddAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB) {
 						Provider: provider.Text(),
 					}
 					accRepo.Create(context.Background(), newAcc)
-					model.Refresh()
+					refreshAccountsTable(table, countLabel, model)
 					dlg.Accept()
 				},
 			},
@@ -306,7 +446,7 @@ func RunAddAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB) {
 }
 
 // RunEditAccountDialog allows editing an existing Git identity from the GUI.
-func RunEditAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, acc *models.Account) {
+func RunEditAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, acc *models.Account, table *walk.TableView, countLabel *walk.Label) {
 	var dlg *walk.Dialog
 	var name, email, user, provider *walk.LineEdit
 
@@ -336,7 +476,7 @@ func RunEditAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, acc
 					acc.Provider = provider.Text()
 
 					_ = accRepo.Update(context.Background(), acc)
-					_ = model.Refresh()
+					refreshAccountsTable(table, countLabel, model)
 					dlg.Accept()
 				},
 			},
@@ -369,6 +509,77 @@ func RunCloneDialog(owner walk.Form, statusBar *walk.StatusBarItem, db *gorm.DB,
 					}
 					dlg.Accept()
 				},
+			},
+		},
+	}.Run(owner)
+}
+
+// RunCLICommandDetailDialog shows full command details as multiple category-wise paragraphs.
+func RunCLICommandDetailDialog(owner walk.Form, cmd CLICommand) {
+	var dlg *walk.Dialog
+
+	// Build children: each category as a separate paragraph section
+	var children []declarative.Widget
+	children = append(children, declarative.Label{
+		Text:      cmd.Short,
+		Font:      declarative.Font{PointSize: 11, Bold: true},
+		TextColor: walk.RGB(40, 40, 40),
+	})
+	children = append(children, declarative.VSpacer{Size: 16})
+
+	addSection := func(title, content string) {
+		if content == "" {
+			return
+		}
+		children = append(children, declarative.Label{
+			Text:      title,
+			Font:      declarative.Font{PointSize: 10, Bold: true},
+			TextColor: walk.RGB(60, 60, 60),
+		})
+		children = append(children, declarative.VSpacer{Size: 4})
+		children = append(children, declarative.Label{
+			Text:      content,
+			Font:      declarative.Font{PointSize: 9},
+			TextColor: walk.RGB(80, 80, 80),
+		})
+		children = append(children, declarative.VSpacer{Size: 12})
+	}
+
+	if cmd.Category != "" {
+		addSection("Category", cmd.Category)
+	}
+	addSection("Command", cmd.Use)
+	if cmd.SubCommands != "" {
+		addSection("Sub Commands", cmd.SubCommands)
+	}
+	addSection("Overview", cmd.Long)
+	if cmd.Problem != "" {
+		addSection("Problem", cmd.Problem)
+	}
+	if cmd.Solutions != "" {
+		addSection("Solutions", cmd.Solutions)
+	}
+	if cmd.Example != "" {
+		addSection("Example", cmd.Example)
+	}
+	if cmd.Aliases != "" {
+		addSection("Aliases", cmd.Aliases)
+	}
+
+	declarative.Dialog{
+		AssignTo: &dlg,
+		Title:    cmd.Category + " — " + cmd.Use,
+		MinSize:  declarative.Size{Width: 560, Height: 520},
+		Layout:   declarative.VBox{Margins: declarative.Margins{Left: 24, Right: 24, Top: 24, Bottom: 24}},
+		Children: []declarative.Widget{
+			declarative.ScrollView{
+				Layout:   declarative.VBox{MarginsZero: true},
+				Children: children,
+			},
+			declarative.VSpacer{Size: 12},
+			declarative.PushButton{
+				Text: "Close",
+				OnClicked: func() { dlg.Accept() },
 			},
 		},
 	}.Run(owner)
