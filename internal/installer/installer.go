@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"embed"
@@ -42,6 +43,16 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED.
 
 By clicking "I Agree", you accept the terms of this license agreement.`
+
+// runNoWindow runs a command without showing a console/PowerShell window.
+func runNoWindow(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	return cmd.Run()
+}
+
+// Wizard size: all install/uninstall steps use the same dimensions.
+const wizardWidth, wizardHeight = 600, 500
 
 // centerFormOnScreen centers a form (dialog or main window) on the primary screen.
 func centerFormOnScreen(form walk.Form) {
@@ -83,10 +94,18 @@ func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS) {
 
 	// Step 5: Finish
 	if showCompleteDialog() == 1 {
-		// Launch the professional GUI
+		// Launch the professional GUI (detached, so it survives installer exit)
 		targetPath := filepath.Join(targetDir, "GitMultiverse.exe")
-		exec.Command(targetPath).Start()
+		launchInstalledApp(targetPath, targetDir)
 	}
+}
+
+// launchInstalledApp starts the installed app with correct working directory.
+// Direct exec (no cmd/start) avoids path parsing issues with "Program Files".
+func launchInstalledApp(exePath, workDir string) {
+	cmd := exec.Command(exePath)
+	cmd.Dir = workDir
+	_ = cmd.Start()
 }
 
 // showWelcomeDialog shows the welcome screen (light theme)
@@ -96,7 +115,8 @@ func showWelcomeDialog() int {
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 1/5: Welcome",
-		MinSize:    declarative.Size{Width: 550, Height: 450},
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40, Bottom: 30}},
 		Children: []declarative.Widget{
@@ -157,7 +177,8 @@ func showLicenseDialog() (int, bool) {
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 2/5: License Agreement",
-		MinSize:    declarative.Size{Width: 600, Height: 500},
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 30, Right: 30, Top: 30, Bottom: 25}},
 		Children: []declarative.Widget{
@@ -224,7 +245,8 @@ func showImportDialog(db *gorm.DB) int {
 	err := (declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 3/5: Discovery",
-		MinSize:    declarative.Size{Width: 550, Height: 450},
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 35, Right: 35, Top: 35, Bottom: 25}},
 		Children: []declarative.Widget{
@@ -307,7 +329,8 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS) {
 	declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 4/5: Installing",
-		MinSize:    declarative.Size{Width: 500, Height: 250},
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40}},
 		Children: []declarative.Widget{
@@ -334,15 +357,19 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS) {
 	dlg.Show()
 
 	go func() {
-		status.SetText("Creating directories...")
-		progress.SetValue(10)
+		update := func(msg string, pct int) {
+			dlg.Synchronize(func() {
+				status.SetText(msg)
+				progress.SetValue(pct)
+			})
+		}
+		update("Creating directories...", 10)
 		os.MkdirAll(targetDir, 0755)
 		binDir := filepath.Join(targetDir, "bin")
 		os.MkdirAll(binDir, 0755)
 		time.Sleep(800 * time.Millisecond)
 
-		status.SetText("Installing CLI and tools...")
-		progress.SetValue(30)
+		update("Installing CLI and tools...", 30)
 
 		appPath := filepath.Join(targetDir, "GitMultiverse.exe")
 		cliPath := filepath.Join(binDir, "gitm.exe")
@@ -361,22 +388,19 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS) {
 
 		time.Sleep(800 * time.Millisecond)
 
-		// Step 3: Server binary
-		status.SetText("Installing background service...")
-		progress.SetValue(60)
+		update("Installing background service...", 60)
 		time.Sleep(800 * time.Millisecond)
 
-		// Step 4: PATH and shortcuts
-		status.SetText("Adding to PATH and creating shortcuts...")
-		progress.SetValue(80)
+		update("Adding to PATH and creating shortcuts...", 80)
 		addToSystemPATH(binDir)
 		createShortcuts(appPath)
 		time.Sleep(800 * time.Millisecond)
 
-		status.SetText("Installation complete!")
-		progress.SetValue(100)
+		update("Installation complete!", 100)
 		time.Sleep(1000 * time.Millisecond)
-		dlg.Close(1)
+		dlg.Synchronize(func() {
+			dlg.Close(1)
+		})
 	}()
 
 	dlg.Run()
@@ -388,7 +412,8 @@ func showCompleteDialog() int {
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 5/5: Finish",
-		MinSize:    declarative.Size{Width: 550, Height: 400},
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40, Bottom: 30}},
 		Children: []declarative.Widget{
@@ -447,37 +472,59 @@ func addToSystemPATH(dir string) {
 	}
 }
 
+func removeFromSystemPATH(dir string) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+
+	path, _, err := k.GetStringValue("Path")
+	if err != nil {
+		return
+	}
+
+	dirNorm := strings.ToLower(strings.TrimSpace(filepath.Clean(dir)))
+	parts := strings.Split(path, ";")
+	var kept []string
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		pNorm := strings.ToLower(filepath.Clean(trimmed))
+		if pNorm == dirNorm || strings.HasPrefix(pNorm, dirNorm+`\`) {
+			continue // remove this entry
+		}
+		kept = append(kept, p)
+	}
+	k.SetStringValue("Path", strings.Join(kept, ";"))
+	broadcastEnvironmentUpdate()
+}
+
 func broadcastEnvironmentUpdate() {
-	cmd := exec.Command("powershell", "-Command", `
-		$HWND_BROADCAST = [IntPtr]0xffff
-		$WM_SETTINGCHANGE = 0x001A
-		$SMTO_ABORTIFHUNG = 0x0002
-		$result = 0
-		$signature = @'
-[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
-'@
-		$type = Add-Type -MemberDefinition $signature -Name "Win32" -Namespace "EnvWatcher" -PassThru
-		$type::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [IntPtr]::Zero, "Environment", $SMTO_ABORTIFHUNG, 1000, [ref]$result)
-	`)
-	cmd.Run()
+	script := `$HWND_BROADCAST=[IntPtr]0xffff;$WM_SETTINGCHANGE=0x001A;$SMTO_ABORTIFHUNG=0x0002;$r=0;$sig='[DllImport("user32.dll",CharSet=CharSet.Auto)]public static extern IntPtr SendMessageTimeout(IntPtr hWnd,uint Msg,IntPtr wParam,string lParam,uint fuFlags,uint uTimeout,out IntPtr lpdwResult);';$t=Add-Type -MemberDefinition $sig -Name Win32 -Namespace EnvWatcher -PassThru;$t::SendMessageTimeout($HWND_BROADCAST,$WM_SETTINGCHANGE,[IntPtr]::Zero,"Environment",$SMTO_ABORTIFHUNG,1000,[ref]$r)`
+	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
 }
 
 func createShortcuts(targetPath string) {
 	home, _ := os.UserHomeDir()
 	desktop := filepath.Join(home, "Desktop")
-	shortcutPath := filepath.Join(desktop, "GitMultiverse.lnk")
+	oneDriveDesktop := filepath.Join(home, "OneDrive", "Desktop")
 
-	psScript := fmt.Sprintf(`
-		$WshShell = New-Object -ComObject WScript.Shell
-		$Shortcut = $WshShell.CreateShortcut("%s")
-		$Shortcut.TargetPath = "%s"
-		$Shortcut.WorkingDirectory = "%s"
-		$Shortcut.Description = "GitMultiverse - Multi-Account Git Manager"
-		$Shortcut.Save()
-	`, shortcutPath, targetPath, filepath.Dir(targetPath))
+	createShortcut(filepath.Join(desktop, "GitMultiverse.lnk"), targetPath)
+	createShortcut(filepath.Join(oneDriveDesktop, "GitMultiverse.lnk"), targetPath)
+	createShortcut(filepath.Join(desktop, "Uninstall GitMultiverse.lnk"), targetPath, "--uninstall")
+	createShortcut(filepath.Join(oneDriveDesktop, "Uninstall GitMultiverse.lnk"), targetPath, "--uninstall")
+}
 
-	exec.Command("powershell", "-Command", psScript).Run()
+func createShortcut(shortcutPath, targetPath string, args ...string) {
+	argStr := ""
+	if len(args) > 0 {
+		argStr = " " + strings.Join(args, " ")
+	}
+	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut("%s");$S.TargetPath="%s";$S.Arguments="%s";$S.WorkingDirectory="%s";$S.Description="GitMultiverse";$S.Save()`, shortcutPath, targetPath, argStr, filepath.Dir(targetPath))
+	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 }
 
 func restoreBinary(fs embed.FS, src, dest string) error {
@@ -486,4 +533,242 @@ func restoreBinary(fs embed.FS, src, dest string) error {
 		return err
 	}
 	return os.WriteFile(dest, data, 0755)
+}
+
+// RunUninstaller runs the uninstall wizard. Removes app, database, PATH, shortcuts, PowerShell integration.
+// Does NOT touch Git global config (user.name, user.email).
+func RunUninstaller() {
+	installDir := `C:\Program Files\GitMultiverse`
+	binDir := filepath.Join(installDir, "bin")
+
+	if showUninstallConfirmDialog() != 1 {
+		return
+	}
+
+	showUninstallingDialog(binDir, installDir)
+}
+
+func removeShortcuts() {
+	home, _ := os.UserHomeDir()
+	for _, name := range []string{"GitMultiverse.lnk", "Uninstall GitMultiverse.lnk"} {
+		os.Remove(filepath.Join(home, "Desktop", name))
+		os.Remove(filepath.Join(home, "OneDrive", "Desktop", name))
+	}
+}
+
+func removePowerShellPromptIntegration(_ string) {
+	marker := "# GitMultiverse prompt"
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
+		profilePath := filepath.Join(home, "Documents", subDir, "Microsoft.PowerShell_profile.ps1")
+		data, err := os.ReadFile(profilePath)
+		if err != nil {
+			continue
+		}
+		content := string(data)
+		if !strings.Contains(content, marker) {
+			continue
+		}
+		lines := strings.Split(content, "\n")
+		var out []string
+		inBlock := false
+		for _, line := range lines {
+			if strings.Contains(line, marker) {
+				inBlock = true
+				continue
+			}
+			if inBlock {
+				if strings.TrimSpace(line) == "" || strings.Contains(line, "gitm") || strings.Contains(line, "env:PATH") {
+					continue
+				}
+				inBlock = false
+			}
+			out = append(out, line)
+		}
+		newContent := strings.TrimSuffix(strings.Join(out, "\n"), "\n")
+		if newContent != "" {
+			newContent += "\n"
+		}
+		os.WriteFile(profilePath, []byte(newContent), 0644)
+	}
+}
+
+func removeDatabase() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	dbDir := filepath.Join(home, ".config", "gitmultiverse")
+	os.RemoveAll(dbDir)
+}
+
+func removeInstallDir(installDir string) {
+	os.RemoveAll(installDir)
+}
+
+func showUninstallConfirmDialog() int {
+	var dlg *walk.Dialog
+
+	if err := (declarative.Dialog{
+		AssignTo:   &dlg,
+		Title:      "GitMultiverse Uninstall",
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
+		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40, Bottom: 30}},
+		Children: []declarative.Widget{
+			declarative.Label{
+				Text:      "Uninstall GitMultiverse",
+				Font:      declarative.Font{PointSize: 20, Bold: true},
+				TextColor: walk.RGB(180, 0, 0),
+			},
+			declarative.VSpacer{Size: 20},
+			declarative.Label{
+				Text: "This will remove GitMultiverse from your computer:\n\n" +
+					"• Application and CLI (gitm)\n" +
+					"• Database and settings\n" +
+					"• PATH and shortcut entries\n" +
+					"• PowerShell prompt integration\n\n" +
+					"Your Git global config (user.name, user.email) will NOT be changed.",
+				TextColor: walk.RGB(64, 64, 64),
+			},
+			declarative.VSpacer{},
+			declarative.Composite{
+				Layout: declarative.HBox{MarginsZero: true},
+				Children: []declarative.Widget{
+					declarative.HSpacer{},
+					declarative.PushButton{
+						Text: "Cancel",
+						OnClicked: func() {
+							dlg.Close(0)
+						},
+					},
+					declarative.PushButton{
+						Text:    "Uninstall",
+						MinSize: declarative.Size{Width: 120, Height: 40},
+						OnClicked: func() {
+							dlg.Close(1)
+						},
+					},
+				},
+			},
+		},
+	}.Create(nil)); err != nil {
+		return 0
+	}
+	centerFormOnScreen(dlg)
+	return dlg.Run()
+}
+
+func showUninstallingDialog(binDir, installDir string) {
+	var dlg *walk.Dialog
+	var progress *walk.ProgressBar
+	var status *walk.Label
+
+	if err := (declarative.Dialog{
+		AssignTo:   &dlg,
+		Title:      "GitMultiverse Uninstall",
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
+		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40}},
+		Children: []declarative.Widget{
+			declarative.Label{
+				Text:      "Removing GitMultiverse",
+				Font:      declarative.Font{PointSize: 16, Bold: true},
+				TextColor: walk.RGB(0, 0, 0),
+			},
+			declarative.VSpacer{Size: 25},
+			declarative.ProgressBar{
+				AssignTo: &progress,
+				MaxValue: 100,
+			},
+			declarative.VSpacer{Size: 15},
+			declarative.Label{
+				AssignTo:  &status,
+				Text:     "Initializing...",
+				TextColor: walk.RGB(80, 80, 80),
+			},
+		},
+	}.Create(nil)); err != nil {
+		return
+	}
+	centerFormOnScreen(dlg)
+	dlg.Show()
+
+	go func() {
+		step := func(msg string, pct int) {
+			dlg.Synchronize(func() {
+				status.SetText(msg)
+				progress.SetValue(pct)
+			})
+			time.Sleep(300 * time.Millisecond)
+		}
+		step("Removing from system PATH...", 15)
+		removeFromSystemPATH(binDir)
+
+		step("Removing PowerShell integration...", 30)
+		removePowerShellPromptIntegration(binDir)
+
+		step("Removing shortcuts...", 45)
+		removeShortcuts()
+
+		step("Removing database and settings...", 60)
+		removeDatabase()
+
+		step("Removing application files...", 85)
+		removeInstallDir(installDir)
+
+		dlg.Synchronize(func() {
+			status.SetText("Uninstall complete!")
+			progress.SetValue(100)
+		})
+		time.Sleep(500 * time.Millisecond)
+		dlg.Synchronize(func() {
+			dlg.Close(1)
+		})
+	}()
+
+	dlg.Run()
+
+	showUninstallCompleteDialog()
+}
+
+func showUninstallCompleteDialog() {
+	var dlg *walk.Dialog
+
+	if err := (declarative.Dialog{
+		AssignTo:   &dlg,
+		Title:      "Uninstall Complete",
+		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
+		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
+		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40, Bottom: 30}},
+		Children: []declarative.Widget{
+			declarative.Label{
+				Text:      "GitMultiverse has been removed from your computer.",
+				Font:      declarative.Font{PointSize: 14, Bold: true},
+				TextColor: walk.RGB(0, 100, 0),
+			},
+			declarative.VSpacer{Size: 15},
+			declarative.Label{
+				Text:      "Your Git config (user.name, user.email) was not modified.",
+				TextColor: walk.RGB(80, 80, 80),
+			},
+			declarative.VSpacer{},
+			declarative.PushButton{
+				Text: "OK",
+				OnClicked: func() {
+					dlg.Close(1)
+				},
+			},
+		},
+	}.Create(nil)); err != nil {
+		return
+	}
+	centerFormOnScreen(dlg)
+	dlg.Run()
 }
