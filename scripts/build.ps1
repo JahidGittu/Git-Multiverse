@@ -31,13 +31,18 @@ Copy-Item "bin/gitm.exe" "cmd/GitMultiverse/bin/gitm.exe" -Force
 Copy-Item "bin/gitmultiverse-server.exe" "cmd/GitMultiverse/bin/gitmultiverse-server.exe" -Force
 Copy-Item "bin/git-interceptor.exe" "cmd/GitMultiverse/bin/git-interceptor.exe" -Force
 
-# 6. Generate Resources (Icon and Manifest) - optional
-Write-Host "🎨 Generating Windows resources (if icon & manifest present)..." -ForegroundColor Yellow
-$rsrcCmd = Get-Command rsrc -ErrorAction SilentlyContinue
-if ($rsrcCmd -and (Test-Path "cmd/GitMultiverse/icon.ico") -and (Test-Path "cmd/GitMultiverse/manifest.xml")) {
-    Invoke-Expression "rsrc -manifest ./cmd/GitMultiverse/manifest.xml -ico ./cmd/GitMultiverse/icon.ico -o ./cmd/GitMultiverse/rsrc.syso"
+# 6. Generate Resources (Icon and Manifest)
+Write-Host "🎨 Generating Windows resources (icon & manifest)..." -ForegroundColor Yellow
+& "$PSScriptRoot/ensure-icon.ps1"
+go install github.com/akavel/rsrc@latest
+$env:Path = "$env:USERPROFILE\go\bin;$env:Path"
+if ((Test-Path "cmd/GitMultiverse/icon.ico") -and (Test-Path "cmd/GitMultiverse/manifest.xml")) {
+    Push-Location "cmd/GitMultiverse"
+    rsrc -manifest manifest.xml -ico icon.ico -o rsrc.syso
+    Pop-Location
+    Write-Host "✅ Resources embedded (icon + manifest)" -ForegroundColor Green
 } else {
-    Write-Host "ℹ️  'rsrc' tool or icon/manifest not found. Skipping resource generation." -ForegroundColor DarkYellow
+    Write-Host "⚠️  icon.ico or manifest.xml missing. Skipping resource generation." -ForegroundColor DarkYellow
 }
 
 # 7. Build Professional Unified Installer (GUI subsystem, no console window)
