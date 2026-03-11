@@ -70,8 +70,8 @@ func centerFormOnScreen(form walk.Form) {
 	form.SetBoundsPixels(walk.Rectangle{X: x, Y: y, Width: bounds.Width, Height: bounds.Height})
 }
 
-// RunInstaller runs the installation wizard
-func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS) {
+// RunInstaller runs the installation wizard (standalone or first-run).
+func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
 	targetDir := `C:\Program Files\GitMultiverse`
 
 	// Step 1: Welcome
@@ -90,7 +90,7 @@ func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS) {
 	}
 
 	// Step 4: Installation Progress
-	showInstallingDialog(targetDir, embeddedBinaries)
+	showInstallingDialog(targetDir, embeddedBinaries, version)
 
 	// Step 5: Finish
 	if showCompleteDialog() == 1 {
@@ -98,6 +98,50 @@ func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS) {
 		targetPath := filepath.Join(targetDir, "GitMultiverse.exe")
 		launchInstalledApp(targetPath, targetDir)
 	}
+}
+
+// getInstallDirFromExe returns the install dir when running from installed location.
+func getInstallDirFromExe() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	// When installed: exe is .../GitMultiverse/GitMultiverse.exe, parent dir is install root
+	if filepath.Base(dir) == "GitMultiverse" {
+		return dir
+	}
+	return ""
+}
+
+// registerAddRemovePrograms adds GitMultiverse to Control Panel (Settings > Apps) for easy uninstall.
+// Requires admin when installing to Program Files (HKLM write).
+func registerAddRemovePrograms(installDir, exePath, version string) {
+	if version == "" {
+		version = "1.0.0"
+	}
+	keyPath := `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, keyPath, registry.WRITE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.SetStringValue("DisplayName", "GitMultiverse")
+	_ = k.SetStringValue("UninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
+	_ = k.SetStringValue("InstallLocation", installDir)
+	_ = k.SetStringValue("DisplayVersion", version)
+	_ = k.SetStringValue("Publisher", "GitMultiverse Team")
+	_ = k.SetStringValue("DisplayIcon", exePath)
+	_ = k.SetDWordValue("NoModify", 1)
+	_ = k.SetDWordValue("NoRepair", 1)
+	// Optional: EstimatedSize (KB) for Control Panel listing - ~80MB typical
+	_ = k.SetDWordValue("EstimatedSize", 81920)
+	_ = k.SetStringValue("InstallDate", time.Now().Format("20060102"))
+}
+
+// removeAddRemoveProgramsEntry removes the Control Panel entry (standalone install only).
+func removeAddRemoveProgramsEntry() {
+	_ = registry.DeleteKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`)
 }
 
 // launchInstalledApp starts the installed app with correct working directory.
@@ -321,7 +365,7 @@ func showImportDialog(db *gorm.DB) int {
 	return result
 }
 
-func showInstallingDialog(targetDir string, embeddedBinaries embed.FS) {
+func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version string) {
 	var dlg *walk.Dialog
 	var progress *walk.ProgressBar
 	var status *walk.Label
@@ -394,6 +438,7 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS) {
 		update("Adding to PATH and creating shortcuts...", 80)
 		addToSystemPATH(binDir)
 		createShortcuts(appPath)
+		registerAddRemovePrograms(targetDir, appPath, version)
 		time.Sleep(800 * time.Millisecond)
 
 		update("Installation complete!", 100)
@@ -433,7 +478,8 @@ func showCompleteDialog() int {
 					"• GitMultiverse GUI and CLI\n" +
 					"• gitm command (in PATH)\n" +
 					"• Git interceptor (optional: run 'gitm install')\n" +
-					"• Desktop shortcut",
+					"• Desktop shortcut\n" +
+					"• Uninstall via Settings > Apps",
 				TextColor: walk.RGB(80, 80, 80),
 			},
 			declarative.VSpacer{},
@@ -514,8 +560,7 @@ func createShortcuts(targetPath string) {
 
 	createShortcut(filepath.Join(desktop, "GitMultiverse.lnk"), targetPath)
 	createShortcut(filepath.Join(oneDriveDesktop, "GitMultiverse.lnk"), targetPath)
-	createShortcut(filepath.Join(desktop, "Uninstall GitMultiverse.lnk"), targetPath, "--uninstall")
-	createShortcut(filepath.Join(oneDriveDesktop, "Uninstall GitMultiverse.lnk"), targetPath, "--uninstall")
+	// Uninstall via Control Panel (Settings > Apps) - no desktop shortcut
 }
 
 func createShortcut(shortcutPath, targetPath string, args ...string) {
@@ -538,21 +583,29 @@ func restoreBinary(fs embed.FS, src, dest string) error {
 // RunUninstaller runs the uninstall wizard. Removes app, database, PATH, shortcuts, PowerShell integration.
 // Does NOT touch Git global config (user.name, user.email).
 func RunUninstaller() {
-	installDir := `C:\Program Files\GitMultiverse`
+	installDir := getInstallDirForUninstall()
 	binDir := filepath.Join(installDir, "bin")
 
 	if showUninstallConfirmDialog() != 1 {
 		return
 	}
 
-	showUninstallingDialog(binDir, installDir)
+	showUninstallingDialog(binDir, installDir, false)
+}
+
+// getInstallDirForUninstall returns install dir (from exe location when installed, else default).
+func getInstallDirForUninstall() string {
+	if dir := getInstallDirFromExe(); dir != "" {
+		return dir
+	}
+	return `C:\Program Files\GitMultiverse`
 }
 
 func removeShortcuts() {
 	home, _ := os.UserHomeDir()
 	for _, name := range []string{"GitMultiverse.lnk", "Uninstall GitMultiverse.lnk"} {
-		os.Remove(filepath.Join(home, "Desktop", name))
-		os.Remove(filepath.Join(home, "OneDrive", "Desktop", name))
+		_ = os.Remove(filepath.Join(home, "Desktop", name))
+		_ = os.Remove(filepath.Join(home, "OneDrive", "Desktop", name))
 	}
 }
 
@@ -663,7 +716,7 @@ func showUninstallConfirmDialog() int {
 	return dlg.Run()
 }
 
-func showUninstallingDialog(binDir, installDir string) {
+func showUninstallingDialog(binDir, installDir string, msiInstalled bool) {
 	var dlg *walk.Dialog
 	var progress *walk.ProgressBar
 	var status *walk.Label
@@ -719,8 +772,15 @@ func showUninstallingDialog(binDir, installDir string) {
 		step("Removing database and settings...", 60)
 		removeDatabase()
 
-		step("Removing application files...", 85)
-		removeInstallDir(installDir)
+		if msiInstalled {
+			step("Completing uninstall...", 85)
+			// MSI will remove files via msiexec /x (run after dialog closes)
+		} else {
+			step("Removing from Control Panel...", 80)
+			removeAddRemoveProgramsEntry()
+			step("Removing application files...", 85)
+			removeInstallDir(installDir)
+		}
 
 		dlg.Synchronize(func() {
 			status.SetText("Uninstall complete!")

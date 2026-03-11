@@ -6,9 +6,9 @@ $ErrorActionPreference = "Stop"
 Write-Host "=== GitMultiverse Wails Build ===" -ForegroundColor Cyan
 Write-Host ""
 
-# Step 1: Generate installer assets (icon, banners)
-Write-Host "[1/6] Generating installer assets..." -ForegroundColor Yellow
-if (!(Test-Path "installer/icon.ico")) {
+# Step 1: Generate app icon
+Write-Host "[1/6] Generating app icon..." -ForegroundColor Yellow
+if (!(Test-Path "cmd/GitMultiverse/icon.ico")) {
     Push-Location scripts
     go run gen_icon.go
     Pop-Location
@@ -76,5 +76,5 @@ Write-Host "  bin/gitmultiverse-server.exe     - Backend server"
 Write-Host "  bin/git-interceptor.exe          - Git wrapper"
 Write-Host "  bin/GitMultiverse.exe            - Main application"
 Write-Host ""
-Write-Host "To create installer:" -ForegroundColor Cyan
-Write-Host "  cd installer && .\build-msi.bat"
+Write-Host "To build installer:" -ForegroundColor Cyan
+Write-Host "  .\scripts\build.ps1"

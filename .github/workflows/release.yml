@@ -68,41 +68,17 @@ jobs:
         with:
           go-version: "1.22"
 
-      - name: Install WiX Toolset
-        run: choco install wixtoolset -y
-
-      - name: Build all binaries
+      - name: Build Windows Installer (Professional .exe)
         run: |
-          New-Item -ItemType Directory -Path bin -Force | Out-Null
-          go build -ldflags="-s -w" -o bin/gitm.exe ./cmd/cli
-          go build -ldflags="-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
-          go build -ldflags="-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
-
-      - name: Build GUI
-        run: |
-          New-Item -ItemType Directory -Path cmd/GitMultiverse/bin -Force | Out-Null
-          Copy-Item bin/gitm.exe cmd/GitMultiverse/bin/
-          Copy-Item bin/gitmultiverse-server.exe cmd/GitMultiverse/bin/
-          Copy-Item bin/git-interceptor.exe cmd/GitMultiverse/bin/
-          go build -ldflags="-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
-
-      - name: Build MSI installer
-        run: |
-          $version = "${{ github.ref_name }}" -replace '^v', ''
-          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-          .\installer\build-msi.ps1 $version
+          .\scripts\build.ps1
         shell: pwsh
 
-      - name: Upload MSI to GitHub Release
+      - name: Upload to GitHub Release
         run: |
           $version = "${{ github.ref_name }}" -replace '^v', ''
-          $msiSrc = "installer/GitMultiverse-$version.msi"
-          if (-not (Test-Path $msiSrc)) {
-            Write-Error "MSI not found: $msiSrc"
-          }
-          Copy-Item $msiSrc -Destination "installer/GitMultiverse-Windows-Installer-$version.msi"
-          gh release upload "${{ github.ref_name }}" "installer/GitMultiverse-Windows-Installer-$version.msi" --repo "${{ github.repository }}" --clobber
-          Write-Host "Uploaded: GitMultiverse-Windows-Installer-$version.msi"
+          Copy-Item "bin/GitMultiverse.exe" -Destination "GitMultiverse-Windows-$version.exe"
+          gh release upload "${{ github.ref_name }}" "GitMultiverse-Windows-$version.exe" --repo "${{ github.repository }}" --clobber
+          Write-Host "Uploaded: GitMultiverse-Windows-$version.exe (professional installer)"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -110,6 +86,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: GitMultiverse-Windows-${{ github.ref_name }}
-          path: |
-            bin/*.exe
-            installer/*.msi
+          path: bin/*.exe

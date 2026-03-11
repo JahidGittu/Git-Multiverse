@@ -11,7 +11,7 @@ GitMultiverse is a **multi-account Git identity manager** targeting developers w
 | Area | Strength |
 |------|----------|
 | **Feature breadth** | Full CLI (20+ commands), desktop GUI, git-interceptor, GitHub Action, backup/restore |
-| **Multi-platform** | Windows, macOS, Linux; Homebrew, Scoop, Docker, MSI, shell installers |
+| **Multi-platform** | Windows, macOS, Linux; Homebrew, Scoop, Docker, .exe installer, shell installers |
 | **Architecture** | Clean separation: cmd → services → models; Cobra CLI, GORM DB |
 | **Differentiation** | Directory rules, clone auto-detect, commit fix/reword, OAuth, SSH key management |
 | **Release tooling** | GoReleaser for builds, Homebrew tap, Scoop bucket, Docker, .deb/.rpm/.apk |

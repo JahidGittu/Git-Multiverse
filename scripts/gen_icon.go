@@ -20,14 +20,8 @@ func main() {
 		f.Close()
 	}
 
-	// Generate ICO file
-	generateICO("installer/icon.ico", sizes)
-
-	// Generate installer banner (493x58 BMP)
-	generateBanner("installer/Banner.bmp", 493, 58)
-
-	// Generate installer dialog (493x312 BMP)
-	generateDialogBanner("installer/Dialog.bmp", 493, 312)
+	// Generate ICO for app (run from scripts/ so path is relative to project root)
+	generateICO("../cmd/GitMultiverse/icon.ico", sizes)
 }
 
 func generateIcon(size int) *image.RGBA {
@@ -79,52 +73,6 @@ func generateIcon(size int) *image.RGBA {
 	return img
 }
 
-func generateBanner(path string, width, height int) {
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
-
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
-			t := float64(x) / float64(width)
-			r := lerp(15, 99, t)
-			g := lerp(23, 102, t)
-			b := lerp(42, 241, t)
-			img.Set(x, y, color.RGBA{uint8(r), uint8(g), uint8(b), 255})
-		}
-	}
-
-	writeBMP(path, img)
-}
-
-func generateDialogBanner(path string, width, height int) {
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
-
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
-			t := float64(y) / float64(height)
-			r := lerp(15, 31, t)
-			g := lerp(23, 41, t)
-			b := lerp(42, 55, t)
-			img.Set(x, y, color.RGBA{uint8(r), uint8(g), uint8(b), 255})
-		}
-	}
-
-	// Draw icon in center
-	iconSize := 64
-	iconImg := generateIcon(iconSize)
-	offsetX := (width - iconSize) / 2
-	offsetY := height/2 - iconSize/2 - 20
-	for y := 0; y < iconSize; y++ {
-		for x := 0; x < iconSize; x++ {
-			c := iconImg.RGBAAt(x, y)
-			if c.A > 0 {
-				img.Set(offsetX+x, offsetY+y, c)
-			}
-		}
-	}
-
-	writeBMP(path, img)
-}
-
 func drawCircle(img *image.RGBA, cx, cy, r float64, c color.RGBA) {
 	for dy := -r - 1; dy <= r+1; dy++ {
 		for dx := -r - 1; dx <= r+1; dx++ {
@@ -167,54 +115,6 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return s
-}
-
-func writeBMP(path string, img *image.RGBA) {
-	bounds := img.Bounds()
-	width := bounds.Dx()
-	height := bounds.Dy()
-
-	rowSize := (width*3 + 3) & ^3
-	pixelDataSize := rowSize * height
-	fileSize := 54 + pixelDataSize
-
-	f, err := os.Create(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-
-	// BMP Header (14 bytes)
-	f.Write([]byte{'B', 'M'})
-	binary.Write(f, binary.LittleEndian, uint32(fileSize))
-	binary.Write(f, binary.LittleEndian, uint16(0))
-	binary.Write(f, binary.LittleEndian, uint16(0))
-	binary.Write(f, binary.LittleEndian, uint32(54))
-
-	// DIB Header (40 bytes)
-	binary.Write(f, binary.LittleEndian, uint32(40))
-	binary.Write(f, binary.LittleEndian, int32(width))
-	binary.Write(f, binary.LittleEndian, int32(height))
-	binary.Write(f, binary.LittleEndian, uint16(1))
-	binary.Write(f, binary.LittleEndian, uint16(24))
-	binary.Write(f, binary.LittleEndian, uint32(0))
-	binary.Write(f, binary.LittleEndian, uint32(pixelDataSize))
-	binary.Write(f, binary.LittleEndian, int32(2835))
-	binary.Write(f, binary.LittleEndian, int32(2835))
-	binary.Write(f, binary.LittleEndian, uint32(0))
-	binary.Write(f, binary.LittleEndian, uint32(0))
-
-	// Pixel data (bottom-up)
-	row := make([]byte, rowSize)
-	for y := height - 1; y >= 0; y-- {
-		for x := 0; x < width; x++ {
-			c := img.RGBAAt(x, y)
-			row[x*3+0] = c.B
-			row[x*3+1] = c.G
-			row[x*3+2] = c.R
-		}
-		f.Write(row)
-	}
 }
 
 func generateICO(path string, sizes []int) {

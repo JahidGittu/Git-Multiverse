@@ -88,7 +88,7 @@ brew install gitmultiverse
 # Any platform — Go
 go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest
 
-# Windows — Download MSI (double-click to install)
+# Windows — Download GitMultiverse-Windows-X.X.X.exe (professional installer)
 # https://github.com/JahidGittu/Git-Multiverse/releases
 ```
 
@@ -110,9 +110,9 @@ gitm status
 | **Scoop (Windows)** | `scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket` then `scoop install gitmultiverse` |
 | **Homebrew (macOS/Linux)** | `brew tap JahidGittu/homebrew-tap` then `brew install gitmultiverse` |
 | **Go** | `go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest` |
-| **Windows MSI** | [Download from Releases](https://github.com/JahidGittu/Git-Multiverse/releases) |
-| **Linux .deb/.rpm/.apk** | Download from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases) |
-| **Shell script (macOS/Linux)** | `curl -fsSL https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.sh \| bash` |
+| **Windows** | [Download GitMultiverse-Windows-X.X.X.exe](https://github.com/JahidGittu/Git-Multiverse/releases) — installer wizard, Control Panel uninstall |
+| **macOS/Linux** | [Download GitMultiverse-macOS/Linux-X.X.X.tar.gz](https://github.com/JahidGittu/Git-Multiverse/releases) — same installer wizard, run `./GitMultiverse` |
+| **Shell script (macOS/Linux)** | `curl -fsSL .../install.sh \| bash` — runs the wizard |
 | **PowerShell (Windows)** | `irm https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.ps1 \| iex` |
 
 **Requirements:** Git 2.x+ must be installed. No Go or Node needed for end users.
@@ -276,7 +276,7 @@ gitm rule add --dir ~/work --account work
 - Audit logs
 - Settings
 
-**Install:** Download the MSI from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
+**Install:** Download the Windows installer from [Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
 
 ---
 
@@ -305,7 +305,6 @@ See [action/README.md](action/README.md) for full options.
 | Go | 1.22+ | https://go.dev/dl/ |
 | Node.js | 18+ | https://nodejs.org/ (for desktop app) |
 | Wails | v2 | `go install github.com/wailsapp/wails/v2/cmd/wails@latest` (for desktop) |
-| WiX | v3.11+ | `choco install wixtoolset` (for MSI) |
 
 ### Step 1: Build CLI, Server, Interceptor
 
@@ -324,12 +323,11 @@ Copy-Item bin/gitm.exe, bin/gitmultiverse-server.exe, bin/git-interceptor.exe cm
 go build -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 ```
 
-### Step 3: Build MSI Installer (Optional)
+### Step 3: Build Windows Installer
 
 ```powershell
-# Install WiX first: choco install wixtoolset
-.\installer\build-msi.ps1 1.0.0
-# Output: installer/GitMultiverse-1.0.0.msi
+.\scripts\build.ps1
+# Output: bin/GitMultiverse.exe (professional installer — wizard, Control Panel uninstall)
 ```
 
 ### Run All Checks
@@ -352,7 +350,7 @@ Local development: [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md)
 | Desktop GUI | Wails v2, React, TypeScript, Tailwind, Vite |
 | Database | SQLite (local), optional PostgreSQL |
 | Encryption | AES-256-GCM for SSH key backup |
-| Installer | WiX Toolset (MSI) |
+| Installer | Go (embedded binaries) |
 
 ---
 
@@ -377,7 +375,6 @@ internal/
 frontend/           # React app for desktop
 shell/              # Shell prompt scripts
 action/             # GitHub Action
-installer/          # WiX MSI
 scripts/            # Build and test scripts
 docs/               # Documentation
 ```

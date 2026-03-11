@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -62,7 +63,7 @@ func main() {
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
 		if arg == "--setup" || arg == "-setup" || arg == "/setup" {
-			installer.RunInstaller(db, embeddedBinaries)
+			installer.RunInstaller(db, embeddedBinaries, appVersion)
 			return
 		}
 	}
@@ -73,14 +74,26 @@ func main() {
 		return
 	}
 
-	// First run: show installer wizard
-	if !isAlreadyInstalled() {
-		installer.RunInstaller(db, embeddedBinaries)
+	// Show wizard when running from setup location (bin\, downloads) - not from installed Program Files
+	// This ensures bin\GitMultiverse.exe always shows the installer wizard
+	if isRunningFromSetupLocation() || !isAlreadyInstalled() {
+		installer.RunInstaller(db, embeddedBinaries, appVersion)
 		return
 	}
 
-	// Normal launch: run GUI
+	// Normal launch: run GUI (from Program Files install or desktop shortcut)
 	runGUI()
+}
+
+func isRunningFromSetupLocation() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	dir := filepath.Dir(exe)
+	base := filepath.Base(dir)
+	// Running from bin\, or from a non-install path (not Program Files\GitMultiverse)
+	return base == "bin" || strings.ToLower(base) != "gitmultiverse"
 }
 
 func isAlreadyInstalled() bool {

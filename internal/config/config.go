@@ -407,6 +407,10 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 		return err
 	}
 	// Add gpg_key_id to existing accounts tables (migration for DBs created before this column existed)
-	_ = db.Exec("ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''").Error
+	// Skip if column already exists (idempotent)
+	var exists int
+	if db.Raw("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name='gpg_key_id'").Scan(&exists).Error == nil && exists == 0 {
+		_ = db.Exec("ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''").Error
+	}
 	return nil
 }

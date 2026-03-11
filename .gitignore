@@ -55,15 +55,10 @@ frontend/dist/
 # Embedded binaries (copied during build)
 cmd/GitMultiverse/bin/*.exe
 
-# Installer build artifacts
-*.msi
-*.wixobj
-*.wixpdb
 
 # Generated icon PNGs (gen_icon.go output)
 icon_*.png
 scripts/icon_*.png
-installer/icon_*.png
 
 # Keys and secrets
 *.key
