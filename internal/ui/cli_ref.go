@@ -186,8 +186,19 @@ func makeCLICard(getOwner func() walk.Form, cmd CLICommand) declarative.Composit
 			onClick()
 		}
 	}
-	// CustomWidget draws text and receives all mouse events (unlike Labels)
+	// CustomWidget draws text and receives all mouse events (unlike Labels).
+	// Use fixed widget dimensions (not bounds/RcPaint) to avoid garbled text when
+	// scrolling: partial repaints pass a dirty rect; drawing with full dimensions
+	// ensures correct layout. PaintBuffered avoids scroll artifacts.
+	const cwW, cwH = 192, 50
 	paint := func(canvas *walk.Canvas, bounds walk.Rectangle) error {
+		// PaintBuffered skips WM_ERASEBKGND; fill white so background isn't black.
+		// Use bounds (not fixed size) so the full dirty rect is filled; avoids black line
+		// on right when widget is 193px wide due to DPI scaling.
+		if brush, err := walk.NewSolidColorBrush(walk.RGB(255, 255, 255)); err == nil {
+			_ = canvas.FillRectanglePixels(brush, bounds)
+			brush.Dispose()
+		}
 		fontBold, _ := walk.NewFont("Segoe UI", 11, walk.FontBold)
 		fontNorm, _ := walk.NewFont("Segoe UI", 8, 0)
 		if fontBold != nil {
@@ -197,12 +208,12 @@ func makeCLICard(getOwner func() walk.Form, cmd CLICommand) declarative.Composit
 			defer fontNorm.Dispose()
 		}
 		// Top line: command (11pt bold)
-		top := walk.Rectangle{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height / 2}
+		top := walk.Rectangle{X: 0, Y: 0, Width: cwW, Height: cwH / 2}
 		if fontBold != nil {
 			_ = canvas.DrawTextPixels(c.Use, fontBold, walk.RGB(30, 30, 30), top, walk.TextCenter|walk.TextVCenter|walk.TextWordbreak)
 		}
 		// Bottom line: title (8pt)
-		bot := walk.Rectangle{X: bounds.X, Y: bounds.Y + bounds.Height/2, Width: bounds.Width, Height: bounds.Height / 2}
+		bot := walk.Rectangle{X: 0, Y: cwH / 2, Width: cwW, Height: cwH / 2}
 		if fontNorm != nil {
 			_ = canvas.DrawTextPixels(c.Short, fontNorm, walk.RGB(100, 100, 100), bot, walk.TextCenter|walk.TextTop|walk.TextWordbreak)
 		}
@@ -223,6 +234,7 @@ func makeCLICard(getOwner func() walk.Form, cmd CLICommand) declarative.Composit
 				Children: []declarative.Widget{
 					declarative.CustomWidget{
 						PaintPixels: paint,
+						PaintMode:   declarative.PaintBuffered,
 						OnMouseDown: onMouseDown,
 						MinSize:     declarative.Size{Width: 192, Height: 50},
 					},
