@@ -1,11 +1,10 @@
 #!/bin/sh
 set -e
 
-# GitMultiverse CLI installer for macOS and Linux
+# GitMultiverse installer for macOS and Linux (same wizard as Windows .exe)
 # Usage: curl -fsSL https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.sh | sh
 
 REPO="JahidGittu/Git-Multiverse"
-INSTALL_DIR="/usr/local/bin"
 TMPDIR=$(mktemp -d)
 
 get_os() {
@@ -37,29 +36,35 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
-echo "Installing GitMultiverse CLI v${VERSION}..."
-
-ARCHIVE="gitmultiverse_${VERSION}_${OS}_${ARCH}.tar.gz"
+ARCHIVE="GitMultiverse-$(if [ "$OS" = "darwin" ]; then echo "macOS"; else echo "Linux"; fi)-${ARCH}-${VERSION}.tar.gz"
 URL="https://github.com/${REPO}/releases/download/${LATEST}/${ARCHIVE}"
 
-echo "Downloading ${URL}..."
+echo "Downloading GitMultiverse v${VERSION}..."
 curl -fsSL "$URL" -o "${TMPDIR}/${ARCHIVE}"
 
 echo "Extracting..."
 tar -xzf "${TMPDIR}/${ARCHIVE}" -C "$TMPDIR"
 
-echo "Installing to ${INSTALL_DIR} (may require sudo)..."
-if [ -w "$INSTALL_DIR" ]; then
-    cp "${TMPDIR}/gitm" "${INSTALL_DIR}/gitm"
-    chmod +x "${INSTALL_DIR}/gitm"
+# Run the installer wizard (same 5 steps as Windows .exe)
+if [ -f "${TMPDIR}/GitMultiverse" ]; then
+    chmod +x "${TMPDIR}/GitMultiverse"
+    echo ""
+    echo "Starting GitMultiverse installer wizard..."
+    echo ""
+    exec "${TMPDIR}/GitMultiverse"
 else
-    sudo cp "${TMPDIR}/gitm" "${INSTALL_DIR}/gitm"
-    sudo chmod +x "${INSTALL_DIR}/gitm"
+    # Fallback: manual install if installer not in archive
+    INSTALL_DIR="/usr/local/bin"
+    echo "Installing to ${INSTALL_DIR} (may require sudo)..."
+    if [ -w "$INSTALL_DIR" ]; then
+        cp "${TMPDIR}/gitm" "${INSTALL_DIR}/gitm"
+        chmod +x "${INSTALL_DIR}/gitm"
+    else
+        sudo cp "${TMPDIR}/gitm" "${INSTALL_DIR}/gitm"
+        sudo chmod +x "${INSTALL_DIR}/gitm"
+    fi
+    rm -rf "$TMPDIR"
+    echo ""
+    echo "GitMultiverse CLI installed successfully!"
+    echo "Run 'gitm --help' to get started."
 fi
-
-rm -rf "$TMPDIR"
-
-echo ""
-echo "GitMultiverse CLI installed successfully!"
-echo "Run 'gitm --help' to get started."
-echo "Run 'gitm doctor' to verify your setup."
