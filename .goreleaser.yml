@@ -69,16 +69,19 @@ builds:
 
 archives:
   - id: cli-archive
-    builds:
+    ids:
       - gitm
       - gitmultiverse-server
       - git-interceptor
       - installer
-    format: tar.gz
+    formats:
+      - tar.gz
     format_overrides:
       - goos: windows
-        format: zip
+        formats:
+          - zip
     name_template: "GitMultiverse-{{ if eq .Os \"darwin\" }}macOS{{ else }}{{ title .Os }}{{ end }}-{{ .Arch }}-{{ .Version }}"
+    allow_different_binary_count: true  # installer builds only for darwin/linux
     files:
       - LICENSE*
       - README.md
@@ -128,7 +131,7 @@ scoops:
 
 nfpms:
   - id: linux-packages
-    builds:
+    ids:
       - gitm
       - gitmultiverse-server
       - git-interceptor
