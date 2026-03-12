@@ -13,17 +13,18 @@
 3. [The Solution](#the-solution)
 4. [Quick Start](#quick-start)
 5. [Installation](#installation)
-6. [First Steps](#first-steps)
-7. [All CLI Commands](#all-cli-commands)
-8. [All Features](#all-features)
-9. [Desktop App](#desktop-app)
-10. [GitHub Action (CI)](#github-action-ci)
-11. [Build from Source](#build-from-source)
-12. [Tech Stack](#tech-stack)
-13. [Project Structure](#project-structure)
-14. [How It Works](#how-it-works)
-15. [Troubleshooting](#troubleshooting)
-16. [License](#license)
+6. [Setup & Run](#setup--run)
+7. [CLI Reference](#cli-reference)
+8. [Interactive Mode](#interactive-mode)
+9. [All Features](#all-features)
+10. [Desktop App](#desktop-app)
+11. [GitHub Action (CI)](#github-action-ci)
+12. [Build from Source](#build-from-source)
+13. [Tech Stack](#tech-stack)
+14. [Project Structure](#project-structure)
+15. [How It Works](#how-it-works)
+16. [Troubleshooting](#troubleshooting)
+17. [License](#license)
 
 ---
 
@@ -52,8 +53,8 @@ If you use multiple Git accounts (work, personal, open source), you face:
 
 - **Wrong identity commits** — You forget to switch and push with the wrong email. Your contribution graph breaks. Credentials can leak.
 - **Manual work** — You run `git config user.email`, `user.name`, `ssh-add`, `ssh-add -D` over and over.
-- **No automation** — Bash aliases break. Scripts don’t work on all systems.
-- **Low visibility** — You can’t easily see which identity is active before you commit.
+- **No automation** — Bash aliases break. Scripts don't work on all systems.
+- **Low visibility** — You can't easily see which identity is active before you commit.
 - **Directory chaos** — `~/work/` and `~/personal/` need different identities. Manual switching fails.
 
 ---
@@ -119,114 +120,301 @@ gitm status
 
 ---
 
-## First Steps
+## Setup & Run
+
+### Initial setup
 
 ```bash
-# 1. Add accounts
+# 1. Add your first account
 gitm account add --name work --email you@company.com --username you --provider github
+
+# 2. (Optional) Add more accounts
 gitm account add --name personal --email you@gmail.com --username you --provider github
 
-# 2. Switch identity
-gitm use work          # Use work identity in this repo
-gitm use personal      # Use personal identity
-
-# 3. Check what's active
+# 3. Check everything is set
 gitm status
+```
 
-# 4. Clone with right identity
+### Daily workflow
+
+```bash
+# Switch identity for current repo
+gitm use work
+
+# Clone with correct identity
 gitm clone https://github.com/company/repo
 
-# 5. Set folder rule (auto-switch when you cd into ~/work)
+# Set folder rule (auto-switch when you cd into ~/work)
 gitm rule add --dir ~/work --account work
+```
+
+### Run commands
+
+| Action | Command |
+|--------|---------|
+| See all commands | `gitm --help` |
+| Show version | `gitm --version` |
+| Interactive main menu | `gitm` (no args) |
+| Check identity | `gitm status` |
+
+---
+
+## CLI Reference
+
+### Global Flags
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--verbose` | `-v` | Enable verbose output |
+| `--quiet` | `-q` | Suppress non-essential output |
+| `--config` | `-c` | Config file path |
+
+---
+
+### Account Management (`gitm account` / `gitm acc`)
+
+**Why use it:** Manage multiple Git identities (work, personal, open source) in one place. No more manual `git config` edits.
+
+**Problem solved:** Switching between accounts requires remembering emails, usernames, and SSH keys. One wrong commit can leak credentials or break contribution graphs.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm account` | — | **Interactive menu** — Add, list, update, delete, set-default |
+| `gitm account add` | `-n, --name`, `-e, --email`, `-u, --username`, `-p, --provider`, `-k, --ssh-key`, `-d, --default`, `-g, --gpg-key` | Add a new Git account. Omit flags for **interactive prompts** |
+| `gitm account list` | — | List all configured accounts with ID, name, email, username, default |
+| `gitm account update [id]` | `-n, --name`, `-e, --email`, `-u, --username`, `-p, --provider` | Update an account. Omit ID for **interactive selection** |
+| `gitm account delete [id]` | `-f, --force` | Delete an account. Omit ID for **interactive selection** |
+| `gitm account set-default [id]` | — | Set default account for repos without rules. Omit ID for **interactive selection** |
+
+**How to use:**
+```bash
+# With flags (non-interactive)
+gitm account add --name work --email you@company.com --username you --provider github
+
+# Interactive (omit flags)
+gitm account add
+gitm account update
 ```
 
 ---
 
-## All CLI Commands
+### Switch Identity (`gitm use`)
 
-### Accounts & Identity
+**Why use it:** One command sets `user.name`, `user.email`, loads the SSH key into ssh-agent, and configures GPG signing. No manual switching.
 
-| Command | Description |
-|---------|-------------|
-| `gitm account add` | Add a new Git account |
-| `gitm account list` | List all accounts |
-| `gitm account update [id]` | Update an account |
-| `gitm account delete [id]` | Delete an account |
-| `gitm account set-default [id]` | Set default account |
-| `gitm use <name>` | Switch identity in current repo |
-| `gitm use <name> --global` | Switch identity globally |
-| `gitm use <name> --dir <path>` | Switch identity for a directory |
-| `gitm status` | Show current identity and system status |
+**Problem solved:** Forgetting to switch identity before committing or pushing.
 
-### Clone & Detect
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm use [account-name]` | `--global`, `--dir <path>` | Switch identity. Omit name for **interactive selection** |
 
-| Command | Description |
-|---------|-------------|
-| `gitm clone <url> [path]` | Clone with correct account |
-| `gitm clone <url> --auto-rule` | Clone and add folder rule |
-| `gitm detect <url>` | See which account would be used for a URL |
+**How to use:**
+```bash
+gitm use work                    # Current repo
+gitm use personal --global       # Global
+gitm use work --dir ~/projects   # Specific directory
+gitm use                        # Interactive: select account
+```
 
-### Directory Rules
+---
 
-| Command | Description |
-|---------|-------------|
-| `gitm rule add --dir <path> --account <name>` | Auto-apply account in folder |
-| `gitm rule list` | List all rules |
-| `gitm rule remove --dir <path>` | Remove a rule |
+### Status (`gitm status`)
 
-### Commits & Fix Identity
+**Why use it:** See at a glance which identity is active, SSH key count, GPG status, rules, and account count.
 
-| Command | Description |
-|---------|-------------|
-| `gitm fix` | Find wrong-identity commits |
-| `gitm fix --apply` | Rewrite unpushed commits |
-| `gitm fix --last N` | Check last N commits |
-| `gitm commit list` | List commits with authors |
-| `gitm commit rename <hash> --message "..."` | Rename commit message |
-| `gitm commit reauth <hash> --name X --email Y` | Change author of one commit |
-| `gitm commit reauth-all --old-email X --name Y --email Z` | Bulk re-author |
+**Problem solved:** Uncertainty about which identity is configured before committing.
 
-### OAuth & Import
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm status` | — | Show current identity, scope, SSH agent, GPG, rules, accounts |
 
-| Command | Description |
-|---------|-------------|
-| `gitm auth github --token ghp_xxx` | Import from GitHub |
-| `gitm auth gitlab --token glpat_xxx` | Import from GitLab |
+---
 
-### SSH Keys
+### Detect & Clone (`gitm detect`, `gitm clone`)
 
-| Command | Description |
-|---------|-------------|
-| `gitm ssh-key generate` | Generate new SSH key |
-| `gitm ssh-key add` | Add existing key |
-| `gitm ssh-key list` | List keys |
-| `gitm ssh-key delete [id]` | Delete key |
-| `gitm ssh-key show [id]` | Show key details |
+**Why use it:** Know which account will be used for a URL before cloning. Clone with the correct identity automatically.
+
+**Problem solved:** Cloning a repo and realizing it's configured with the wrong account.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm detect [url]` | `-v, --verbose`, `--format <email\|name\|json>` | Detect which account matches a URL. Omit URL to use current repo's `remote.origin.url` or **prompt** |
+| `gitm clone <url> [path]` | `-v, --verbose`, `-y, --skip-select`, `--auto-rule` | Clone and configure correct account. Interactive selection if multiple accounts |
+
+**How to use:**
+```bash
+gitm detect https://github.com/org/repo.git
+gitm detect   # Uses current repo's remote, or prompts
+gitm clone https://github.com/company/repo
+gitm clone --auto-rule https://github.com/org/repo   # Add directory rule after clone
+```
+
+---
+
+### Directory Rules (`gitm rule`)
+
+**Why use it:** Auto-apply the right identity when you `cd` into a folder. Uses Git's native `includeIf` in `.gitconfig`.
+
+**Problem solved:** Forgetting to switch identity when moving between work and personal projects.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm rule add` | `--dir <path>`, `--account <name>` | Add directory rule. Omit flags for **interactive prompts** |
+| `gitm rule list` | — | List all directory identity rules |
+| `gitm rule remove` | `--dir <path>` | Remove a rule. Omit `--dir` for **interactive selection** |
+
+**How to use:**
+```bash
+gitm rule add --dir ~/work --account work
+gitm rule add   # Interactive: enter directory, select account
+```
+
+---
+
+### Commit Management (`gitm commit`)
+
+**Why use it:** Fix wrong author on commits, rename messages, bulk re-author. Handles history rewrites safely.
+
+**Problem solved:** Committed with wrong email/name; need to fix before pushing or after accidental push.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm commit list` | `--last <n>`, `--repo <path>` | List recent commits with author details. P = pushed |
+| `gitm commit rename [hash]` | `--message <msg>`, `--repo <path>` | Change commit message. Omit hash for **interactive selection** |
+| `gitm commit reauth [hash]` | `--name`, `--email`, `--repo <path>` | Change author of one commit. Omit hash for **interactive selection**; omit name/email → select account |
+| `gitm commit reauth-all` | `--old-email`, `--name`, `--email`, `--repo`, `--force` | Bulk re-author. Omit `--old-email` to match ALL commits. Omit name/email for **interactive prompts** |
+
+**How to use:**
+```bash
+gitm commit list --last 30
+gitm commit rename abc123 --message "fix: correct typo"
+gitm commit reauth abc123 --name "Correct Name" --email correct@email.com
+gitm commit reauth-all --old-email wrong@email.com --name "Correct" --email correct@email.com
+```
+
+---
+
+### Fix Wrong Identity (`gitm fix`)
+
+**Why use it:** Find commits that use the wrong identity and optionally rewrite unpushed ones automatically.
+
+**Problem solved:** You committed several times with wrong identity before noticing. Manual rebase is error-prone.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm fix` | `--apply`, `--last <n>`, `--repo <path>` | Scan for mismatches. `--apply` rewrites unpushed commits (with confirmation) |
+
+**How to use:**
+```bash
+gitm fix              # Scan for mismatches
+gitm fix --apply      # Rewrite unpushed commits (prompts to confirm)
+gitm fix --last 10    # Check last 10 commits
+```
+
+---
+
+### OAuth & Import (`gitm auth`)
+
+**Why use it:** Import accounts, patterns, and organizations from GitHub/GitLab via OAuth or PAT. No manual entry.
+
+**Problem solved:** Adding many accounts manually is tedious.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm auth` | — | **Interactive menu** — GitHub or GitLab |
+| `gitm auth github` | `--token`, `--client-id`, `--client-secret` | Import from GitHub. Omit `--token` for **interactive prompt** |
+| `gitm auth gitlab` | `--token`, `--client-id`, `--client-secret` | Import from GitLab |
+
+**How to use:**
+```bash
+gitm auth github --token ghp_xxx
+gitm auth github --client-id ID --client-secret SECRET   # OAuth flow
+gitm auth   # Interactive: select provider
+```
+
+---
+
+### SSH Keys (`gitm ssh-key` / `gitm key`)
+
+**Why use it:** Generate and manage SSH keys for Git authentication. Keys are stored encrypted per account.
+
+**Problem solved:** Managing multiple SSH keys for different Git providers (work vs personal).
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm ssh-key` | — | **Interactive menu** — Generate, list, delete, show |
+| `gitm ssh-key generate` | `-n, --name`, `-t, --type`, `-b, --bits` | Generate new SSH key. Omit flags for **interactive prompts** |
+| `gitm ssh-key list` | — | List all stored SSH keys |
+| `gitm ssh-key delete [id]` | `-f, --force` | Delete a key. Omit ID for **interactive selection** |
+| `gitm ssh-key show [id]` | — | Show key details (public key). Omit ID for **interactive selection** |
+
+**How to use:**
+```bash
+gitm ssh-key generate --name work-key --type ed25519
+gitm ssh-key generate   # Interactive: name, type, bits
+```
+
+---
 
 ### Backup & Restore
 
-| Command | Description |
-|---------|-------------|
-| `gitm backup --output <file>` | Export all data |
-| `gitm backup --include-keys --password X --output <file>` | Export with encrypted SSH keys |
-| `gitm restore --input <file>` | Restore from backup |
+**Why use it:** Migrate or backup your GitMultiverse setup. Optional encrypted SSH keys included.
+
+**Problem solved:** Losing accounts when switching machines or reinstalling.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm backup` | `--output <file>`, `--password`, `--include-keys` | Export accounts, patterns, rules. Default: `~/.config/gitmultiverse/gitmultiverse-backup.json` |
+| `gitm restore` | `--input <file>`, `--password`, `-f, --force` | Restore from backup. Omit `--input` for **interactive prompt** |
+
+**How to use:**
+```bash
+gitm backup --output ~/gitmultiverse-backup.json
+gitm backup --include-keys --password secret --output ~/backup.enc
+gitm restore --input ~/gitmultiverse-backup.json
+gitm restore   # Interactive: prompt for backup path
+```
+
+---
+
+### Hooks (`gitm hook`)
+
+**Why use it:** Pre-commit hook validates identity before committing. Blocks wrong-identity commits.
+
+**Problem solved:** Committing with wrong identity despite `gitm use` — human error.
+
+| Command | Flags | Description |
+|---------|-------|-------------|
+| `gitm hook` | — | **Interactive menu** — Install, remove, status |
+| `gitm hook install` | `--global`, `--repo <path>` | Install pre-commit identity validation hook. Omit flags for **interactive scope selection** |
+| `gitm hook remove` | `--global`, `--repo <path>` | Remove hook. Omit flags for **interactive scope selection** |
+| `gitm hook status` | — | Check if hook is installed, list accounts |
+
+**Note:** For global hook, set `git config --global core.hooksPath ~/.config/git/hooks`.
+
+---
 
 ### System & Tools
 
-| Command | Description |
-|---------|-------------|
-| `gitm doctor` | Diagnose and fix Git/SSH/PATH |
-| `gitm scan [path]` | Scan repos for identity issues |
-| `gitm report [path]` | Identity health report (text or JSON) |
-| `gitm init` | Init repo and select identity |
-| `gitm prompt` | Show current identity for shell |
-| `gitm prompt --install bash` | Install bash integration |
-| `gitm prompt --install zsh` | Install zsh integration |
-| `gitm prompt --install powershell` | Install PowerShell integration |
-| `gitm hook install` | Install pre-commit identity hook |
-| `gitm hook remove` | Remove hook |
-| `gitm install` | Install git-interceptor |
-| `gitm uninstall` | Uninstall git-interceptor |
+| Command | Why Use | Problem Solved | Flags |
+|---------|---------|----------------|-------|
+| `gitm doctor` | Diagnose Git, SSH, PATH, config | Unknown setup issues, missing config | `--fix` |
+| `gitm scan [path]` | Find repos and check identity | Bulk audit of repos | — |
+| `gitm report [path]` | Health report (text or JSON) | Team onboarding, audits | `--format <text\|json>` |
+| `gitm init [path]` | Init repo + select identity | New repo with correct identity | — |
+| `gitm prompt` | Show identity in shell | Visibility in prompt | `--install <bash\|zsh\|powershell\|starship>`, `--format` |
+| `gitm install` | Install git-interceptor | Auto-wrap `git clone`/`git init` | `-f, --force` |
+| `gitm uninstall` | Remove git-interceptor | Revert to system git | — |
+| `gitm remove-user` | Remove ALL GitMultiverse data | Clean uninstall | — |
+
+**Prompt setup:**
+```bash
+eval "$(gitm prompt --install bash)"   # Bash
+eval "$(gitm prompt --install zsh)"   # Zsh
+gitm prompt --install powershell | Invoke-Expression   # PowerShell
+```
+
+---
 
 ### Shortcuts
 
@@ -238,6 +426,45 @@ gitm rule add --dir ~/work --account work
 | `remove-user` | `rm-user` |
 | `reword` | `rename` |
 | `reauthor` | `reauth` |
+
+---
+
+## Interactive Mode
+
+All commands support **interactive mode** when you omit required arguments or flags. Use **arrow keys (↑↓)** to navigate and **Enter** to confirm. Press **Ctrl+C** to cancel.
+
+| Command | Interactive trigger |
+|---------|---------------------|
+| `gitm` | No subcommand → main menu |
+| `gitm account` | No subcommand → menu |
+| `gitm account add` | Omit `--name`, `--email`, `--username` → prompts |
+| `gitm account update` | Omit account ID → select account |
+| `gitm account delete` | Omit account ID → select account |
+| `gitm account set-default` | Omit account ID → select account |
+| `gitm use` | Omit account name → select account |
+| `gitm ssh-key` | No subcommand → menu |
+| `gitm ssh-key generate` | Omit `--name` → prompts |
+| `gitm ssh-key delete` | Omit key ID → select key |
+| `gitm ssh-key show` | Omit key ID → select key |
+| `gitm rule` | No subcommand → menu |
+| `gitm rule add` | Omit `--dir` or `--account` → prompts |
+| `gitm rule remove` | Omit `--dir` → select rule |
+| `gitm commit` | No subcommand → menu |
+| `gitm commit rename` | Omit hash → select commit from list |
+| `gitm commit reauth` | Omit hash → select commit; omit name/email → select account |
+| `gitm commit reauth-all` | Omit name/email → select account |
+| `gitm auth` | No subcommand → select provider |
+| `gitm auth github/gitlab` | Omit `--token` → prompt for token |
+| `gitm hook` | No subcommand → menu |
+| `gitm hook install/remove` | Omit `--global`/`--repo` → select scope |
+| `gitm detect` | Omit URL → use current repo remote or prompt |
+| `gitm clone` | Omit URL → prompt for URL |
+| `gitm restore` | Omit `--input` → prompt for backup path |
+| `gitm backup --include-keys` | No `--password` → prompt for password |
+| `gitm fix --apply` | When mismatches found → confirm before rewrite |
+| `gitm init` | Always interactive selection |
+
+**Full demos:** See [docs/INTERACTIVE_DEMO.md](docs/INTERACTIVE_DEMO.md) for step-by-step prompts for each interactive flow.
 
 ---
 
