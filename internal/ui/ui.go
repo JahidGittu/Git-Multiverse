@@ -120,6 +120,8 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 	var accountCountLabel *walk.Label
 	var accountsPanel *walk.Composite
 	var cliPanel *walk.Composite
+	var clonePanel *walk.Composite
+	var detectPanel *walk.Composite
 	var model *AccountModel
 
 	model = &AccountModel{db: db}
@@ -164,6 +166,12 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 							if cliPanel != nil {
 								cliPanel.SetVisible(false)
 							}
+							if clonePanel != nil {
+								clonePanel.SetVisible(false)
+							}
+							if detectPanel != nil {
+								detectPanel.SetVisible(false)
+							}
 							if statusBar != nil {
 								statusBar.SetText("Ready")
 							}
@@ -179,6 +187,12 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 							if cliPanel != nil {
 								cliPanel.SetVisible(true)
 							}
+							if clonePanel != nil {
+								clonePanel.SetVisible(false)
+							}
+							if detectPanel != nil {
+								detectPanel.SetVisible(false)
+							}
 							if statusBar != nil {
 								statusBar.SetText("CLI Reference")
 							}
@@ -187,12 +201,44 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 					declarative.PushButton{
 						Text:      "Clone repository",
 						Font:      declarative.Font{PointSize: 10},
-						OnClicked: func() { RunCloneDialog(mainWindow, statusBar, db, cfg) },
+						OnClicked: func() {
+							if accountsPanel != nil {
+								accountsPanel.SetVisible(false)
+							}
+							if cliPanel != nil {
+								cliPanel.SetVisible(false)
+							}
+							if clonePanel != nil {
+								clonePanel.SetVisible(true)
+							}
+							if detectPanel != nil {
+								detectPanel.SetVisible(false)
+							}
+							if statusBar != nil {
+								statusBar.SetText("Clone repository")
+							}
+						},
 					},
 					declarative.PushButton{
 						Text:      "Detect account",
 						Font:      declarative.Font{PointSize: 10},
-						OnClicked: func() { RunDetectDialog(mainWindow, db, cfg) },
+						OnClicked: func() {
+							if accountsPanel != nil {
+								accountsPanel.SetVisible(false)
+							}
+							if cliPanel != nil {
+								cliPanel.SetVisible(false)
+							}
+							if clonePanel != nil {
+								clonePanel.SetVisible(false)
+							}
+							if detectPanel != nil {
+								detectPanel.SetVisible(true)
+							}
+							if statusBar != nil {
+								statusBar.SetText("Detect account")
+							}
+						},
 					},
 					declarative.VSpacer{},
 					declarative.Label{
@@ -326,10 +372,13 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 									if idx >= 0 && idx < len(model.items) {
 										item := model.items[idx]
 										if walk.MsgBox(mainWindow, "Remove account",
-											fmt.Sprintf("Remove '%s'?", item.Name),
+											fmt.Sprintf("Remove '%s' and all associated data?", item.Name),
 											walk.MsgBoxIconQuestion|walk.MsgBoxYesNo) == walk.DlgCmdYes {
-											db.Delete(&item)
-											refreshAccountsTable(accountTable, accountCountLabel, model)
+											if err := services.RemoveAccountCompletely(db, context.Background(), item.ID); err != nil {
+												walk.MsgBox(mainWindow, "Error", fmt.Sprintf("Failed to remove account: %v", err), walk.MsgBoxIconError)
+											} else {
+												refreshAccountsTable(accountTable, accountCountLabel, model)
+											}
 										}
 									}
 								},
@@ -351,6 +400,10 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 							},
 						},
 					},
+					// Clone repository panel (hidden by default)
+					buildClonePanel(&clonePanel, mainWindow, statusBar, db, cfg),
+					// Detect account panel (hidden by default)
+					buildDetectPanel(&detectPanel, mainWindow, statusBar, db, cfg),
 				},
 			},
 		},
@@ -426,17 +479,31 @@ func RunAddAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, tabl
 			declarative.PushButton{
 				Text: "Save Identity",
 				OnClicked: func() {
-					accRepo := repository.NewAccountRepository(db)
 					userRepo := repository.NewUserRepository(db)
-					u, _ := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+					u, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+					if err != nil {
+						walk.MsgBox(owner, "Error", fmt.Sprintf("Failed to get user: %v", err), walk.MsgBoxIconError)
+						return
+					}
+					accRepo := repository.NewAccountRepository(db)
 					newAcc := &models.Account{
 						UserID:   u.ID,
-						Name:     name.Text(),
-						Email:    email.Text(),
-						Username: user.Text(),
-						Provider: provider.Text(),
+						Name:     strings.TrimSpace(name.Text()),
+						Email:    strings.TrimSpace(email.Text()),
+						Username: strings.TrimSpace(user.Text()),
+						Provider: strings.TrimSpace(provider.Text()),
 					}
-					accRepo.Create(context.Background(), newAcc)
+					if newAcc.Name == "" || newAcc.Email == "" {
+						walk.MsgBox(owner, "Error", "Name and email are required.", walk.MsgBoxIconWarning)
+						return
+					}
+					if newAcc.Provider == "" {
+						newAcc.Provider = "github"
+					}
+					if err := accRepo.Create(context.Background(), newAcc); err != nil {
+						walk.MsgBox(owner, "Error", fmt.Sprintf("Failed to add account: %v", err), walk.MsgBoxIconError)
+						return
+					}
 					refreshAccountsTable(table, countLabel, model)
 					dlg.Accept()
 				},
@@ -468,20 +535,267 @@ func RunEditAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, acc
 			declarative.PushButton{
 				Text: "Save Changes",
 				OnClicked: func() {
+					acc.Name = strings.TrimSpace(name.Text())
+					acc.Email = strings.TrimSpace(email.Text())
+					acc.Username = strings.TrimSpace(user.Text())
+					acc.Provider = strings.TrimSpace(provider.Text())
+					if acc.Name == "" || acc.Email == "" {
+						walk.MsgBox(owner, "Error", "Name and email are required.", walk.MsgBoxIconWarning)
+						return
+					}
+					if acc.Provider == "" {
+						acc.Provider = "github"
+					}
 					accRepo := repository.NewAccountRepository(db)
-
-					acc.Name = name.Text()
-					acc.Email = email.Text()
-					acc.Username = user.Text()
-					acc.Provider = provider.Text()
-
-					_ = accRepo.Update(context.Background(), acc)
+					if err := accRepo.Update(context.Background(), acc); err != nil {
+						walk.MsgBox(owner, "Error", fmt.Sprintf("Failed to update account: %v", err), walk.MsgBoxIconError)
+						return
+					}
 					refreshAccountsTable(table, countLabel, model)
 					dlg.Accept()
 				},
 			},
 		},
 	}.Run(owner)
+}
+
+// buildClonePanel builds the in-app Clone repository panel (no popup).
+func buildClonePanel(assignTo **walk.Composite, mainWindow *walk.MainWindow, statusBar *walk.StatusBarItem, db *gorm.DB, cfg *config.Config) declarative.Composite {
+	var cloneURL, cloneTarget *walk.LineEdit
+	var cloneProgress *walk.ProgressBar
+	var cloneResult *walk.Label
+	var cloneBtn *walk.PushButton
+
+	return declarative.Composite{
+		AssignTo: assignTo,
+		Layout:   declarative.VBox{MarginsZero: true},
+		Visible:  false,
+		Children: []declarative.Widget{
+			declarative.Label{
+				Text:      "Clone repository",
+				Font:      declarative.Font{PointSize: 16, Bold: true},
+				TextColor: walk.RGB(40, 40, 40),
+			},
+			declarative.VSpacer{Size: 16},
+			declarative.Label{Text: "Remote URL:"},
+			declarative.LineEdit{AssignTo: &cloneURL},
+			declarative.VSpacer{Size: 8},
+			declarative.Label{Text: "Target path (optional):"},
+			declarative.LineEdit{AssignTo: &cloneTarget},
+			declarative.VSpacer{Size: 16},
+			declarative.Composite{
+				Layout: declarative.HBox{MarginsZero: true},
+				Children: []declarative.Widget{
+					declarative.PushButton{
+						AssignTo: &cloneBtn,
+						Text:     "Clone",
+						MinSize:  declarative.Size{Width: 120, Height: 36},
+						OnClicked: func() {
+							url := strings.TrimSpace(cloneURL.Text())
+							if url == "" {
+								if cloneResult != nil {
+									cloneResult.SetText("Please enter a repository URL.")
+									cloneResult.SetTextColor(walk.RGB(180, 0, 0))
+								}
+								return
+							}
+							args := []string{"clone", url}
+							if p := strings.TrimSpace(cloneTarget.Text()); p != "" {
+								args = append(args, p)
+							}
+							if cloneBtn != nil {
+								cloneBtn.SetEnabled(false)
+							}
+							if cloneProgress != nil {
+								cloneProgress.SetVisible(true)
+								cloneProgress.SetValue(0)
+							}
+							if cloneResult != nil {
+								cloneResult.SetText("Detecting account and cloning...")
+								cloneResult.SetTextColor(walk.RGB(80, 80, 80))
+							}
+							if statusBar != nil {
+								statusBar.SetText("Cloning...")
+							}
+							go func() {
+								done := make(chan struct{})
+								go func() {
+									for i := 10; i <= 90; i += 20 {
+										select {
+										case <-done:
+											return
+										default:
+											mainWindow.Synchronize(func() {
+												if cloneProgress != nil {
+													cloneProgress.SetValue(i)
+												}
+											})
+											time.Sleep(400 * time.Millisecond)
+										}
+									}
+								}()
+								interceptor := services.NewGitInterceptor(db, cfg)
+								err := interceptor.InterceptCommand(args)
+								close(done)
+								mainWindow.Synchronize(func() {
+									if cloneProgress != nil {
+										cloneProgress.SetValue(100)
+										cloneProgress.SetVisible(false)
+									}
+									if cloneBtn != nil {
+										cloneBtn.SetEnabled(true)
+									}
+									if cloneResult != nil {
+										if err != nil {
+											cloneResult.SetText("Error: " + err.Error())
+											cloneResult.SetTextColor(walk.RGB(180, 0, 0))
+										} else {
+											cloneResult.SetText("Successfully cloned.")
+											cloneResult.SetTextColor(walk.RGB(0, 128, 0))
+										}
+									}
+									if statusBar != nil {
+										if err != nil {
+											statusBar.SetText("Clone failed")
+										} else {
+											statusBar.SetText("Clone complete")
+										}
+									}
+								})
+							}()
+						},
+					},
+					declarative.HSpacer{},
+				},
+			},
+			declarative.VSpacer{Size: 8},
+			declarative.ProgressBar{
+				AssignTo: &cloneProgress,
+				Visible:  false,
+				MaxValue: 100,
+			},
+			declarative.VSpacer{Size: 8},
+			declarative.Label{
+				AssignTo:  &cloneResult,
+				Text:      "",
+				Font:      declarative.Font{PointSize: 10},
+				TextColor: walk.RGB(80, 80, 80),
+			},
+		},
+	}
+}
+
+// buildDetectPanel builds the in-app Detect account panel (no popup).
+func buildDetectPanel(assignTo **walk.Composite, mainWindow *walk.MainWindow, statusBar *walk.StatusBarItem, db *gorm.DB, cfg *config.Config) declarative.Composite {
+	var detectURL *walk.LineEdit
+	var detectProgress *walk.ProgressBar
+	var detectResult *walk.Label
+	var detectBtn *walk.PushButton
+
+	return declarative.Composite{
+		AssignTo: assignTo,
+		Layout:   declarative.VBox{MarginsZero: true},
+		Visible:  false,
+		Children: []declarative.Widget{
+			declarative.Label{
+				Text:      "Detect account",
+				Font:      declarative.Font{PointSize: 16, Bold: true},
+				TextColor: walk.RGB(40, 40, 40),
+			},
+			declarative.VSpacer{Size: 16},
+			declarative.Label{Text: "Repository URL:"},
+			declarative.LineEdit{AssignTo: &detectURL},
+			declarative.VSpacer{Size: 16},
+			declarative.PushButton{
+				AssignTo: &detectBtn,
+				Text:     "Detect",
+				MinSize:  declarative.Size{Width: 120, Height: 36},
+				OnClicked: func() {
+					url := strings.TrimSpace(detectURL.Text())
+					if url == "" {
+						if detectResult != nil {
+							detectResult.SetText("Please enter a repository URL.")
+							detectResult.SetTextColor(walk.RGB(180, 0, 0))
+						}
+						return
+					}
+					if detectBtn != nil {
+						detectBtn.SetEnabled(false)
+					}
+					if detectProgress != nil {
+						detectProgress.SetVisible(true)
+						detectProgress.SetValue(0)
+					}
+					if detectResult != nil {
+						detectResult.SetText("Detecting best account...")
+						detectResult.SetTextColor(walk.RGB(80, 80, 80))
+					}
+					if statusBar != nil {
+						statusBar.SetText("Detecting...")
+					}
+					go func() {
+						done := make(chan struct{})
+						go func() {
+							for i := 10; i <= 90; i += 20 {
+								select {
+								case <-done:
+									return
+								default:
+									mainWindow.Synchronize(func() {
+										if detectProgress != nil {
+											detectProgress.SetValue(i)
+										}
+									})
+									time.Sleep(200 * time.Millisecond)
+								}
+							}
+						}()
+						interceptor := services.NewGitInterceptor(db, cfg)
+						acc, _, conf, err := interceptor.DetectAccount(url)
+						close(done)
+						mainWindow.Synchronize(func() {
+							if detectProgress != nil {
+								detectProgress.SetValue(100)
+								detectProgress.SetVisible(false)
+							}
+							if detectBtn != nil {
+								detectBtn.SetEnabled(true)
+							}
+							if detectResult != nil {
+								if err != nil {
+									detectResult.SetText("Error: " + err.Error())
+									detectResult.SetTextColor(walk.RGB(180, 0, 0))
+								} else {
+									detectResult.SetText(fmt.Sprintf("Detected: %s (%s)\nConfidence: %.1f%%", acc.Name, acc.Email, conf*100))
+									detectResult.SetTextColor(walk.RGB(0, 128, 0))
+								}
+							}
+							if statusBar != nil {
+								if err != nil {
+									statusBar.SetText("Detection failed")
+								} else {
+									statusBar.SetText("Detection complete")
+								}
+							}
+						})
+					}()
+				},
+			},
+			declarative.VSpacer{Size: 8},
+			declarative.ProgressBar{
+				AssignTo: &detectProgress,
+				Visible:  false,
+				MaxValue: 100,
+			},
+			declarative.VSpacer{Size: 8},
+			declarative.Label{
+				AssignTo:  &detectResult,
+				Text:      "",
+				Font:      declarative.Font{PointSize: 10},
+				TextColor: walk.RGB(80, 80, 80),
+			},
+		},
+	}
 }
 
 func RunCloneDialog(owner walk.Form, statusBar *walk.StatusBarItem, db *gorm.DB, cfg *config.Config) {
