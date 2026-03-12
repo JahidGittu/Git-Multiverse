@@ -62,12 +62,18 @@ account count, and system health -- everything at a glance.`,
 		db, err := config.InitializeDB(cfg)
 		if err == nil {
 			userRepo := repository.NewUserRepository(db)
-			user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
-			if err == nil {
+			user, uErr := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+			if uErr == nil {
 				accountRepo := repository.NewAccountRepository(db)
-				accounts, _ := accountRepo.FindByUserID(context.Background(), user.ID)
-				fmt.Printf("  Accounts:   %d configured\n", len(accounts))
+				accounts, aErr := accountRepo.FindByUserID(context.Background(), user.ID)
+				if aErr == nil {
+					fmt.Printf("  Accounts:   %d configured\n", len(accounts))
+				} else {
+					fmt.Printf("  Accounts:   (error: %v)\n", aErr)
+				}
 			}
+		} else {
+			fmt.Printf("  Accounts:   (database unavailable: %v)\n", err)
 		}
 
 		fmt.Println()

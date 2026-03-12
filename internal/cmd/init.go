@@ -48,26 +48,18 @@ Examples:
 			return fmt.Errorf("no accounts configured. use 'gitm account add' first")
 		}
 
-		// Interactive selection
-		fmt.Println()
-		fmt.Println("🚀 Initialize repo with identity")
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+		// Interactive selection (arrow keys)
+		defaultIdx := 0
 		for i, acc := range accounts {
-			defaultMark := ""
 			if acc.IsDefault {
-				defaultMark = " (default)"
+				defaultIdx = i
+				break
 			}
-			fmt.Printf("  [%d] %s <%s>%s\n", i+1, acc.Name, acc.Email, defaultMark)
 		}
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		fmt.Print("  Choose [1]: ")
-
-		var choice int
-		_, _ = fmt.Scanln(&choice)
-		if choice < 1 || choice > len(accounts) {
-			choice = 1
+		selectedAcc, err := SelectAccount(accounts, "Select account for this repository:", defaultIdx)
+		if err != nil {
+			return err
 		}
-		selectedAcc := accounts[choice-1]
 
 		// Determine target path (optional arg)
 		targetPath := "."

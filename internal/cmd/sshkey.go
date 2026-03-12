@@ -17,9 +17,24 @@ var sshKeyCmd = &cobra.Command{
 	Use:     "ssh-key",
 	Aliases: []string{"key"},
 	Short:   "Manage SSH keys",
-	Long:  `Manage SSH keys for Git authentication. Generate new keys or add existing ones.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Use one of the subcommands: generate, add, list, delete")
+	Long:  `Manage SSH keys for Git authentication. Run without subcommand for interactive menu (↑↓ arrow keys).`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Println("\n  🔐 SSH Key Management (↑↓ select, Enter to run)")
+		idx, err := SelectOption("What would you like to do?", []string{
+			"Generate a new key",
+			"List all keys",
+			"Delete a key",
+			"Show key details",
+		}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		children := []*cobra.Command{sshKeyGenerateCmd, sshKeyListCmd, sshKeyDeleteCmd, sshKeyShowCmd}
+		return children[idx].RunE(children[idx], nil)
 	},
 }
 
@@ -29,13 +44,54 @@ var sshKeyGenerateCmd = &cobra.Command{
 	Short: "Generate a new SSH key",
 	Long: `Generate a new SSH key pair for Git authentication.
 
-Example:
+Run without flags for interactive mode (↑↓ arrow keys).
+Examples:
   gitm ssh-key generate --name work-key --type ed25519
-  gitm ssh-key generate --name personal-rsa --type rsa --bits 4096`,
+  gitm ssh-key generate  # interactive`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		keyType, _ := cmd.Flags().GetString("type")
 		bits, _ := cmd.Flags().GetInt("bits")
+
+		// Interactive mode when name omitted
+		if name == "" {
+			var err error
+			name, err = InputString("Key name (e.g. work-key, personal-rsa):", "id_ed25519_gitm", true)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+		if keyType == "" || (keyType != "ed25519" && keyType != "rsa") {
+			kt, err := SelectOptionWithValue("Key type:", []string{"ed25519", "rsa"}, "ed25519")
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+			keyType = kt
+		}
+		if keyType == "rsa" && bits == 0 {
+			b, err := SelectOptionWithValue("RSA key size:", []string{"2048", "4096"}, "4096")
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+			bits = 4096
+			if b == "2048" {
+				bits = 2048
+			}
+		} else if keyType == "ed25519" {
+			bits = 0
+		}
 
 		// Initialize database
 		db, err := initDB()
@@ -162,13 +218,11 @@ var sshKeyDeleteCmd = &cobra.Command{
 	Use:     "delete [key-id]",
 	Aliases: []string{"del"},
 	Short:   "Delete an SSH key",
-	Long:  "Delete an SSH key from GitMultiverse.",
-	Args:  cobra.ExactArgs(1),
+	Long:  "Delete an SSH key. Run without ID for interactive selection (↑↓ arrow keys).",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		keyID := args[0]
 		force, _ := cmd.Flags().GetBool("force")
 
-		// Initialize database
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -177,34 +231,49 @@ var sshKeyDeleteCmd = &cobra.Command{
 		sshKeyRepo := repository.NewSSHKeyRepository(db)
 		ctx := context.Background()
 
-		// Parse UUID
-		id, err := uuid.Parse(keyID)
-		if err != nil {
-			return fmt.Errorf("invalid key ID: %w", err)
+		var key *models.SSHKey
+		if len(args) > 0 {
+			id, parseErr := uuid.Parse(args[0])
+			if parseErr != nil {
+				return fmt.Errorf("invalid key ID: %w", parseErr)
+			}
+			key, err = sshKeyRepo.FindByID(ctx, id)
+			if err != nil {
+				return fmt.Errorf("SSH key not found: %w", err)
+			}
+		} else {
+			var user models.User
+			if db.Where("is_guest = ?", true).First(&user).Error != nil {
+				return fmt.Errorf("no user found")
+			}
+			keys, kErr := sshKeyRepo.FindByUserID(ctx, user.ID)
+			if kErr != nil || len(keys) == 0 {
+				return fmt.Errorf("no SSH keys. Generate one with: gitm ssh-key generate")
+			}
+			options := make([]string, len(keys))
+			for i, k := range keys {
+				options[i] = fmt.Sprintf("%s (%s)", k.Name, truncate(k.Fingerprint, 20))
+			}
+			idx, selErr := SelectOption("Select key to delete:", options, 0)
+			if selErr != nil {
+				if IsInterrupt(selErr) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return selErr
+			}
+			key = &keys[idx]
 		}
 
-		// Find key
-		key, err := sshKeyRepo.FindByID(ctx, id)
-		if err != nil {
-			return fmt.Errorf("SSH key not found: %w", err)
-		}
+		id := key.ID
 
 		// Confirm deletion
 		if !force {
-			fmt.Println()
-			fmt.Println("🗑️  Delete SSH key")
-			fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-			fmt.Printf("  Name:        %s\n", key.Name)
-			fmt.Printf("  Fingerprint: %s\n", key.Fingerprint)
-			fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-			fmt.Print("  Delete? [y/N]: ")
-			var response string
-			_, _ = fmt.Scanln(&response)
-			if strings.ToLower(response) != "y" && strings.ToLower(response) != "yes" {
+			ok, err := Confirm(fmt.Sprintf("Delete SSH key '%s' (%s)?", key.Name, key.Fingerprint), false)
+			if err != nil || !ok {
 				fmt.Println("  Cancelled.")
 				return nil
 			}
-			fmt.Println()
 		}
 
 		// Delete key
@@ -221,12 +290,9 @@ var sshKeyDeleteCmd = &cobra.Command{
 var sshKeyShowCmd = &cobra.Command{
 	Use:   "show [key-id]",
 	Short: "Show SSH key details",
-	Long:  "Display the public key for a given SSH key ID.",
-	Args:  cobra.ExactArgs(1),
+	Long:  "Display the public key. Run without ID for interactive selection (↑↓ arrow keys).",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		keyID := args[0]
-
-		// Initialize database
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -235,16 +301,38 @@ var sshKeyShowCmd = &cobra.Command{
 		sshKeyRepo := repository.NewSSHKeyRepository(db)
 		ctx := context.Background()
 
-		// Parse UUID
-		id, err := uuid.Parse(keyID)
-		if err != nil {
-			return fmt.Errorf("invalid key ID: %w", err)
-		}
-
-		// Find key
-		key, err := sshKeyRepo.FindByID(ctx, id)
-		if err != nil {
-			return fmt.Errorf("SSH key not found: %w", err)
+		var key *models.SSHKey
+		if len(args) > 0 {
+			id, parseErr := uuid.Parse(args[0])
+			if parseErr != nil {
+				return fmt.Errorf("invalid key ID: %w", parseErr)
+			}
+			key, err = sshKeyRepo.FindByID(ctx, id)
+			if err != nil {
+				return fmt.Errorf("SSH key not found: %w", err)
+			}
+		} else {
+			var user models.User
+			if db.Where("is_guest = ?", true).First(&user).Error != nil {
+				return fmt.Errorf("no user found")
+			}
+			keys, kErr := sshKeyRepo.FindByUserID(ctx, user.ID)
+			if kErr != nil || len(keys) == 0 {
+				return fmt.Errorf("no SSH keys. Generate one with: gitm ssh-key generate")
+			}
+			options := make([]string, len(keys))
+			for i, k := range keys {
+				options[i] = fmt.Sprintf("%s (%s)", k.Name, truncate(k.Fingerprint, 20))
+			}
+			idx, selErr := SelectOption("Select key to show:", options, 0)
+			if selErr != nil {
+				if IsInterrupt(selErr) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return selErr
+			}
+			key = &keys[idx]
 		}
 
 		fmt.Println("\n🔐 SSH Key Details:")
@@ -269,10 +357,9 @@ func init() {
 	sshKeyCmd.AddCommand(sshKeyShowCmd)
 
 	// Generate flags
-	sshKeyGenerateCmd.Flags().StringP("name", "n", "", "Key name (required)")
+	sshKeyGenerateCmd.Flags().StringP("name", "n", "", "Key name (omit for interactive)")
 	sshKeyGenerateCmd.Flags().StringP("type", "t", "ed25519", "Key type (ed25519, rsa)")
 	sshKeyGenerateCmd.Flags().IntP("bits", "b", 0, "Key bits (for RSA: 2048, 4096)")
-	_ = sshKeyGenerateCmd.MarkFlagRequired("name")
 
 	// Delete flags
 	sshKeyDeleteCmd.Flags().BoolP("force", "f", false, "Force deletion without confirmation")

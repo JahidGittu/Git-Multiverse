@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
@@ -19,6 +18,9 @@ var scanCmd = &cobra.Command{
 		rootPath := ""
 		if len(args) > 0 {
 			rootPath = args[0]
+		}
+		if rootPath == "" {
+			rootPath = "."
 		}
 
 		cfg := config.NewConfig()
@@ -67,7 +69,7 @@ var scanCmd = &cobra.Command{
 
 		if issues > 0 {
 			fmt.Printf("\n%d repository(ies) have identity issues.\n", issues)
-			os.Exit(1)
+			return fmt.Errorf("%d repository(ies) have identity issues", issues)
 		}
 
 		return nil

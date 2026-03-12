@@ -30,7 +30,7 @@ fi
 
 REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null)
 if [ -n "$REMOTE_URL" ]; then
-    DETECTED=$(gitm detect "$REMOTE_URL" --quiet 2>/dev/null)
+    DETECTED=$(gitm detect "$REMOTE_URL" --format email 2>/dev/null)
     if [ -n "$DETECTED" ] && [ "$DETECTED" != "$CONFIGURED_EMAIL" ]; then
         echo ""
         echo "  [GitMultiverse] WARNING: Identity mismatch detected!"
@@ -48,6 +48,23 @@ fi
 var hookCmd = &cobra.Command{
 	Use:   "hook",
 	Short: "Manage Git pre-commit identity validation hooks",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Println("\n  🪝 Pre-commit Hooks (↑↓ select, Enter to run)")
+		idx, err := SelectOption("What would you like to do?", []string{
+			"Install hook",
+			"Remove hook",
+			"Check hook status",
+		}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		children := []*cobra.Command{hookInstallCmd, hookRemoveCmd, hookStatusCmd}
+		return children[idx].RunE(children[idx], nil)
+	},
 }
 
 var hookInstallCmd = &cobra.Command{
@@ -56,6 +73,20 @@ var hookInstallCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		global, _ := cmd.Flags().GetBool("global")
 		repoPath, _ := cmd.Flags().GetString("repo")
+
+		if !global && repoPath == "" {
+			idx, err := SelectOption("Install hook:", []string{"Current repository", "Globally (all repos)"}, 0)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+			if idx == 1 {
+				global = true
+			}
+		}
 
 		if global {
 			return installGlobalHook()
@@ -75,6 +106,20 @@ var hookRemoveCmd = &cobra.Command{
 		global, _ := cmd.Flags().GetBool("global")
 		repoPath, _ := cmd.Flags().GetString("repo")
 
+		if !global && repoPath == "" {
+			idx, err := SelectOption("Remove hook from:", []string{"Current repository", "Global"}, 0)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+			if idx == 1 {
+				global = true
+			}
+		}
+
 		if global {
 			return removeGlobalHook()
 		}
@@ -90,14 +135,20 @@ var hookStatusCmd = &cobra.Command{
 	Short: "Check if hook is installed",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := config.NewConfig()
-		db, _ := config.InitializeDB(cfg)
-		if db == nil {
-			return fmt.Errorf("database not available")
+		db, err := config.InitializeDB(cfg)
+		if err != nil {
+			return fmt.Errorf("database not available: %w", err)
 		}
 		userRepo := repository.NewUserRepository(db)
-		user, _ := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+		user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+		if err != nil {
+			return fmt.Errorf("failed to get user: %w", err)
+		}
 		accRepo := repository.NewAccountRepository(db)
-		accounts, _ := accRepo.FindByUserID(context.Background(), user.ID)
+		accounts, err := accRepo.FindByUserID(context.Background(), user.ID)
+		if err != nil {
+			return fmt.Errorf("failed to list accounts: %w", err)
+		}
 
 		fmt.Printf("Accounts configured: %d\n", len(accounts))
 		for _, acc := range accounts {
@@ -113,7 +164,10 @@ var hookStatusCmd = &cobra.Command{
 		}
 
 		// Check global hook
-		home, _ := os.UserHomeDir()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("failed to get home directory: %w", err)
+		}
 		globalHook := filepath.Join(home, ".config", "git", "hooks", "pre-commit")
 		if fileContainsGitMultiverse(globalHook) {
 			fmt.Println("\nGlobal pre-commit hook: installed")
@@ -184,21 +238,27 @@ func installRepoHook(repoPath string) error {
 }
 
 func removeGlobalHook() error {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("failed to get home directory: %w", err)
+	}
 	hookPath := filepath.Join(home, ".config", "git", "hooks", "pre-commit")
-	if err := os.Remove(hookPath); err != nil {
-		if os.IsNotExist(err) {
+	if removeErr := os.Remove(hookPath); removeErr != nil {
+		if os.IsNotExist(removeErr) {
 			fmt.Println("No global hook found.")
 			return nil
 		}
-		return err
+		return removeErr
 	}
 	fmt.Println("Global pre-commit hook removed.")
 	return nil
 }
 
 func removeRepoHook(repoPath string) error {
-	absPath, _ := filepath.Abs(repoPath)
+	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return fmt.Errorf("failed to resolve path: %w", err)
+	}
 	hookPath := filepath.Join(absPath, ".git", "hooks", "pre-commit")
 
 	data, err := os.ReadFile(hookPath)

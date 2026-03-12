@@ -30,6 +30,9 @@ Examples:
 		if len(args) > 0 {
 			rootPath = args[0]
 		}
+		if rootPath == "" {
+			rootPath = "."
+		}
 
 		format, _ := cmd.Flags().GetString("format")
 

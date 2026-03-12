@@ -11,19 +11,23 @@ import (
 )
 
 var useCmd = &cobra.Command{
-	Use:   "use <account-name>",
+	Use:   "use [account-name]",
 	Short: "Switch your active Git identity",
 	Long: `Switch your entire Git identity in one command.
 Sets user.name, user.email, loads the SSH key into ssh-agent,
 and configures GPG signing if set up.
 
+Run without account name for interactive selection (arrow keys).
 Examples:
   gitm use work              # switch in current repo
-  gitm use personal --global # switch globally
-  gitm use work --dir ~/projects/company`,
-	Args: cobra.ExactArgs(1),
+  gitm use                   # interactive: select account
+  gitm use personal --global # switch globally`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		accountName := args[0]
+		var accountName string
+		if len(args) > 0 {
+			accountName = args[0]
+		}
 		global, _ := cmd.Flags().GetBool("global")
 		dir, _ := cmd.Flags().GetString("dir")
 
@@ -44,6 +48,19 @@ Examples:
 		user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 		if err != nil {
 			return err
+		}
+
+		if accountName == "" {
+			accountRepo := repository.NewAccountRepository(db)
+			accounts, err := accountRepo.FindByUserID(context.Background(), user.ID)
+			if err != nil || len(accounts) == 0 {
+				return fmt.Errorf("no accounts. Add one with: gitm account add")
+			}
+			acc, err := SelectAccount(accounts, "Select account to use:", 0)
+			if err != nil {
+				return err
+			}
+			accountName = acc.Name
 		}
 
 		result, err := services.SwitchProfile(db, context.Background(), user.ID, accountName, scope, dir)

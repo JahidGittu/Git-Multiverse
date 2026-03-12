@@ -16,10 +16,24 @@ var authCmd = &cobra.Command{
 	Long: `Authenticate with GitHub, GitLab, or Bitbucket via OAuth and automatically
 import your organizations, repositories, and detection patterns.
 
+Run without subcommand for interactive menu (↑↓ arrow keys).
 Examples:
   gitm auth github --client-id YOUR_ID --client-secret YOUR_SECRET
   gitm auth gitlab --client-id YOUR_ID --client-secret YOUR_SECRET
   gitm auth github --token ghp_xxx   # use existing PAT`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Println("\n  🔐 OAuth Import (↑↓ select, Enter to run)")
+		idx, err := SelectOption("Import from which provider?", []string{"GitHub", "GitLab"}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		children := []*cobra.Command{authGitHubCmd, authGitLabCmd}
+		return children[idx].RunE(children[idx], nil)
+	},
 }
 
 var authGitHubCmd = &cobra.Command{
@@ -45,9 +59,23 @@ func runAuth(cmd *cobra.Command, provider string) error {
 
 	if token == "" {
 		if clientID == "" || clientSecret == "" {
+			// Interactive: prompt for token
+			var err error
+			token, err = InputString(fmt.Sprintf("%s Personal Access Token (or leave empty for OAuth):", provider), "", false)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+		if token == "" && (clientID == "" || clientSecret == "") {
 			return fmt.Errorf("provide --token for PAT auth, or --client-id and --client-secret for OAuth")
 		}
+	}
 
+	if token == "" {
 		fmt.Printf("Starting %s OAuth flow...\n", provider)
 		oauthToken, err := services.StartOAuthFlow(provider, clientID, clientSecret)
 		if err != nil {

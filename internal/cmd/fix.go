@@ -52,7 +52,7 @@ Examples:
 			if c.IsPushed {
 				status = "PUSHED (cannot rewrite)"
 			}
-			fmt.Printf("  %s %s\n", c.Hash[:8], c.Subject)
+			fmt.Printf("  %s %s\n", shortHash(c.Hash), c.Subject)
 			fmt.Printf("    Author:   %s <%s>\n", c.AuthorName, c.AuthorEmail)
 			fmt.Printf("    Expected: %s <%s>\n", c.ExpectedName, c.ExpectedEmail)
 			fmt.Printf("    Status:   %s\n\n", status)
@@ -71,6 +71,12 @@ Examples:
 
 		if unpushed == 0 {
 			fmt.Println("No unpushed commits to fix.")
+			return nil
+		}
+
+		ok, err := Confirm(fmt.Sprintf("Rewrite %d unpushed commit(s) with correct identity?", unpushed), false)
+		if err != nil || !ok {
+			fmt.Println("Fix cancelled.")
 			return nil
 		}
 

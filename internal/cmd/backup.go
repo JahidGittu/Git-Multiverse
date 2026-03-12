@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
@@ -22,6 +23,23 @@ Examples:
 		output, _ := cmd.Flags().GetString("output")
 		password, _ := cmd.Flags().GetString("password")
 		includeKeys, _ := cmd.Flags().GetBool("include-keys")
+
+		if includeKeys && password == "" {
+			var err error
+			password, err = InputString("Encryption password (required for SSH keys):", "", true)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+
+		// Default backup goes to config dir (safer than current directory)
+		if output == "" || output == "gitmultiverse-backup.json" {
+			output = filepath.Join(getConfigDir(), "gitmultiverse-backup.json")
+		}
 
 		cfg := config.NewConfig()
 		db, err := config.InitializeDB(cfg)
@@ -70,6 +88,18 @@ Examples:
 		input, _ := cmd.Flags().GetString("input")
 		password, _ := cmd.Flags().GetString("password")
 
+		if input == "" {
+			var err error
+			input, err = InputString("Backup file path (e.g. ~/gitmultiverse-backup.json):", "", true)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+
 		cfg := config.NewConfig()
 		db, err := config.InitializeDB(cfg)
 		if err != nil {
@@ -80,6 +110,15 @@ Examples:
 		user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 		if err != nil {
 			return err
+		}
+
+		force, _ := cmd.Flags().GetBool("force")
+		if !force {
+			ok, err := Confirm("Restore will merge or overwrite existing accounts. Continue?", false)
+			if err != nil || !ok {
+				fmt.Println("Restore cancelled.")
+				return nil
+			}
 		}
 
 		backup, err := services.LoadBackup(input, password)
@@ -107,9 +146,9 @@ func init() {
 	backupCmd.Flags().String("password", "", "Encrypt backup with password")
 	backupCmd.Flags().Bool("include-keys", false, "Include SSH keys in backup (requires --password)")
 
-	restoreCmd.Flags().String("input", "", "Input backup file path")
+	restoreCmd.Flags().String("input", "", "Input backup file path (omit for interactive)")
 	restoreCmd.Flags().String("password", "", "Decrypt backup with password")
-	_ = restoreCmd.MarkFlagRequired("input")
+	restoreCmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
 
 	RootCmd.AddCommand(backupCmd, restoreCmd)
 }

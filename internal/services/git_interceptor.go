@@ -19,6 +19,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// ErrNoAccountsConfigured is returned when no accounts exist for detection.
+var ErrNoAccountsConfigured = errors.New("no accounts configured")
+
 // GitInterceptor wraps git commands to automatically detect and configure accounts
 type GitInterceptor struct {
 	db  *gorm.DB
@@ -153,7 +156,7 @@ func (gi *GitInterceptor) detectAccountInternal(url string) (*models.Account, *m
 	}
 
 	if len(accounts) == 0 {
-		return nil, nil, 0, errors.New("no accounts configured")
+		return nil, nil, 0, ErrNoAccountsConfigured
 	}
 
 	// Find best matching account

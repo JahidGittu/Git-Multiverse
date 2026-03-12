@@ -1,12 +1,11 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
-	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
@@ -23,15 +22,34 @@ var detectCmd = &cobra.Command{
 	Short: "Detect which account would be used for a URL",
 	Long: `Detect which Git account would be automatically selected for a given repository URL.
 
-This command shows you which account GitMultiverse would use without actually cloning the repository.
-
-Example:
+Run without URL to use current repo's remote.origin.url (if in a Git repo).
+Examples:
   gitm detect https://github.com/myorg/myrepo.git
-  gitm detect git@github.com:company/project.git`,
-	Args: cobra.ExactArgs(1),
+  gitm detect  # uses current repo's remote`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		url := args[0]
+		url := ""
+		if len(args) > 0 {
+			url = args[0]
+		}
+		if url == "" {
+			// Try to get URL from current repo
+			if u := getGitRemoteURL("."); u != "" {
+				url = u
+			} else {
+				var err error
+				url, err = InputString("Repository URL (e.g. https://github.com/org/repo.git):", "", true)
+				if err != nil {
+					if IsInterrupt(err) {
+						fmt.Println("\n  Cancelled.")
+						return nil
+					}
+					return err
+				}
+			}
+		}
 		verbose, _ := cmd.Flags().GetBool("verbose")
+		format, _ := cmd.Flags().GetString("format")
 
 		// Initialize database
 		db, err := initDB()
@@ -46,7 +64,10 @@ Example:
 		account, pattern, confidence, err := interceptor.DetectAccount(url)
 		if err != nil {
 			// Check if it's just no accounts configured
-			if err.Error() == "no accounts configured" {
+			if errors.Is(err, services.ErrNoAccountsConfigured) {
+				if format == "email" {
+					return nil // Hook: output nothing when no accounts
+				}
 				fmt.Println("⚠️  No accounts configured yet.")
 				fmt.Println("\nUse 'gitm account add' to add your first account.")
 				return nil
@@ -54,7 +75,20 @@ Example:
 			return fmt.Errorf("detection failed: %w", err)
 		}
 
-		// Display results
+		// Machine-friendly output for hooks
+		switch format {
+		case "email":
+			fmt.Print(account.Email)
+			return nil
+		case "name":
+			fmt.Print(account.Name)
+			return nil
+		case "json":
+			fmt.Printf(`{"account":"%s","email":"%s","name":"%s"}`+"\n", account.Name, account.Email, account.Name)
+			return nil
+		}
+
+		// Display results (default format)
 		fmt.Println("\n🔍 Detection Results:")
 		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 		fmt.Printf("URL:       %s\n", url)
@@ -106,11 +140,23 @@ Example:
   gitm clone git@github.com:company/project.git ./my-project
   gitm clone --verbose https://github.com/user/repo.git`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-		if len(args) < 1 {
-			return fmt.Errorf("url is required")
+		url := ""
+		if len(args) >= 1 {
+			url = args[0]
+		}
+		if url == "" {
+			var err error
+			url, err = InputString("Repository URL (e.g. https://github.com/org/repo.git):", "", true)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+			args = []string{url}
 		}
 
-		url := args[0]
 		verbose, _ := cmd.Flags().GetBool("verbose")
 		skipSelect, _ := cmd.Flags().GetBool("skip-select")
 		autoRule, _ := cmd.Flags().GetBool("auto-rule")
@@ -188,16 +234,16 @@ Example:
 					showAccountInfo = false
 				} else if confidence >= 0.70 {
 					// CASE 4: Medium confidence (70-90%) - show selection menu
-					selectedAccount = showAccountSelectionMenu(accounts, detectedAccount, confidence)
+					selectedAccount = showAccountSelectionMenuInteractive(accounts, detectedAccount, confidence)
 				} else {
 					// CASE 5: Low confidence (< 70%) - show selection menu
 					fmt.Printf("\n⚠️  Low confidence match (%.0f%%). Please select an account:\n", confidence*100)
-					selectedAccount = showAccountSelectionMenu(accounts, detectedAccount, confidence)
+					selectedAccount = showAccountSelectionMenuInteractive(accounts, detectedAccount, confidence)
 				}
 			} else {
 				// No detection possible - show all accounts
 				fmt.Println("\n⚠️  Could not auto-detect account. Please select one:")
-				selectedAccount = showAccountSelectionMenu(accounts, nil, 0)
+				selectedAccount = showAccountSelectionMenuInteractive(accounts, nil, 0)
 			}
 		}
 
@@ -275,6 +321,19 @@ func executeCloneWithAccount(interceptor *services.GitInterceptor, args []string
 	return interceptor.CloneWithAccount(url, targetPath, otherArgs, account)
 }
 
+// getGitRemoteURL returns remote.origin.url for the given path (must be a git repo root or subdir).
+func getGitRemoteURL(repoPath string) string {
+	abs, err := filepath.Abs(repoPath)
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command("git", "-C", abs, "config", "--get", "remote.origin.url").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // resolveClonePath computes the absolute path of the cloned repo from clone args [url, targetPath?].
 func resolveClonePath(args []string) string {
 	var url, targetPath string
@@ -316,6 +375,7 @@ func init() {
 	RootCmd.AddCommand(cloneCmd)
 
 	detectCmd.Flags().BoolP("verbose", "v", false, "Show detailed detection information")
+	detectCmd.Flags().String("format", "", "Output format for hooks: email (output only email), name, json")
 	cloneCmd.Flags().BoolP("verbose", "v", false, "Show verbose output during clone")
 	cloneCmd.Flags().BoolP("skip-select", "y", false, "Skip account selection and use auto-detected account")
 	cloneCmd.Flags().Bool("auto-rule", false, "Add directory rule so identity auto-applies when entering the cloned folder")
@@ -370,52 +430,32 @@ func findExactUsernameMatch(accounts []models.Account, urlUsername string) *mode
 	return nil
 }
 
-// showAccountSelectionMenu displays interactive account selection and returns selected account
-func showAccountSelectionMenu(accounts []models.Account, detectedAccount *models.Account, confidence float64) *models.Account {
-	fmt.Println()
-	fmt.Println("📋 Select account for clone")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-
-	for i, acc := range accounts {
-		marker := "  "
-		if detectedAccount != nil && acc.ID == detectedAccount.ID {
-			marker = "👉"
+// showAccountSelectionMenuInteractive displays arrow-key account selection and returns selected account
+func showAccountSelectionMenuInteractive(accounts []models.Account, detectedAccount *models.Account, confidence float64) *models.Account {
+	defaultIdx := 0
+	if detectedAccount != nil {
+		for i, acc := range accounts {
+			if acc.ID == detectedAccount.ID {
+				defaultIdx = i
+				break
+			}
 		}
-		fmt.Printf("  %s [%d] %-15s %-25s (%s)\n",
-			marker, i+1, acc.Name, acc.Email, acc.Provider)
 	}
 
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("  👉 = Auto-detected from URL")
-	fmt.Println()
-
+	msg := "Select account for clone:"
 	if detectedAccount != nil && confidence > 0 {
-		confidenceStr := fmt.Sprintf("%.0f%%", confidence*100)
-		fmt.Printf("  Auto-detection: %s → Recommended: %s <%s>\n\n", confidenceStr, detectedAccount.Name, detectedAccount.Email)
+		msg = fmt.Sprintf("Select account (↑↓ arrows, Enter to confirm) — Recommended: %s (%.0f%%):", detectedAccount.Name, confidence*100)
 	}
 
-	reader := bufio.NewReader(os.Stdin)
-	fmt.Print("  Choose [number] or Enter for recommended: ")
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-
-	if input == "" {
-		// Use detected account or first account
+	selected, err := SelectAccount(accounts, msg, defaultIdx)
+	if err != nil {
+		// Fallback to first or detected
 		if detectedAccount != nil {
-			fmt.Printf("\n✅ Using recommended account: %s\n", detectedAccount.Name)
 			return detectedAccount
 		}
-		fmt.Printf("\n✅ Using first account: %s\n", accounts[0].Name)
 		return &accounts[0]
 	}
 
-	// Parse selection
-	selection, err := strconv.Atoi(input)
-	if err != nil || selection < 1 || selection > len(accounts) {
-		fmt.Printf("\n⚠️  Invalid selection '%s'. Using first account.\n", input)
-		return &accounts[0]
-	}
-
-	fmt.Printf("\n✅ Selected account: %s\n", accounts[selection-1].Name)
-	return &accounts[selection-1]
+	fmt.Printf("\n✅ Selected: %s <%s>\n", selected.Name, selected.Email)
+	return selected
 }

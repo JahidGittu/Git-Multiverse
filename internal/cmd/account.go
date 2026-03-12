@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AlecAivazis/survey/v2"
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
@@ -14,14 +15,75 @@ import (
 	"gorm.io/gorm"
 )
 
+// runAccountAddInteractive prompts for account details (arrow keys, input fields).
+func runAccountAddInteractive() (name, email, username, provider string, isDefault bool, err error) {
+	fmt.Println("\n  Add Git Account (use arrow keys ↑↓ to select, Enter to confirm)")
+
+	if err := survey.AskOne(&survey.Input{
+		Message: "Profile name:",
+		Help:    "e.g. personal, work, github-org",
+	}, &name, survey.WithValidator(survey.Required)); err != nil {
+		return "", "", "", "", false, err
+	}
+
+	if err := survey.AskOne(&survey.Input{
+		Message: "Email:",
+		Help:    "Git commit author email",
+	}, &email, survey.WithValidator(survey.Required)); err != nil {
+		return "", "", "", "", false, err
+	}
+
+	if err := survey.AskOne(&survey.Input{
+		Message: "Username:",
+		Help:    "Git provider username",
+	}, &username, survey.WithValidator(survey.Required)); err != nil {
+		return "", "", "", "", false, err
+	}
+
+	provider, err = SelectOptionWithValue("Provider:", []string{"github", "gitlab", "bitbucket", "other"}, "github")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	if provider == "other" {
+		provider = "generic"
+	}
+
+	if err := survey.AskOne(&survey.Confirm{
+		Message: "Set as default account?",
+		Default: false,
+	}, &isDefault); err != nil {
+		return "", "", "", "", false, err
+	}
+
+	return name, email, username, provider, isDefault, nil
+}
+
 // accountCmd represents the account command
 var accountCmd = &cobra.Command{
 	Use:     "account",
 	Aliases: []string{"acc"},
 	Short:   "Manage Git accounts",
-	Long:  `Manage multiple Git accounts for different repositories and organizations.`,
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Use one of the subcommands: add, list, update, delete, set-default")
+	Long:  `Manage multiple Git accounts for different repositories and organizations.
+
+Run without subcommand for interactive menu (↑↓ arrow keys).`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Println("\n  📋 Account Management (↑↓ select, Enter to run)")
+		idx, err := SelectOption("What would you like to do?", []string{
+			"Add a new account",
+			"List all accounts",
+			"Update an account",
+			"Delete an account",
+			"Set default account",
+		}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		children := []*cobra.Command{accountAddCmd, accountListCmd, accountUpdateCmd, accountDeleteCmd, accountSetDefaultCmd}
+		return children[idx].RunE(children[idx], nil)
 	},
 }
 
@@ -31,9 +93,10 @@ var accountAddCmd = &cobra.Command{
 	Short: "Add a new Git account",
 	Long: `Add a new Git account to GitMultiverse.
 
-Example:
+Run without flags for interactive mode (arrow keys, prompts).
+Example (flags):
   gitm account add --name personal --email user@example.com --username myuser --provider github
-  gitm account add --name work --email work@company.com --username workuser --provider github --default`,
+  gitm account add  # interactive: prompts for name, email, username, provider`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		email, _ := cmd.Flags().GetString("email")
@@ -42,6 +105,15 @@ Example:
 		isDefault, _ := cmd.Flags().GetBool("default")
 		sshKeyName, _ := cmd.Flags().GetString("ssh-key")
 		gpgKey, _ := cmd.Flags().GetString("gpg-key")
+
+		// Interactive mode when required flags omitted
+		if name == "" || email == "" || username == "" {
+			var err error
+			name, email, username, provider, isDefault, err = runAccountAddInteractive()
+			if err != nil {
+				return err
+			}
+		}
 
 		// Initialize database
 		db, err := initDB()
@@ -182,12 +254,9 @@ var accountListCmd = &cobra.Command{
 var accountUpdateCmd = &cobra.Command{
 	Use:   "update [account-id]",
 	Short: "Update a Git account",
-	Long:  "Update an existing Git account's details.",
-	Args:  cobra.ExactArgs(1),
+	Long:  "Update an existing Git account. Run without ID for interactive selection (↑↓ arrow keys).",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		accountID := args[0]
-
-		// Initialize database
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -196,40 +265,103 @@ var accountUpdateCmd = &cobra.Command{
 		accountRepo := repository.NewAccountRepository(db)
 		ctx := context.Background()
 
-		// Parse UUID
-		id, err := uuid.Parse(accountID)
-		if err != nil {
-			return fmt.Errorf("invalid account ID: %w", err)
+		var account *models.Account
+		if len(args) > 0 {
+			id, parseErr := uuid.Parse(args[0])
+			if parseErr != nil {
+				return fmt.Errorf("invalid account ID: %w", parseErr)
+			}
+			account, err = accountRepo.FindByID(ctx, id)
+			if err != nil {
+				return fmt.Errorf("account not found: %w", err)
+			}
+		} else {
+			userRepo := repository.NewUserRepository(db)
+			user, uErr := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+			if uErr != nil {
+				return fmt.Errorf("failed to get user: %w", uErr)
+			}
+			accounts, aErr := accountRepo.FindByUserID(ctx, user.ID)
+			if aErr != nil || len(accounts) == 0 {
+				return fmt.Errorf("no accounts. Add one with: gitm account add")
+			}
+			account, err = SelectAccount(accounts, "Select account to update:", 0)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
 		}
 
-		// Find account
-		account, err := accountRepo.FindByID(ctx, id)
-		if err != nil {
-			return fmt.Errorf("account not found: %w", err)
+		name, _ := cmd.Flags().GetString("name")
+		email, _ := cmd.Flags().GetString("email")
+		username, _ := cmd.Flags().GetString("username")
+		provider, _ := cmd.Flags().GetString("provider")
+
+		// Interactive mode when no flags
+		if name == "" && email == "" && username == "" && provider == "" {
+			fmt.Printf("\n  Update account: %s <%s>\n", account.Name, account.Email)
+			if n, e := InputString("Profile name (Enter to keep current)", account.Name, false); e == nil {
+				name = n
+			} else if IsInterrupt(e) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			} else {
+				return e
+			}
+			if e, err := InputString("Email (Enter to keep current)", account.Email, false); err == nil {
+				email = e
+			} else if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			} else {
+				return err
+			}
+			if u, e := InputString("Username (Enter to keep current)", account.Username, false); e == nil {
+				username = u
+			} else if IsInterrupt(e) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			} else {
+				return e
+			}
+			prov, e := SelectOptionWithValue("Provider:", []string{"github", "gitlab", "bitbucket", "other"}, account.Provider)
+			if e != nil {
+				if IsInterrupt(e) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return e
+			}
+			if prov == "other" {
+				provider = "generic"
+			} else {
+				provider = prov
+			}
 		}
 
-		// Update fields if provided
-		if name, _ := cmd.Flags().GetString("name"); name != "" {
+		if name != "" {
 			account.Name = name
 		}
-		if email, _ := cmd.Flags().GetString("email"); email != "" {
+		if email != "" {
 			account.Email = email
 		}
-		if username, _ := cmd.Flags().GetString("username"); username != "" {
+		if username != "" {
 			account.Username = username
 		}
-		if provider, _ := cmd.Flags().GetString("provider"); provider != "" {
+		if provider != "" {
 			account.Provider = provider
 		}
 
 		account.UpdatedAt = time.Now()
 
-		// Save updates
 		if err := accountRepo.Update(ctx, account); err != nil {
 			return fmt.Errorf("failed to update account: %w", err)
 		}
 
-		fmt.Printf("✅ Account '%s' updated successfully!\n", account.Name)
+		fmt.Printf("\n✅ Account '%s' updated successfully!\n", account.Name)
 		return nil
 	},
 }
@@ -239,13 +371,15 @@ var accountDeleteCmd = &cobra.Command{
 	Use:     "delete [account-id]",
 	Aliases: []string{"del"},
 	Short:   "Delete a Git account",
-	Long:  "Delete a Git account from GitMultiverse.",
-	Args:  cobra.ExactArgs(1),
+	Long:  "Delete a Git account from GitMultiverse. Run without ID for interactive selection.",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		accountID := args[0]
+		var accountID string
+		if len(args) > 0 {
+			accountID = args[0]
+		}
 		force, _ := cmd.Flags().GetBool("force")
 
-		// Initialize database
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -254,31 +388,44 @@ var accountDeleteCmd = &cobra.Command{
 		accountRepo := repository.NewAccountRepository(db)
 		ctx := context.Background()
 
-		// Parse UUID
-		id, err := uuid.Parse(accountID)
-		if err != nil {
-			return fmt.Errorf("invalid account ID: %w", err)
+		var account *models.Account
+		if accountID != "" {
+			id, err := uuid.Parse(accountID)
+			if err != nil {
+				return fmt.Errorf("invalid account ID: %w", err)
+			}
+			account, err = accountRepo.FindByID(ctx, id)
+			if err != nil {
+				return fmt.Errorf("account not found: %w", err)
+			}
+		} else {
+			userRepo := repository.NewUserRepository(db)
+			user, err := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+			if err != nil {
+				return fmt.Errorf("failed to get user: %w", err)
+			}
+			accounts, err := accountRepo.FindByUserID(ctx, user.ID)
+			if err != nil || len(accounts) == 0 {
+				return fmt.Errorf("no accounts to delete. Add one with: gitm account add")
+			}
+			account, err = SelectAccount(accounts, "Select account to delete:", 0)
+			if err != nil {
+				return err
+			}
 		}
 
-		// Find account
-		account, err := accountRepo.FindByID(ctx, id)
-		if err != nil {
-			return fmt.Errorf("account not found: %w", err)
-		}
-
-		// Confirm deletion
 		if !force {
-			fmt.Printf("Are you sure you want to delete account '%s' (%s)? [y/N]: ", account.Name, account.Email)
-			var response string
-			_, _ = fmt.Scanln(&response)
-			if strings.ToLower(response) != "y" && strings.ToLower(response) != "yes" {
+			ok, err := Confirm(fmt.Sprintf("Delete account '%s' (%s)?", account.Name, account.Email), false)
+			if err != nil {
+				return err
+			}
+			if !ok {
 				fmt.Println("Deletion cancelled.")
 				return nil
 			}
 		}
 
-		// Delete account
-		if err := accountRepo.Delete(ctx, id); err != nil {
+		if err := accountRepo.Delete(ctx, account.ID); err != nil {
 			return fmt.Errorf("failed to delete account: %w", err)
 		}
 
@@ -291,12 +438,14 @@ var accountDeleteCmd = &cobra.Command{
 var accountSetDefaultCmd = &cobra.Command{
 	Use:   "set-default [account-id]",
 	Short: "Set an account as default",
-	Long:  "Set a Git account as the default account for repositories that don't match any pattern.",
-	Args:  cobra.ExactArgs(1),
+	Long:  "Set a Git account as the default account for repositories that don't match any pattern. Run without ID for interactive selection.",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		accountID := args[0]
+		var accountID string
+		if len(args) > 0 {
+			accountID = args[0]
+		}
 
-		// Initialize database
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -305,20 +454,33 @@ var accountSetDefaultCmd = &cobra.Command{
 		accountRepo := repository.NewAccountRepository(db)
 		ctx := context.Background()
 
-		// Parse UUID
-		id, err := uuid.Parse(accountID)
-		if err != nil {
-			return fmt.Errorf("invalid account ID: %w", err)
+		var account *models.Account
+		if accountID != "" {
+			id, err := uuid.Parse(accountID)
+			if err != nil {
+				return fmt.Errorf("invalid account ID: %w", err)
+			}
+			account, err = accountRepo.FindByID(ctx, id)
+			if err != nil {
+				return fmt.Errorf("account not found: %w", err)
+			}
+		} else {
+			userRepo := repository.NewUserRepository(db)
+			user, err := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+			if err != nil {
+				return fmt.Errorf("failed to get user: %w", err)
+			}
+			accounts, err := accountRepo.FindByUserID(ctx, user.ID)
+			if err != nil || len(accounts) == 0 {
+				return fmt.Errorf("no accounts. Add one with: gitm account add")
+			}
+			account, err = SelectAccount(accounts, "Select account to set as default:", 0)
+			if err != nil {
+				return err
+			}
 		}
 
-		// Find account
-		account, err := accountRepo.FindByID(ctx, id)
-		if err != nil {
-			return fmt.Errorf("account not found: %w", err)
-		}
-
-		// Set as default
-		if err := accountRepo.SetDefault(ctx, id, account.UserID); err != nil {
+		if err := accountRepo.SetDefault(ctx, account.ID, account.UserID); err != nil {
 			return fmt.Errorf("failed to set default account: %w", err)
 		}
 
@@ -343,10 +505,6 @@ func init() {
 	accountAddCmd.Flags().StringP("ssh-key", "k", "", "SSH key name")
 	accountAddCmd.Flags().BoolP("default", "d", false, "Set as default account")
 	accountAddCmd.Flags().StringP("gpg-key", "g", "", "GPG key ID for commit signing")
-
-	_ = accountAddCmd.MarkFlagRequired("name")
-	_ = accountAddCmd.MarkFlagRequired("email")
-	_ = accountAddCmd.MarkFlagRequired("username")
 
 	// Account update flags
 	accountUpdateCmd.Flags().StringP("name", "n", "", "New account name")

@@ -187,7 +187,7 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Database.Driver)
 	}
 
-	logLevel := logger.Warn
+	logLevel := logger.Error
 	if cfg.Database.Debug {
 		logLevel = logger.Info
 	}
@@ -210,7 +210,9 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 		}
 	}
 
-	log.Println("Database connection initialized successfully")
+	if cfg.Database.Debug {
+		log.Println("Database connection initialized successfully")
+	}
 	return db, nil
 }
 
