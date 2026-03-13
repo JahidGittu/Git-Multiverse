@@ -155,7 +155,7 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 						Font:      declarative.Font{PointSize: 9},
 						TextColor: walk.RGB(120, 120, 120),
 					},
-					declarative.VSpacer{Size: 32},
+					declarative.VSpacer{Size: 24},
 					declarative.PushButton{
 						Text:      "Accounts",
 						Font:      declarative.Font{PointSize: 10},
@@ -240,6 +240,51 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 							}
 						},
 					},
+					declarative.PushButton{
+						Text:      "Switch identity",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunUseDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Rules",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunRulesDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Init repo",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunInitDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "SSH Keys",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunSSHKeysDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Hooks",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunHooksDialog(mainWindow, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Auth (OAuth)",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunAuthDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Doctor",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunDoctorDialog(mainWindow, db, cfg, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Fix commits",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunFixDialog(mainWindow, db, statusBar) },
+					},
+					declarative.PushButton{
+						Text:      "Report",
+						Font:      declarative.Font{PointSize: 10},
+						OnClicked: func() { RunReportDialog(mainWindow, db, statusBar) },
+					},
 					declarative.VSpacer{},
 					declarative.Label{
 						AssignTo:  &cliStatusLabel,
@@ -250,15 +295,59 @@ func RunApp(db *gorm.DB, cfg *config.Config) error {
 					declarative.VSpacer{Size: 16},
 				},
 			},
-			// Main content — switchable between Accounts and CLI
+			// Main content — top bar + switchable panels
 			declarative.Composite{
-				Layout: declarative.VBox{Margins: declarative.Margins{Left: 32, Right: 32, Top: 32, Bottom: 32}},
+				Layout: declarative.VBox{Margins: declarative.Margins{Left: 32, Right: 32, Top: 16, Bottom: 32}},
 				Children: []declarative.Widget{
+					// Top bar — Backup & Restore
+					declarative.Composite{
+						Layout: declarative.HBox{MarginsZero: true},
+						Children: []declarative.Widget{
+							declarative.HSpacer{},
+							declarative.PushButton{
+								Text:       "Backup",
+								ToolTipText: "Export accounts, rules, and settings to a backup file",
+								MinSize:    declarative.Size{Width: 90, Height: 32},
+								OnClicked: func() {
+									RunBackupDialog(mainWindow, db, statusBar)
+								},
+							},
+							declarative.PushButton{
+								Text:       "Restore",
+								ToolTipText: "Import accounts and settings from a backup file",
+								MinSize:    declarative.Size{Width: 90, Height: 32},
+								OnClicked: func() {
+									RunRestoreDialog(mainWindow, db, statusBar, func() {
+										refreshAccountsTable(accountTable, accountCountLabel, model)
+									})
+								},
+							},
+						},
+					},
+					declarative.VSpacer{Size: 16},
 					// Accounts panel (default)
 					declarative.Composite{
 						AssignTo: &accountsPanel,
 						Layout:   declarative.VBox{MarginsZero: true},
 						Children: []declarative.Widget{
+					// Quick Start guide — visible when helpful
+					declarative.Composite{
+						Background: declarative.SolidColorBrush{Color: walk.RGB(248, 250, 252)},
+						Layout:     declarative.VBox{Margins: declarative.Margins{Left: 16, Right: 16, Top: 12, Bottom: 12}},
+						Children: []declarative.Widget{
+							declarative.Label{
+								Text:      "Quick Start",
+								Font:      declarative.Font{PointSize: 11, Bold: true},
+								TextColor: walk.RGB(50, 50, 50),
+							},
+							declarative.Label{
+								Text:      "1. Add accounts (or Import from Git)  →  2. Use Clone or Detect for repos  →  3. Add Rules for auto-switch  →  4. Backup & Restore in top bar",
+								Font:      declarative.Font{PointSize: 9},
+								TextColor: walk.RGB(90, 90, 90),
+							},
+						},
+					},
+					declarative.VSpacer{Size: 16},
 					declarative.Composite{
 						Layout: declarative.HBox{MarginsZero: true},
 						Children: []declarative.Widget{
@@ -562,6 +651,7 @@ func RunEditAccountDialog(owner walk.Form, model *AccountModel, db *gorm.DB, acc
 // buildClonePanel builds the in-app Clone repository panel (no popup).
 func buildClonePanel(assignTo **walk.Composite, mainWindow *walk.MainWindow, statusBar *walk.StatusBarItem, db *gorm.DB, cfg *config.Config) declarative.Composite {
 	var cloneURL, cloneTarget *walk.LineEdit
+	wd, _ := os.Getwd()
 	var cloneProgress *walk.ProgressBar
 	var cloneResult *walk.Label
 	var cloneBtn *walk.PushButton
@@ -581,7 +671,7 @@ func buildClonePanel(assignTo **walk.Composite, mainWindow *walk.MainWindow, sta
 			declarative.LineEdit{AssignTo: &cloneURL},
 			declarative.VSpacer{Size: 8},
 			declarative.Label{Text: "Target path (optional):"},
-			declarative.LineEdit{AssignTo: &cloneTarget},
+			pathWithBrowseFolder(&cloneTarget, wd, mainWindow),
 			declarative.VSpacer{Size: 16},
 			declarative.Composite{
 				Layout: declarative.HBox{MarginsZero: true},
