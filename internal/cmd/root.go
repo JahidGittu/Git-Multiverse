@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Version = "1.5.0"
+const Version = "1.4.0"
 
 var RootCmd = &cobra.Command{
 	Use:   "gitm",
