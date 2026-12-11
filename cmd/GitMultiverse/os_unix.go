@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/installertui"
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +23,55 @@ func platformRunUninstaller() {
 		os.Exit(1)
 	}
 }
+
+func platformNeedsElevationForUninstall() bool {
+	return false
+}
+
+func platformPerformUninstall(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	const total = 4
+	report := func(step, pct int, msg string) {
+		if onProgress != nil {
+			onProgress(step, total, pct, msg)
+		}
+	}
+	report(1, 20, "Cleaning Git hooks, credential helpers & SSH aliases...")
+	res := services.CleanupGitMultiverseArtifacts()
+	remaining := append([]string{}, res.RemainingPaths...)
+
+	report(2, 55, "Removing PATH entries from shell rc files...")
+	installDir := platformDefaultInstallDir()
+	binDir := filepath.Join(installDir, "bin")
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, rc := range []string{".bashrc", ".zshrc", ".profile"} {
+			rcPath := filepath.Join(home, rc)
+			data, rErr := os.ReadFile(rcPath)
+			if rErr != nil || !strings.Contains(string(data), "# GitMultiverse") {
+				continue
+			}
+			var kept []string
+			for _, ln := range strings.Split(string(data), "\n") {
+				if strings.Contains(ln, "# GitMultiverse") || strings.Contains(ln, binDir) {
+					continue
+				}
+				kept = append(kept, ln)
+			}
+			_ = os.WriteFile(rcPath, []byte(strings.Join(kept, "\n")), 0644)
+		}
+		_ = os.Remove(filepath.Join(home, ".local", "share", "applications", "gitmultiverse.desktop"))
+	}
+
+	report(3, 85, "Removing application install directory...")
+	if _, err := os.Stat(installDir); err == nil {
+		if rmErr := os.RemoveAll(installDir); rmErr != nil {
+			remaining = append(remaining, installDir)
+		}
+	}
+	report(4, 100, "Uninstall complete.")
+	return remaining, nil
+}
+
+func platformFinalizeSelfUninstall(_ []string) {}
 
 func platformRunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
 	tmpDir, err := os.MkdirTemp("", "gitm-setup-*")

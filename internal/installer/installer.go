@@ -773,6 +773,80 @@ func restoreBinary(fs embed.FS, src, dest string) error {
 	return os.WriteFile(dest, data, 0755)
 }
 
+// EnsureAdminElevationForUninstall checks if any candidate install dir requires admin rights
+// and relaunches --uninstall --elevated if needed. Returns true when relaunched.
+func EnsureAdminElevationForUninstall() bool {
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(arg, "--elevated") {
+			return false
+		}
+	}
+	candidateDirs := collectCandidateInstallDirs(getInstallDirForUninstall())
+	return needsAdminElevation(candidateDirs) && relaunchElevatedUninstall()
+}
+
+// SchedulePostExitDirRemoval spawns a hidden delayed cleanup for self-locked install directories.
+func SchedulePostExitDirRemoval(dirs []string) {
+	schedulePostExitDirRemoval(dirs)
+}
+
+// ExecuteFullUninstallStepwise runs complete GitMultiverse cleanup while reporting stepwise progress.
+func ExecuteFullUninstallStepwise(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	const total = 6
+	report := func(step, pct int, msg string) {
+		if onProgress != nil {
+			onProgress(step, total, pct, msg)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	_ = os.Chdir(os.TempDir())
+	candidateDirs := collectCandidateInstallDirs(getInstallDirForUninstall())
+	var remainingPaths []string
+	var selfCleanupDirs []string
+
+	report(1, 12, "Stopping background GitMultiverse processes...")
+	stopOtherGitMultiverseProcesses()
+
+	report(2, 28, "Removing PATH entries and shortcuts...")
+	var pathDirs []string
+	for _, d := range candidateDirs {
+		pathDirs = append(pathDirs, d, filepath.Join(d, "bin"))
+	}
+	for _, cfgDir := range services.AppConfigCandidateDirs() {
+		pathDirs = append(pathDirs, filepath.Join(cfgDir, "bin"))
+	}
+	removeDirsFromRegistryPATH(pathDirs)
+	removeShortcuts()
+
+	report(3, 52, "Removing hooks, credential helpers & managed SSH aliases...")
+	cleanupRes := services.CleanupGitMultiverseArtifacts()
+	remainingPaths = append(remainingPaths, cleanupRes.RemainingPaths...)
+
+	report(4, 74, "Unregistering Windows Add/Remove Programs entry...")
+	removeAddRemoveProgramsEntry()
+
+	report(5, 90, "Cleaning application & CLI binaries...")
+	selfExe, _ := os.Executable()
+	for _, dir := range candidateDirs {
+		if _, statErr := os.Stat(dir); statErr != nil {
+			continue
+		}
+		CleanupStaleGitShim(filepath.Join(dir, "bin"))
+		_ = removeInstallDir(dir)
+		if _, stillErr := os.Stat(dir); stillErr == nil {
+			if selfExe != "" && isPathInsideDir(selfExe, dir) {
+				selfCleanupDirs = append(selfCleanupDirs, dir)
+			} else {
+				remainingPaths = append(remainingPaths, dir)
+			}
+		}
+	}
+
+	report(6, 100, "Uninstall cleanup complete.")
+	return remainingPaths, selfCleanupDirs
+}
+
 // RunUninstaller runs the full cleanup uninstaller. Removes app binaries, legacy git shims,
 // database/vault, PATH, shortcuts, shell integration, GitMultiverse git hooks/credential helpers, and SSH host aliases.
 // Preserves personal Git user.name, user.email, and local repositories.

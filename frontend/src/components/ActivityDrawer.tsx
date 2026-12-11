@@ -15,19 +15,19 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
   if (!open) return null;
 
   return (
-    <section className="h-48 shrink-0 bg-[#181818] border-t border-app-border flex flex-col">
-      <div className="h-8 px-3 border-b border-app-border flex items-center justify-between bg-[#181818] select-none shrink-0">
+    <section className="h-48 shrink-0 bg-app-chrome border-t border-app-border flex flex-col">
+      <div className="h-8 px-3 border-b border-app-border flex items-center justify-between bg-app-chrome select-none shrink-0">
         <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={() => setTab('output')}
             className={`h-8 px-1 text-[11px] font-medium uppercase tracking-wide flex items-center gap-1.5 border-b-2 transition-colors ${
               tab === 'output'
-                ? 'border-[#3794FF] text-app-text'
+                ? 'border-app-accent text-app-text'
                 : 'border-transparent text-app-dim hover:text-app-muted'
             }`}
           >
-            <Terminal className="w-3 h-3 text-[#3794FF]" />
+            <Terminal className="w-3 h-3 text-app-accent-soft" />
             <span>Output</span>
             <span className="font-mono text-[10px] text-app-dim">({logs.length})</span>
           </button>
@@ -37,11 +37,11 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
             onClick={() => setTab('audit')}
             className={`h-8 px-1 text-[11px] font-medium uppercase tracking-wide flex items-center gap-1.5 border-b-2 transition-colors ${
               tab === 'audit'
-                ? 'border-[#3794FF] text-app-text'
+                ? 'border-app-accent text-app-text'
                 : 'border-transparent text-app-dim hover:text-app-muted'
             }`}
           >
-            <Shield className="w-3 h-3 text-emerald-400" />
+            <Shield className="w-3 h-3 text-emerald-500" />
             <span>Audit Trail</span>
             <span className="font-mono text-[10px] text-app-dim">({audits.length})</span>
           </button>
@@ -57,7 +57,7 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-[11px] bg-[#141416] space-y-1">
+      <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-[11px] bg-app-input space-y-1">
         {tab === 'output' ? (
           logs.length === 0 ? (
             <div className="py-8 text-center text-app-dim">
@@ -65,17 +65,17 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
             </div>
           ) : (
             logs.map((l) => (
-              <div key={l.id} className="flex items-start gap-2.5 py-0.5 border-b border-app-border/30">
+              <div key={l.id} className="flex items-start gap-2.5 py-0.5 border-b border-app-border/40">
                 <span className="text-app-dim shrink-0">{l.ts}</span>
                 <span
                   className={`shrink-0 ${
                     l.level === 'ok'
-                      ? 'text-emerald-400'
+                      ? 'text-emerald-500'
                       : l.level === 'err'
-                      ? 'text-red-400'
+                      ? 'text-red-500'
                       : l.level === 'warn'
-                      ? 'text-amber-400'
-                      : 'text-[#75BEFF]'
+                      ? 'text-amber-500'
+                      : 'text-app-accent-soft'
                   }`}
                 >
                   [{l.source}]
@@ -90,10 +90,10 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
           audits.slice(0, 20).map((a) => (
             <div
               key={a.id}
-              className="flex items-center justify-between py-0.5 text-app-muted border-b border-app-border/30"
+              className="flex items-center justify-between py-0.5 text-app-muted border-b border-app-border/40"
             >
               <span>
-                <span className="text-[#75BEFF]">[{a.resource_type}]</span> {a.action}
+                <span className="text-app-accent-soft">[{a.resource_type}]</span> {a.action}
               </span>
               <span className="text-app-dim">{new Date(a.created_at).toLocaleTimeString()}</span>
             </div>

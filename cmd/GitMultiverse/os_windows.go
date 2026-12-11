@@ -23,6 +23,18 @@ func platformRunUninstaller() {
 	installer.RunUninstaller()
 }
 
+func platformNeedsElevationForUninstall() bool {
+	return installer.EnsureAdminElevationForUninstall()
+}
+
+func platformPerformUninstall(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	return installer.ExecuteFullUninstallStepwise(onProgress)
+}
+
+func platformFinalizeSelfUninstall(selfCleanupDirs []string) {
+	installer.SchedulePostExitDirRemoval(selfCleanupDirs)
+}
+
 func platformRunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
 	installer.RunInstaller(db, embeddedBinaries, version)
 }
@@ -121,12 +133,21 @@ func platformInstallShellPrompt(binDir string) {
 		return
 	}
 	marker := "# GitMultiverse prompt"
-	line := fmt.Sprintf("\n\n%s\n$env:PATH = \"%s;$env:PATH\"; gitm prompt --install powershell | Invoke-Expression\n", marker, binDir)
+	oldPipe := "gitm prompt --install powershell | Invoke-Expression"
+	safePipe := "(& gitm prompt --install powershell | Out-String) | Invoke-Expression"
+	line := fmt.Sprintf("\n\n%s\n$env:PATH = \"%s;$env:PATH\"; %s\n", marker, binDir, safePipe)
 	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
 		profileDir := filepath.Join(home, "Documents", subDir)
 		profilePath := filepath.Join(profileDir, "Microsoft.PowerShell_profile.ps1")
-		if data, err := os.ReadFile(profilePath); err == nil && strings.Contains(string(data), marker) {
-			continue
+		if data, err := os.ReadFile(profilePath); err == nil {
+			content := string(data)
+			if strings.Contains(content, marker) {
+				if strings.Contains(content, oldPipe) && !strings.Contains(content, safePipe) {
+					updated := strings.ReplaceAll(content, oldPipe, safePipe)
+					_ = os.WriteFile(profilePath, []byte(updated), 0644)
+				}
+				continue
+			}
 		}
 		_ = os.MkdirAll(profileDir, 0755)
 		if f, err := os.OpenFile(profilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {

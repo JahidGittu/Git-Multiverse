@@ -20,12 +20,14 @@ import (
 )
 
 type App struct {
-	ctx           context.Context
-	db            *gorm.DB
-	cfg           *config.Config
-	BootMode      string
-	ShowInstaller bool
-	installChan   chan InstallProgress
+	ctx             context.Context
+	db              *gorm.DB
+	cfg             *config.Config
+	BootMode        string
+	ShowInstaller   bool
+	installChan     chan InstallProgress
+	uninstallChan   chan UninstallProgress
+	selfCleanupDirs []string
 }
 
 func NewApp(db *gorm.DB, cfg *config.Config, bootMode string, showInstaller bool) *App {
@@ -38,6 +40,7 @@ func NewApp(db *gorm.DB, cfg *config.Config, bootMode string, showInstaller bool
 		BootMode:      bootMode,
 		ShowInstaller: showInstaller,
 		installChan:   make(chan InstallProgress, 100),
+		uninstallChan: make(chan UninstallProgress, 100),
 	}
 }
 
@@ -54,7 +57,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) captureAndSaveWindowBounds() {
-	if a.ctx == nil || a.BootMode == "installer" {
+	if a.ctx == nil || a.BootMode == "installer" || a.BootMode == "uninstaller" {
 		return
 	}
 	st := LoadWorkbenchUIState()
@@ -81,7 +84,7 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 	if state.WindowHeight <= 0 {
 		state.WindowHeight = existing.WindowHeight
 	}
-	if a.ctx != nil && a.BootMode != "installer" {
+	if a.ctx != nil && a.BootMode != "installer" && a.BootMode != "uninstaller" {
 		state.Maximized = wailsRuntime.WindowIsMaximised(a.ctx)
 		if !state.Maximized {
 			if w, h := wailsRuntime.WindowGetSize(a.ctx); w >= 820 && h >= 560 {
@@ -262,6 +265,9 @@ type SystemInfo struct {
 // --- Helper ---
 
 func (a *App) getGuestUser() (*models.User, error) {
+	if a.db == nil {
+		return nil, fmt.Errorf("vault database is closed")
+	}
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1462,6 +1468,112 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 
 	a.ShowInstaller = false
 	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Setup complete!", Percent: 100, Done: true}
+}
+
+// --- Uninstallation ---
+
+type UninstallProgress struct {
+	Step           int      `json:"step"`
+	TotalSteps     int      `json:"totalSteps"`
+	Message        string   `json:"message"`
+	Percent        int      `json:"percent"`
+	Done           bool     `json:"done"`
+	RemainingPaths []string `json:"remainingPaths"`
+	Error          string   `json:"error"`
+}
+
+type UninstallSummary struct {
+	InstallDir string `json:"installDir"`
+	ConfigDir  string `json:"configDir"`
+}
+
+func (a *App) GetUninstallSummary() UninstallSummary {
+	installDir := platformDefaultInstallDir()
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if strings.EqualFold(filepath.Base(dir), "GitMultiverse") {
+			installDir = dir
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return UninstallSummary{
+		InstallDir: installDir,
+		ConfigDir:  filepath.Join(home, ".config", "gitmultiverse"),
+	}
+}
+
+func (a *App) RunUninstallation() error {
+	for len(a.uninstallChan) > 0 {
+		<-a.uninstallChan
+	}
+	go func() {
+		if a.db != nil {
+			if sqlDB, err := a.db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+			a.db = nil
+		}
+		remaining, selfDirs := platformPerformUninstall(func(step, total, pct int, msg string) {
+			a.uninstallChan <- UninstallProgress{
+				Step:       step,
+				TotalSteps: total,
+				Message:    msg,
+				Percent:    pct,
+			}
+		})
+		a.selfCleanupDirs = selfDirs
+		if remaining == nil {
+			remaining = []string{}
+		}
+		a.uninstallChan <- UninstallProgress{
+			Step:           6,
+			TotalSteps:     6,
+			Message:        "Uninstall cleanup complete.",
+			Percent:        100,
+			Done:           true,
+			RemainingPaths: remaining,
+		}
+	}()
+	return nil
+}
+
+func (a *App) GetUninstallProgress() *UninstallProgress {
+	select {
+	case p := <-a.uninstallChan:
+		return &p
+	default:
+		return nil
+	}
+}
+
+func (a *App) FinishUninstallAndQuit() error {
+	platformFinalizeSelfUninstall(a.selfCleanupDirs)
+	if a.ctx != nil {
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			wailsRuntime.Quit(a.ctx)
+		}()
+	}
+	return nil
+}
+
+func (a *App) LaunchUninstallerAndQuit() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	command := exec.Command(exe, "--uninstall")
+	command.Dir = os.TempDir()
+	if err := command.Start(); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			wailsRuntime.Quit(a.ctx)
+		}()
+	}
+	return nil
 }
 
 // --- Import ---

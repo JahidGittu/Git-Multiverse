@@ -238,6 +238,21 @@ export interface InstallProgress {
   error: string;
 }
 
+export interface UninstallProgress {
+  step: number;
+  totalSteps: number;
+  message: string;
+  percent: number;
+  done: boolean;
+  remainingPaths: string[];
+  error: string;
+}
+
+export interface UninstallSummary {
+  installDir: string;
+  configDir: string;
+}
+
 export interface SetupAccountSelection {
   name: string;
   displayName: string;
@@ -382,11 +397,12 @@ export interface WorkbenchUIState {
   windowHeight: number;
   maximized: boolean;
   zoomLevel: number;
+  theme: 'dark' | 'light';
   explorerOpen: boolean;
   outputOpen: boolean;
-  activeTab: WorkbenchTabKind | 'overview' | 'rescue' | 'accounts' | 'repos' | 'commits' | 'system';
+  activeTab: 'workspace' | 'accounts' | 'repos' | 'system';
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'oauth';
-  reposSub: 'scan' | 'clone' | 'rules';
-  systemSub: 'doctor' | 'hooks' | 'backup';
+  reposSub: 'clone' | 'rules';
+  systemSub: 'general' | 'backup';
 }

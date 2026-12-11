@@ -56,11 +56,19 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 
 		if d.IsDir() {
 			name := d.Name()
+			lowerName := strings.ToLower(name)
 			if name == "node_modules" || name == ".cache" || name == "AppData" ||
 				name == "Library" || name == ".local" || name == "vendor" || name == "__pycache__" ||
 				name == "$Recycle.Bin" || name == "System Volume Information" ||
 				name == ".tmp" || name == ".codex" || name == ".gemini" || name == ".npm" ||
-				name == ".cargo" || name == ".rustup" || name == ".gradle" {
+				name == ".cargo" || name == ".rustup" || name == ".gradle" ||
+				name == ".pub-cache" || name == ".pyenv" || name == ".conda" ||
+				name == ".venv" || name == "venv" || name == ".dart_tool" ||
+				lowerName == "flutter" || (lowerName != ".git" && strings.HasSuffix(lowerName, ".git")) {
+				return filepath.SkipDir
+			}
+			// Skip Python / SDK version directories like "3.13.9" containing internal cache repos
+			if len(name) >= 3 && name[0] >= '0' && name[0] <= '9' && strings.Contains(name, ".") {
 				return filepath.SkipDir
 			}
 			if name != ".git" {

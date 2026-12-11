@@ -13,6 +13,7 @@ type WorkbenchUIState struct {
 	WindowHeight int     `json:"windowHeight"`
 	Maximized    bool    `json:"maximized"`
 	ZoomLevel    float64 `json:"zoomLevel"`
+	Theme        string  `json:"theme"`
 	ExplorerOpen bool    `json:"explorerOpen"`
 	OutputOpen   bool    `json:"outputOpen"`
 	ActiveTab    string  `json:"activeTab"`
@@ -28,12 +29,13 @@ func defaultWorkbenchUIState() WorkbenchUIState {
 		WindowHeight: 800,
 		Maximized:    false,
 		ZoomLevel:    1.0,
+		Theme:        "dark",
 		ExplorerOpen: true,
 		OutputOpen:   false,
-		ActiveTab:    "overview",
+		ActiveTab:    "workspace",
 		AccountsSub:  "profiles",
-		ReposSub:     "scan",
-		SystemSub:    "doctor",
+		ReposSub:     "clone",
+		SystemSub:    "general",
 	}
 }
 
@@ -65,7 +67,10 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 			st.ZoomLevel = 1.60
 		}
 	}
-	if st.ActiveTab == "" {
+	if st.Theme != "light" {
+		st.Theme = "dark"
+	}
+	if st.ActiveTab == "" || st.ActiveTab == "overview" {
 		st.ActiveTab = def.ActiveTab
 	}
 	if st.AccountsSub == "" {

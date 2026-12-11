@@ -20,6 +20,7 @@ import {
   deleteSSHKey,
   discoverSSHKeys,
   generateSSHKey,
+  importGitAccounts,
   openExternalURL,
   removeAccountCompletely,
   setDefaultAccount,
@@ -243,18 +244,36 @@ export default function AccountsView({
     }
   };
 
+  const handleAutoImportPC = async () => {
+    setBusy(true);
+    try {
+      const count = await importGitAccounts();
+      toast(count > 0 ? `Imported ${count} account(s) from your PC` : 'All PC accounts are already imported', 'success');
+      await onRefresh();
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="px-6 py-5 max-w-6xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-app-border">
         <div>
-          <h1 className="text-xl font-semibold text-app-text tracking-tight">Accounts & Token Vault</h1>
-          <p className="text-xs text-app-muted mt-1">
-            Isolated Git profiles, encrypted HTTPS tokens for <code className="font-mono">!gitm credential</code>, and SSH keys.
+          <h1 className="text-lg font-semibold text-app-text tracking-tight">Accounts &amp; Auth</h1>
+          <p className="text-xs text-app-muted mt-0.5">
+            Git identities, encrypted HTTPS tokens, and SSH keys for pushing without 403 errors.
           </p>
         </div>
-        <button onClick={openAdd} className="btn-primary shrink-0">
-          <Plus className="w-3.5 h-3.5" /> Add Account
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button onClick={handleAutoImportPC} disabled={busy} className="btn-secondary">
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Auto-Import from PC
+          </button>
+          <button onClick={openAdd} className="btn-primary">
+            <Plus className="w-3.5 h-3.5" /> Add Account
+          </button>
+        </div>
       </div>
 
       {/* Clean Segmented Switch */}
@@ -281,8 +300,18 @@ export default function AccountsView({
       {subTab === 'profiles' && (
         <div className="surface divide-y divide-app-border">
           {accounts.length === 0 ? (
-            <div className="p-8 text-center text-xs text-app-muted">
-              No accounts yet. Click <strong className="text-app-text">Add Account</strong> or switch to <strong className="text-app-text">GitHub / GitLab Import</strong>.
+            <div className="p-8 text-center space-y-3">
+              <p className="text-xs text-app-muted">
+                No accounts saved yet. Auto-import from Git Config / GitHub CLI / SSH keys or add manually.
+              </p>
+              <div className="flex justify-center gap-2">
+                <button onClick={handleAutoImportPC} disabled={busy} className="btn-primary">
+                  Auto-Import from PC
+                </button>
+                <button onClick={openAdd} className="btn-secondary">
+                  Add Manually
+                </button>
+              </div>
             </div>
           ) : (
             accounts.map((acc) => (

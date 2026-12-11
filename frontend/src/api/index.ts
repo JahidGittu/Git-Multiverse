@@ -28,6 +28,8 @@ import type {
   ReauthorResult,
   CloneEntry,
   SetupAccountSelection,
+  UninstallProgress,
+  UninstallSummary,
   WorkbenchUIState,
 } from './types';
 
@@ -303,6 +305,7 @@ async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
 }
 
 let previewInstallStep = 0;
+let previewUninstallStep = 0;
 
 async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
   const defaultPath = 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images';
@@ -324,10 +327,12 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return undefined as T;
     case 'ShouldShowInstaller':
       return false as T;
-    case 'GetBootMode':
-      return (new URLSearchParams(window.location.search).get('setup') === '1'
-        ? 'installer'
-        : 'workbench') as T;
+    case 'GetBootMode': {
+      const m = new URLSearchParams(window.location.search).get('setup');
+      if (m === '1') return 'installer' as T;
+      if (m === 'uninstall') return 'uninstaller' as T;
+      return 'workbench' as T;
+    }
     case 'GetDefaultInstallDir':
       return 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse' as T;
     case 'DiscoverSetupAccounts':
@@ -350,6 +355,39 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'LaunchInstalledAppAndQuit':
       return true as T;
+    case 'GetUninstallSummary':
+      return {
+        installDir: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
+        configDir: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
+      } satisfies UninstallSummary as T;
+    case 'RunUninstallation':
+      previewUninstallStep = 0;
+      return undefined as T;
+    case 'GetUninstallProgress': {
+      previewUninstallStep += 1;
+      if (previewUninstallStep >= 4) {
+        return {
+          step: 7,
+          totalSteps: 7,
+          message: 'Uninstallation complete',
+          percent: 100,
+          done: true,
+          remainingPaths: [],
+          error: '',
+        } satisfies UninstallProgress as T;
+      }
+      const steps: UninstallProgress[] = [
+        { step: 2, totalSteps: 7, message: 'Removing PATH & Windows registry entries...', percent: 28, done: false, remainingPaths: [], error: '' },
+        { step: 4, totalSteps: 7, message: 'Cleaning Git credential helpers & shell hooks...', percent: 60, done: false, remainingPaths: [], error: '' },
+        { step: 6, totalSteps: 7, message: 'Deleting local vault & binaries...', percent: 88, done: false, remainingPaths: [], error: '' },
+      ];
+      return steps[previewUninstallStep - 1] as T;
+    }
+    case 'FinishUninstallAndQuit':
+    case 'LaunchUninstallerAndQuit':
+      return undefined as T;
+    case 'ImportGitAccounts':
+      return previewState.accounts.length as T;
     case 'GetDashboardStats':
       return {
         totalAccounts: previewState.accounts.length,
@@ -687,13 +725,14 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         windowHeight: 800,
         maximized: false,
         zoomLevel: 1.0,
+        theme: 'dark',
         explorerOpen: true,
         outputOpen: false,
-        activeTab: 'overview',
+        activeTab: 'workspace',
         activeRepo: '',
         accountsSub: 'profiles',
-        reposSub: 'scan',
-        systemSub: 'doctor',
+        reposSub: 'clone',
+        systemSub: 'general',
       } satisfies WorkbenchUIState as T;
     }
     case 'SaveWorkbenchState': {
@@ -737,7 +776,7 @@ export const openExternalURL = (url: string) => callGo<void>('OpenExternalURL', 
 // Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
 export const shouldShowInstaller = () => callGo<boolean>('ShouldShowInstaller');
-export const getBootMode = () => callGo<'installer' | 'workbench'>('GetBootMode');
+export const getBootMode = () => callGo<'installer' | 'uninstaller' | 'workbench'>('GetBootMode');
 export const getDefaultInstallDir = () => callGo<string>('GetDefaultInstallDir');
 export const discoverSetupAccounts = () => asList(callGo<Account[]>('DiscoverSetupAccounts'));
 export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);
@@ -746,6 +785,11 @@ export const runInstallationWithAccounts = (targetDir: string, accounts: SetupAc
 export const launchInstalledAppAndQuit = (targetDir = '') =>
   callGo<boolean>('LaunchInstalledAppAndQuit', targetDir);
 export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
+export const getUninstallSummary = () => callGo<UninstallSummary>('GetUninstallSummary');
+export const runUninstallation = () => callGo<void>('RunUninstallation');
+export const getUninstallProgress = () => callGo<UninstallProgress | null>('GetUninstallProgress');
+export const finishUninstallAndQuit = () => callGo<void>('FinishUninstallAndQuit');
+export const launchUninstallerAndQuit = () => callGo<void>('LaunchUninstallerAndQuit');
 
 // 403 Rescue & Config Precedence Waterfall
 export const inspectRepoConfig = (repoPath = '') =>

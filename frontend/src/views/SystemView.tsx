@@ -9,6 +9,11 @@ import {
   Upload,
   Trash2,
   RefreshCw,
+  Sun,
+  Moon,
+  ChevronDown,
+  ChevronRight,
+  LogOut,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import {
@@ -18,6 +23,7 @@ import {
   getInstallProgress,
   getSystemInfo,
   installHook,
+  launchUninstallerAndQuit,
   removeHook,
   removeUserCompletely,
   restoreBackup,
@@ -31,27 +37,39 @@ import { useToast } from '../components/Toast';
 
 interface SystemViewProps {
   activeRepoPath: string;
-  subTab?: 'doctor' | 'hooks' | 'backup';
-  onSubTabChange?: (tab: 'doctor' | 'hooks' | 'backup') => void;
+  theme: 'dark' | 'light';
+  onThemeChange: (t: 'dark' | 'light') => void;
+  zoomLevel: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  subTab?: 'general' | 'backup';
+  onSubTabChange?: (tab: 'general' | 'backup') => void;
   onRefresh: () => Promise<void>;
 }
 
 const SHELL_SNIPPETS = [
-  { name: 'PowerShell', code: 'gitm prompt --install powershell | Invoke-Expression' },
+  { name: 'PowerShell ($PROFILE)', code: '(& gitm prompt --install powershell | Out-String) | Invoke-Expression' },
   { name: 'Bash (~/.bashrc)', code: 'eval "$(gitm prompt --install bash)"' },
   { name: 'Zsh (~/.zshrc)', code: 'eval "$(gitm prompt --install zsh)"' },
 ];
 
 export default function SystemView({
   activeRepoPath,
+  theme,
+  onThemeChange,
+  zoomLevel,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
   subTab: controlledSubTab,
   onSubTabChange,
   onRefresh,
 }: SystemViewProps) {
   const { toast } = useToast();
-  const [localSubTab, setLocalSubTab] = useState<'doctor' | 'hooks' | 'backup'>('doctor');
+  const [localSubTab, setLocalSubTab] = useState<'general' | 'backup'>('general');
   const subTab = controlledSubTab || localSubTab;
-  const setSubTab = (next: 'doctor' | 'hooks' | 'backup') => {
+  const setSubTab = (next: 'general' | 'backup') => {
     setLocalSubTab(next);
     onSubTabChange?.(next);
   };
@@ -60,6 +78,7 @@ export default function SystemView({
   const [hookStatus, setHookStatus] = useState<HookStatusResult | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [backupPass, setBackupPass] = useState('');
   const [wipeOpen, setWipeOpen] = useState(false);
   const [wipeConfirm, setWipeConfirm] = useState('');
@@ -91,7 +110,7 @@ export default function SystemView({
           if (p.done || p.error) {
             window.clearInterval(timer);
             if (p.error) toast(p.error, 'error');
-            else toast('CLI setup completed cleanly', 'success');
+            else toast('CLI & shortcuts updated cleanly', 'success');
             await onRefresh();
             await loadAll();
           }
@@ -102,26 +121,27 @@ export default function SystemView({
     }
   };
 
+  const warnCount = diags.filter((d) => d.status !== 'pass').length;
+
   return (
-    <div className="px-6 py-5 max-w-6xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-app-border">
         <div>
-          <h1 className="text-xl font-semibold text-app-text tracking-tight">Environment, CLI & Backup</h1>
-          <p className="text-xs text-app-muted mt-1">
-            Health diagnostics, pre-commit guards, PATH/CLI setup, and PBKDF2 encrypted vault backups.
+          <h1 className="text-lg font-semibold text-app-text tracking-tight">Settings, Appearance &amp; CLI</h1>
+          <p className="text-xs text-app-muted mt-0.5">
+            Theme preferences, zoom, CLI &amp; pre-commit hooks, encrypted backups, and uninstaller.
           </p>
         </div>
         <button onClick={loadAll} className="btn-secondary shrink-0">
-          <RefreshCw className="w-3.5 h-3.5" /> Re-check System
+          <RefreshCw className="w-3.5 h-3.5" /> Refresh Status
         </button>
       </div>
 
-      {/* Segmented Switch */}
-      <div className="inline-flex p-1 rounded-lg bg-app-sidebar border border-app-border">
+      {/* Clean 2-Tab Switch */}
+      <div className="inline-flex p-1 rounded-lg bg-app-chrome border border-app-border">
         {[
-          ['doctor', 'Environment Doctor'],
-          ['hooks', 'Hooks & CLI Setup'],
-          ['backup', 'Backup & Device Reset'],
+          ['general', 'Appearance & CLI'],
+          ['backup', 'Backup & Uninstall'],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -135,43 +155,65 @@ export default function SystemView({
         ))}
       </div>
 
-      {subTab === 'doctor' && (
-        <div className="surface divide-y divide-app-border">
-          {diags.map((d) => {
-            const Icon =
-              d.status === 'pass' ? CheckCircle2 : d.status === 'fail' ? XCircle : d.status === 'warn' ? AlertTriangle : Info;
-            const cls =
-              d.status === 'pass' ? 'text-emerald-400' : d.status === 'fail' ? 'text-red-400' : d.status === 'warn' ? 'text-amber-400' : 'text-sky-400';
-            return (
-              <div key={d.name} className="px-4 py-3 flex items-center justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
-                  <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${cls}`} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-mono font-medium text-app-text">{d.name}</div>
-                    <div className="text-xs text-app-muted truncate">{d.message}</div>
-                  </div>
-                </div>
-                {d.canAutoFix && d.status !== 'pass' && (
+      {subTab === 'general' && (
+        <div className="space-y-4">
+          {/* Appearance & Zoom Card */}
+          <div className="surface p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-app-text">Color Theme</div>
+                <p className="text-[11px] text-app-muted">
+                  Switch between Midnight Slate Dark and Clean Daylight Light. Saved automatically.
+                </p>
+                <div className="flex gap-2 pt-1">
                   <button
-                    onClick={async () => {
-                      await fixDiagnostic(d.name);
-                      toast(`Auto-fixed ${d.name}`, 'success');
-                      await loadAll();
-                      await onRefresh();
-                    }}
-                    className="btn-primary py-1.5 shrink-0"
+                    type="button"
+                    onClick={() => onThemeChange('dark')}
+                    className={`flex-1 px-3 py-2 rounded-md border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
+                      theme === 'dark'
+                        ? 'bg-app-selected border-app-accent text-app-selected-text'
+                        : 'bg-app-input border-app-border-strong text-app-muted hover:text-app-text'
+                    }`}
                   >
-                    Auto-Fix
+                    <Moon className="w-3.5 h-3.5" />
+                    Midnight Dark
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => onThemeChange('light')}
+                    className={`flex-1 px-3 py-2 rounded-md border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
+                      theme === 'light'
+                        ? 'bg-app-selected border-app-accent text-app-selected-text'
+                        : 'bg-app-input border-app-border-strong text-app-muted hover:text-app-text'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    Clean Light
+                  </button>
+                </div>
               </div>
-            );
-          })}
-        </div>
-      )}
 
-      {subTab === 'hooks' && (
-        <div className="space-y-5">
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-app-text">Interface Zoom</div>
+                <p className="text-[11px] text-app-muted">
+                  Use <span className="kbd">Ctrl+=</span> / <span className="kbd">Ctrl+-</span> / <span className="kbd">Ctrl+0</span> or adjust below.
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button type="button" onClick={onZoomOut} className="btn-secondary">
+                    Smaller (-)
+                  </button>
+                  <button type="button" onClick={onZoomReset} className="btn-secondary font-mono min-w-[70px]">
+                    {Math.round(zoomLevel * 100)}%
+                  </button>
+                  <button type="button" onClick={onZoomIn} className="btn-secondary">
+                    Larger (+)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Hooks & CLI Setup */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="surface p-5 space-y-3">
               <div className="flex items-center justify-between">
@@ -196,12 +238,12 @@ export default function SystemView({
 
             <div className="surface p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-app-text">Install `gitm` CLI & PATH</span>
+                <span className="text-xs font-semibold text-app-text">Install `gitm` CLI &amp; PATH</span>
                 <span className="pill-muted">{sysInfo?.os}/{sysInfo?.arch}</span>
               </div>
-              <p className="text-xs text-app-muted">Adds CLI binaries into user space without UAC or `git.exe` hijacking.</p>
+              <p className="text-xs text-app-muted">Registers <code className="font-mono">gitm</code> in your user PATH &amp; shortcuts cleanly.</p>
               <button onClick={handleInstallCLI} className="btn-secondary">
-                Run Environment Setup
+                Install / Repair CLI
               </button>
               {installProg && (
                 <div className="text-[11px] font-mono text-app-muted">
@@ -211,9 +253,10 @@ export default function SystemView({
             </div>
           </div>
 
+          {/* Shell Snippets */}
           <div className="surface divide-y divide-app-border">
             {SHELL_SNIPPETS.map((s) => (
-              <div key={s.name} className="px-4 py-3 flex items-center justify-between gap-3">
+              <div key={s.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-app-text">{s.name}</div>
                   <code className="text-[11px] font-mono text-app-muted truncate block">{s.code}</code>
@@ -230,13 +273,64 @@ export default function SystemView({
               </div>
             ))}
           </div>
+
+          {/* Collapsible Advanced Doctor Diagnostics */}
+          <div className="surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setDiagOpen((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-app-hover/50 transition-colors"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-app-text">
+                {diagOpen ? <ChevronDown className="w-4 h-4 text-app-muted" /> : <ChevronRight className="w-4 h-4 text-app-muted" />}
+                <span>System Diagnostics (Doctor)</span>
+                {warnCount > 0 && <span className="pill-warn">{warnCount} Items</span>}
+              </div>
+              <span className="text-[11px] text-app-dim">{diags.length} checks</span>
+            </button>
+
+            {diagOpen && (
+              <div className="border-t border-app-border divide-y divide-app-border">
+                {diags.map((d) => {
+                  const Icon =
+                    d.status === 'pass' ? CheckCircle2 : d.status === 'fail' ? XCircle : d.status === 'warn' ? AlertTriangle : Info;
+                  const cls =
+                    d.status === 'pass' ? 'text-emerald-500' : d.status === 'fail' ? 'text-red-500' : d.status === 'warn' ? 'text-amber-500' : 'text-sky-500';
+                  return (
+                    <div key={d.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${cls}`} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-mono font-medium text-app-text">{d.name}</div>
+                          <div className="text-xs text-app-muted truncate">{d.message}</div>
+                        </div>
+                      </div>
+                      {d.canAutoFix && d.status !== 'pass' && (
+                        <button
+                          onClick={async () => {
+                            await fixDiagnostic(d.name);
+                            toast(`Auto-fixed ${d.name}`, 'success');
+                            await loadAll();
+                            await onRefresh();
+                          }}
+                          className="btn-primary py-1 text-[11px] shrink-0"
+                        >
+                          Auto-Fix
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       {subTab === 'backup' && (
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className="surface p-5 space-y-4">
-            <h2 className="text-sm font-semibold text-app-text">Encrypted Vault Backup & Restore</h2>
+            <h2 className="text-sm font-semibold text-app-text">Encrypted Vault Backup &amp; Restore</h2>
             <div>
               <label className="field-label">Encryption / Decryption Passphrase</label>
               <input
@@ -298,9 +392,31 @@ export default function SystemView({
             </div>
           )}
 
-          <div className="surface p-5 border-red-500/25 bg-red-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {/* Complete App Uninstaller Card */}
+          <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-semibold text-red-300">Wipe GitMultiverse Vault From Device</div>
+              <div className="text-xs font-semibold text-app-text">Uninstall GitMultiverse</div>
+              <p className="text-xs text-app-muted mt-0.5">
+                Opens the Uninstall Wizard to remove binaries, PATH, hooks, and shortcuts cleanly while keeping your repos safe.
+              </p>
+            </div>
+            <button
+              onClick={async () => {
+                try {
+                  await launchUninstallerAndQuit();
+                } catch (e) {
+                  toast(String(e), 'error');
+                }
+              }}
+              className="btn-secondary shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Launch Uninstaller
+            </button>
+          </div>
+
+          <div className="surface p-5 border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-red-500">Wipe GitMultiverse Vault From Device</div>
               <p className="text-xs text-app-muted mt-0.5">
                 Deletes accounts, encrypted PATs, SSH keys, and cached OS logins without touching your repositories.
               </p>
@@ -315,7 +431,7 @@ export default function SystemView({
       <Modal open={wipeOpen} onClose={() => setWipeOpen(false)} title="Confirm Device Reset">
         <div className="space-y-3">
           <p className="text-xs text-app-muted">
-            Type <strong className="font-mono text-red-300">DELETE</strong> to confirm removing all GitMultiverse vault profiles & cached logins. Local Git repositories remain untouched.
+            Type <strong className="font-mono text-red-500">DELETE</strong> to confirm removing all GitMultiverse vault profiles &amp; cached logins. Local Git repositories remain untouched.
           </p>
           <input value={wipeConfirm} onChange={(e) => setWipeConfirm(e.target.value)} placeholder="Type DELETE" className="input font-mono" />
           <div className="flex justify-end gap-2 pt-2">

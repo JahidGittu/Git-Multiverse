@@ -24,7 +24,7 @@ Install prompt integration:
   eval "$(gitm prompt --install zsh)"
 
   # PowerShell: add to $PROFILE
-  gitm prompt --install powershell | Invoke-Expression
+  (& gitm prompt --install powershell | Out-String) | Invoke-Expression
 
   # Starship: add to ~/.config/starship.toml
   gitm prompt --install starship`,
@@ -96,19 +96,8 @@ PS1='${PS1}\[\e[36m\]$(__gitm_prompt)\[\e[0m\] '
 			"setopt PROMPT_SUBST\n" +
 			"RPROMPT='$(__gitm_prompt)'\n")
 	case "powershell":
-		fmt.Print(`# GitMultiverse prompt integration for PowerShell
-# Add this to your $PROFILE
-function prompt {
-    $identity = & gitm prompt 2>$null
-    $base = "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
-    if ($identity) {
-        Write-Host -NoNewline $base
-        Write-Host -NoNewline -ForegroundColor Cyan "[$identity] "
-        return " "
-    }
-    return $base
-}
-`)
+		fmt.Println(`# GitMultiverse prompt integration for PowerShell`)
+		fmt.Println(`function prompt { $base = "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "; if (Get-Command gitm -ErrorAction SilentlyContinue) { $identity = (& gitm prompt 2>$null); if ($identity) { Write-Host -NoNewline $base; Write-Host -NoNewline -ForegroundColor Cyan "[$identity] "; return " " } }; return $base }`)
 	case "starship":
 		fmt.Print(`# GitMultiverse integration for Starship
 # Add this to your ~/.config/starship.toml

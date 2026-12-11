@@ -44,8 +44,16 @@ func main() {
 
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
-		if arg == "--uninstall" || arg == "-uninstall" || arg == "/uninstall" {
+		if arg == "--classic-uninstall" || arg == "-classic-uninstall" || arg == "/classic-uninstall" {
 			platformRunUninstaller()
+			return
+		}
+		if arg == "--uninstall" || arg == "-uninstall" || arg == "/uninstall" {
+			if platformNeedsElevationForUninstall() {
+				return
+			}
+			cfg = config.NewConfig()
+			runGUI("uninstaller", false)
 			return
 		}
 	}
@@ -105,19 +113,31 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
 	windowState := options.Normal
-	bgColor := &options.RGBA{R: 24, G: 24, B: 24, A: 1}
-	if bootMode == "installer" {
+	bgColor := &options.RGBA{R: 13, G: 16, B: 22, A: 1}
+	winTheme := windows.Dark
+	switch bootMode {
+	case "installer":
 		title = "GitMultiverse Setup"
 		width, height = 700, 520
 		minWidth, minHeight = 680, 500
 		maxWidth, maxHeight = 760, 580
 		bgColor = &options.RGBA{R: 243, G: 245, B: 249, A: 1}
-	} else {
+	case "uninstaller":
+		title = "GitMultiverse Uninstall"
+		width, height = 640, 480
+		minWidth, minHeight = 620, 460
+		maxWidth, maxHeight = 700, 540
+		bgColor = &options.RGBA{R: 243, G: 245, B: 249, A: 1}
+	default:
 		savedUI := LoadWorkbenchUIState()
 		width = savedUI.WindowWidth
 		height = savedUI.WindowHeight
 		if savedUI.Maximized {
 			windowState = options.Maximised
+		}
+		if savedUI.Theme == "light" {
+			bgColor = &options.RGBA{R: 248, G: 250, B: 252, A: 1}
+			winTheme = windows.Light
 		}
 	}
 	err := wails.Run(&options.App{
@@ -142,7 +162,7 @@ func runGUI(bootMode string, showSetupBanner bool) {
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
-			Theme:                windows.Dark,
+			Theme:                winTheme,
 		},
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),

@@ -69,15 +69,15 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   if (!open) return null;
 
   const iconFor = (k: CommandItem['kind']) => {
-    if (k === 'switch') return <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />;
-    if (k === 'repo') return <FolderGit2 className="w-4 h-4 text-sky-400 shrink-0" />;
-    if (k === 'rescue') return <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />;
-    return <Terminal className="w-4 h-4 text-[#3794FF] shrink-0" />;
+    if (k === 'switch') return <UserCheck className="w-4 h-4 text-emerald-500 shrink-0" />;
+    if (k === 'repo') return <FolderGit2 className="w-4 h-4 text-sky-500 shrink-0" />;
+    if (k === 'rescue') return <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />;
+    return <Terminal className="w-4 h-4 text-app-accent-soft shrink-0" />;
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-16 bg-black/65 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-16 bg-black/60 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -90,7 +90,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Switch identity, open repository, diagnose 403..."
+            placeholder="Switch identity, open repository, toggle theme..."
             className="flex-1 bg-transparent text-xs text-app-text placeholder:text-app-dim focus:outline-none"
           />
           <span className="kbd">ESC</span>
@@ -109,21 +109,27 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
                   onClose();
                 }}
                 className={`w-full px-3 py-2 rounded-md flex items-center justify-between text-left transition-colors ${
-                  i === idx ? 'bg-app-accent/15 text-app-text' : 'text-app-muted hover:bg-white/[0.04]'
+                  i === idx ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:bg-app-hover'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   {iconFor(item.kind)}
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-app-text truncate">{item.label}</div>
+                    <div className={`text-xs font-medium truncate ${i === idx ? 'text-app-selected-text' : 'text-app-text'}`}>
+                      {item.label}
+                    </div>
                     {item.detail && (
-                      <div className="text-[11px] font-mono text-app-dim truncate">{item.detail}</div>
+                      <div className={`text-[11px] font-mono truncate ${i === idx ? 'text-app-selected-text/80' : 'text-app-dim'}`}>
+                        {item.detail}
+                      </div>
                     )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0 ml-2">
-                  <span className="text-[10px] font-mono text-app-dim">{item.group}</span>
-                  {i === idx && <ArrowRight className="w-3.5 h-3.5 text-app-accent-hover" />}
+                  <span className={`text-[10px] font-mono ${i === idx ? 'text-app-selected-text/80' : 'text-app-dim'}`}>
+                    {item.group}
+                  </span>
+                  {i === idx && <ArrowRight className="w-3.5 h-3.5 text-app-selected-text" />}
                 </div>
               </button>
             ))

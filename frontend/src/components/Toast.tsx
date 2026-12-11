@@ -56,10 +56,10 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
   }, [onDone]);
 
   const styles = {
-    success: 'border-emerald-500/30 bg-[#101816] text-emerald-300',
-    error: 'border-red-500/30 bg-[#191114] text-red-300',
-    warning: 'border-amber-500/30 bg-[#181510] text-amber-300',
-    info: 'border-[#3794FF]/35 bg-[#181C22] text-[#9CDCFE]',
+    success: 'border-emerald-500/40 bg-app-surface text-emerald-500',
+    error: 'border-red-500/40 bg-app-surface text-red-500',
+    warning: 'border-amber-500/40 bg-app-surface text-amber-500',
+    info: 'border-app-accent/40 bg-app-surface text-app-accent-soft',
   };
 
   const Icon =

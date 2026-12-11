@@ -33,7 +33,7 @@ export default function Modal({ open, onClose, title, children, width = 'max-w-l
           <h2 className="text-sm font-semibold text-app-text">{title}</h2>
           <button
             onClick={onClose}
-            className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-white/10 text-app-muted hover:text-app-text transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-app-hover text-app-muted hover:text-app-text transition-colors"
             title="Close (Esc)"
           >
             <X className="w-4 h-4" />

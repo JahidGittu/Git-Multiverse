@@ -162,7 +162,7 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 
 	// Initial load uses sane defaults
 	def := LoadWorkbenchUIState()
-	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen {
+	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen || def.Theme != "dark" || def.ActiveTab != "workspace" {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
@@ -172,6 +172,7 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 		WindowHeight: 920,
 		Maximized:    true,
 		ZoomLevel:    2.5,
+		Theme:        "light",
 		ExplorerOpen: false,
 		OutputOpen:   true,
 		ActiveTab:    "repos",
@@ -182,13 +183,13 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 	}
 
 	loaded := LoadWorkbenchUIState()
-	if loaded.WindowWidth != 1500 || loaded.WindowHeight != 920 || !loaded.Maximized {
-		t.Fatalf("expected saved window bounds 1500x920 maximized, got %+v", loaded)
+	if loaded.WindowWidth != 1500 || loaded.WindowHeight != 920 || !loaded.Maximized || loaded.Theme != "light" {
+		t.Fatalf("expected saved window bounds 1500x920 maximized + light theme, got %+v", loaded)
 	}
 	if loaded.ZoomLevel != 1.60 {
 		t.Fatalf("expected clamped zoom 1.60, got %v", loaded.ZoomLevel)
 	}
-	if loaded.ExplorerOpen || !loaded.OutputOpen || loaded.ActiveTab != "repos" || loaded.ReposSub != "clone" {
+	if loaded.ExplorerOpen || !loaded.OutputOpen || loaded.ActiveTab != "repos" || loaded.ReposSub != "clone" || loaded.SystemSub != "general" {
 		t.Fatalf("expected persisted layout/tab/subtab, got %+v", loaded)
 	}
 }

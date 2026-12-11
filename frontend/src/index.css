@@ -2,6 +2,77 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+[data-theme='dark'] {
+  --app-chrome: 13 16 22;
+  --app-bg: 18 22 31;
+  --app-surface: 24 30 42;
+  --app-hover: 32 40 55;
+  --app-selected: 30 58 95;
+  --app-selected-text: 255 255 255;
+  --app-input: 14 18 26;
+  --app-border: 35 43 59;
+  --app-border-strong: 51 63 86;
+  --app-accent: 37 99 235;
+  --app-accent-hover: 59 130 246;
+  --app-accent-soft: 96 165 250;
+  --app-text: 241 245 249;
+  --app-muted: 148 163 184;
+  --app-dim: 100 116 139;
+  --app-scroll-thumb: 45 55 75;
+  --app-scroll-hover: 61 75 102;
+  --pill-ok-bg: rgba(16, 185, 129, 0.14);
+  --pill-ok-text: #34d399;
+  --pill-ok-border: rgba(16, 185, 129, 0.28);
+  --pill-warn-bg: rgba(245, 158, 11, 0.14);
+  --pill-warn-text: #fbbf24;
+  --pill-warn-border: rgba(245, 158, 11, 0.28);
+  --pill-err-bg: rgba(239, 68, 68, 0.14);
+  --pill-err-text: #f87171;
+  --pill-err-border: rgba(239, 68, 68, 0.28);
+  --pill-acc-bg: rgba(59, 130, 246, 0.15);
+  --pill-acc-text: #93c5fd;
+  --pill-acc-border: rgba(59, 130, 246, 0.32);
+  --pill-mut-bg: rgba(148, 163, 184, 0.1);
+  --pill-mut-text: #94a3b8;
+  --pill-mut-border: #2c3546;
+}
+
+[data-theme='light'] {
+  --app-chrome: 241 245 249;
+  --app-bg: 248 250 252;
+  --app-surface: 255 255 255;
+  --app-hover: 238 242 247;
+  --app-selected: 219 234 254;
+  --app-selected-text: 30 58 138;
+  --app-input: 255 255 255;
+  --app-border: 226 232 240;
+  --app-border-strong: 203 213 225;
+  --app-accent: 37 99 235;
+  --app-accent-hover: 29 78 216;
+  --app-accent-soft: 37 99 235;
+  --app-text: 15 23 42;
+  --app-muted: 71 85 105;
+  --app-dim: 100 116 139;
+  --app-scroll-thumb: 203 213 225;
+  --app-scroll-hover: 148 163 184;
+  --pill-ok-bg: #ecfdf5;
+  --pill-ok-text: #047857;
+  --pill-ok-border: #a7f3d0;
+  --pill-warn-bg: #fffbeb;
+  --pill-warn-text: #b45309;
+  --pill-warn-border: #fde68a;
+  --pill-err-bg: #fef2f2;
+  --pill-err-text: #b91c1c;
+  --pill-err-border: #fecaca;
+  --pill-acc-bg: #eff6ff;
+  --pill-acc-text: #1d4ed8;
+  --pill-acc-border: #bfdbfe;
+  --pill-mut-bg: #f1f5f9;
+  --pill-mut-text: #475569;
+  --pill-mut-border: #cbd5e1;
+}
+
 @layer base {
   * {
     margin: 0;
@@ -12,16 +83,16 @@
   html, body, #root {
     height: 100%;
     font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
-    background: #181818;
-    color: #F0F0F2;
+    background: rgb(var(--app-chrome));
+    color: rgb(var(--app-text));
     overflow: hidden;
     font-size: 13px;
     -webkit-font-smoothing: antialiased;
   }
 
   ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
 
   ::-webkit-scrollbar-track {
@@ -29,48 +100,50 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #3A3A3F;
+    background: rgb(var(--app-scroll-thumb));
     border-radius: 4px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #505057;
+    background: rgb(var(--app-scroll-hover));
   }
 
   ::selection {
-    background: rgba(55, 148, 255, 0.28);
+    background: rgba(59, 130, 246, 0.28);
   }
 }
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-[#0E639C] hover:bg-[#1177BB] text-white rounded-md
-           font-medium text-xs border border-[#3794FF]/30 transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-app-accent hover:bg-app-accent-hover text-white rounded-md
+           font-medium text-xs shadow-sm transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-[#2D2D30] hover:bg-[#38383C] text-app-text rounded-md
-           font-medium text-xs border border-app-border-strong transition-colors duration-150 disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-app-surface hover:bg-app-hover text-app-text rounded-md
+           font-medium text-xs border border-app-border-strong shadow-sm transition-colors duration-150 disabled:opacity-50 cursor-pointer;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-md
-           font-medium text-xs border border-red-500/25 transition-colors duration-150 disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-md font-medium text-xs transition-colors duration-150 disabled:opacity-50 cursor-pointer;
+    background: var(--pill-err-bg);
+    color: var(--pill-err-text);
+    border: 1px solid var(--pill-err-border);
   }
 
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 hover:bg-white/5 text-app-muted hover:text-app-text
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 hover:bg-app-hover text-app-muted hover:text-app-text
            rounded-md font-medium text-xs transition-colors duration-150 cursor-pointer;
   }
 
   .surface {
-    @apply bg-app-surface border border-app-border rounded-lg;
+    @apply bg-app-surface border border-app-border rounded-lg shadow-sm;
   }
 
   .input {
-    @apply w-full px-3 py-2 bg-app-input border border-app-border-strong rounded-md
+    @apply w-full px-3 py-1.5 bg-app-input border border-app-border-strong rounded-md
            text-app-text text-xs placeholder:text-app-dim
-           focus:outline-none focus:border-app-accent focus:ring-1 focus:ring-app-accent/30
+           focus:outline-none focus:border-app-accent focus:ring-2 focus:ring-app-accent/20
            transition-colors duration-150;
   }
 
@@ -87,23 +160,38 @@
   }
 
   .pill-ok {
-    @apply pill bg-emerald-500/15 text-emerald-400 border border-emerald-500/20;
+    @apply pill;
+    background: var(--pill-ok-bg);
+    color: var(--pill-ok-text);
+    border: 1px solid var(--pill-ok-border);
   }
 
   .pill-warn {
-    @apply pill bg-amber-500/15 text-amber-300 border border-amber-500/25;
+    @apply pill;
+    background: var(--pill-warn-bg);
+    color: var(--pill-warn-text);
+    border: 1px solid var(--pill-warn-border);
   }
 
   .pill-err {
-    @apply pill bg-red-500/15 text-red-400 border border-red-500/25;
+    @apply pill;
+    background: var(--pill-err-bg);
+    color: var(--pill-err-text);
+    border: 1px solid var(--pill-err-border);
   }
 
   .pill-accent {
-    @apply pill bg-[#3794FF]/15 text-[#75BEFF] border border-[#3794FF]/30;
+    @apply pill;
+    background: var(--pill-acc-bg);
+    color: var(--pill-acc-text);
+    border: 1px solid var(--pill-acc-border);
   }
 
   .pill-muted {
-    @apply pill bg-white/5 text-app-muted border border-app-border;
+    @apply pill;
+    background: var(--pill-mut-bg);
+    color: var(--pill-mut-text);
+    border: 1px solid var(--pill-mut-border);
   }
 
   .kbd {
