@@ -95,9 +95,9 @@ func writeDirectoryRule(dir, accountName, email, authorName, credUsername string
 	}
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("[user]\n\tname = %s\n\temail = %s\n", authorName, email))
+	fmt.Fprintf(&b, "[user]\n\tname = %s\n\temail = %s\n", authorName, email)
 	if credUsername != "" {
-		b.WriteString(fmt.Sprintf("[credential]\n\tnamespace = gitmultiverse:%s\n\tusername = %s\n", safeName, credUsername))
+		fmt.Fprintf(&b, "[credential]\n\tnamespace = gitmultiverse:%s\n\tusername = %s\n", safeName, credUsername)
 	}
 
 	if err := os.WriteFile(profilePath, []byte(b.String()), 0644); err != nil {

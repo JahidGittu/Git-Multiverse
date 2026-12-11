@@ -238,7 +238,7 @@ func EnsureSSHHostBlock(hostName, profileSlug, keyName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, err := f.WriteString(block); err != nil {
 		return "", err
 	}

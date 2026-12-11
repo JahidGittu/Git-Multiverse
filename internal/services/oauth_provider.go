@@ -155,7 +155,7 @@ func exchangeCode(cfg OAuthConfig, code, redirectURI string) (*OAuthToken, error
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
 
@@ -205,7 +205,7 @@ func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeRespons
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("device flow start failed (%d): %s", resp.StatusCode, string(body))
@@ -247,7 +247,7 @@ func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *Dev
 			continue
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		var parsed struct {
 			AccessToken string `json:"access_token"`

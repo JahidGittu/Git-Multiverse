@@ -107,7 +107,7 @@ jobs:
         with:
           go-version-file: "go.mod"
 
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: v2
           args: --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/...

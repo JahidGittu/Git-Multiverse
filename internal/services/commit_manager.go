@@ -97,8 +97,8 @@ func RewordCommit(repoPath, hash, newMessage string) error {
 	}
 	tmpPath := filepath.ToSlash(tmpFile.Name())
 	_, writeErr := tmpFile.WriteString(newMessage)
-	tmpFile.Close()
-	defer os.Remove(tmpFile.Name())
+	_ = tmpFile.Close()
+	defer func() { _ = os.Remove(tmpFile.Name()) }()
 	if writeErr != nil {
 		return fmt.Errorf("write temp message file: %w", writeErr)
 	}

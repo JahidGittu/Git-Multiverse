@@ -148,7 +148,7 @@ func checkSSHConnectivity(host string) Diagnostic {
 		d.Message = fmt.Sprintf("Cannot reach %s:22 - %s", host, err.Error())
 		return d
 	}
-	conn.Close()
+	_ = conn.Close()
 	d.Status = "pass"
 	d.Message = fmt.Sprintf("SSH connectivity to %s is working", host)
 	return d

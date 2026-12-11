@@ -105,9 +105,10 @@ func importFromGitconfigFile(userID uuid.UUID) ([]models.Account, error) {
 			if idx := strings.Index(line, "="); idx >= 0 {
 				key := strings.ToLower(strings.TrimSpace(line[:idx]))
 				val := strings.Trim(strings.TrimSpace(line[idx+1:]), "\"")
-				if key == "name" {
+				switch key {
+				case "name":
 					currentName = val
-				} else if key == "email" {
+				case "email":
 					currentEmail = val
 				}
 			}

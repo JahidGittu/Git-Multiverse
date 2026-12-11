@@ -281,11 +281,12 @@ func cleanGlobalGitConfig(emails, names []string) {
 }
 
 func clearGitCredentialsForAccount(email, username, provider string) {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		clearWindowsCredentials(email, username, provider)
-	} else if runtime.GOOS == "darwin" {
+	case "darwin":
 		clearMacOSCredentials(provider)
-	} else {
+	default:
 		clearLinuxCredentials(provider)
 	}
 }

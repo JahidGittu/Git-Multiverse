@@ -34,16 +34,17 @@ var doctorCmd = &cobra.Command{
 
 		for _, r := range results {
 			icon := "\033[32m✓\033[0m"
-			if r.Status == "fail" {
+			switch r.Status {
+			case "fail":
 				icon = "\033[31m✗\033[0m"
 				issues++
-			} else if r.Status == "warn" {
+			case "warn":
 				icon = "\033[33m!\033[0m"
 				issues++
-			} else if r.Status == "info" {
+			case "info":
 				icon = "\033[34mi\033[0m"
 				passes++
-			} else {
+			default:
 				passes++
 			}
 

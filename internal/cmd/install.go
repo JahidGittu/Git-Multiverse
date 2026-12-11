@@ -144,8 +144,8 @@ func printShellInstructions(binDir string) {
 	fmt.Println("📋 To complete installation, add the following to your shell configuration:")
 	fmt.Println()
 
-	switch {
-	case runtime.GOOS == "windows":
+	switch runtime.GOOS {
+	case "windows":
 		fmt.Println("Windows (PowerShell):")
 		fmt.Printf("   $env:PATH = \"%s;$env:PATH\"\n", binDir)
 		fmt.Println("   Add to your PowerShell profile to make permanent")
