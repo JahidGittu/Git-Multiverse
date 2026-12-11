@@ -463,8 +463,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   };
 
   const handleSwitchProfile = async (accountName: string, scope: 'local' | 'global' | 'dir') => {
+    const resolvedScope = scope === 'local' && !activeRepoPath ? 'global' : scope;
     try {
-      const res = await switchProfile(accountName, scope, activeRepoPath);
+      const res = await switchProfile(accountName, resolvedScope, activeRepoPath);
       toast(`Switched (${res.scope}) to ${res.account} <${res.email}>`, 'success');
       addLog('switch', `Switched ${res.scope} -> ${res.account} <${res.email}>`, 'ok');
       await refreshAll();
@@ -744,13 +745,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             </div>
 
             {/* Active Identity Card (Fixed top) */}
-            <div className="p-3 space-y-2 border-b border-app-border shrink-0">
+            <div className="p-2.5 space-y-1.5 border-b border-app-border shrink-0">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
                 Active Identity
               </div>
               <button
                 onClick={() => setPaletteOpen(true)}
-                className="w-full p-2.5 rounded-md bg-app-surface hover:bg-app-hover border border-app-border-strong text-left transition-colors"
+                className="w-full p-2 rounded-md bg-app-surface hover:bg-app-hover border border-app-border-strong text-left transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-app-text truncate">
@@ -769,8 +770,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             </div>
 
             {/* Profiles Quick Tree (Fixed top with bounded scroll if many) */}
-            <div className="py-2 border-b border-app-border shrink-0">
-              <div className="px-3 py-1 flex items-center justify-between">
+            <div className="py-1.5 border-b border-app-border shrink-0">
+              <div className="px-3 py-0.5 flex items-center justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
                   Profiles ({accounts.length})
                 </span>
@@ -781,12 +782,12 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   Manage
                 </button>
               </div>
-              <div className="mt-1 space-y-0.5 px-1.5 max-h-32 overflow-y-auto">
+              <div className="mt-0.5 space-y-0.5 px-1.5 max-h-24 overflow-y-auto">
                 {accounts.length === 0 ? (
                   <button
                     onClick={handleImportFromPC}
                     disabled={importingFromPC}
-                    className="w-full px-2.5 py-2 rounded-md border border-dashed border-app-border-strong text-left text-[11px] text-app-accent-soft hover:bg-app-hover flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    className="w-full px-2.5 py-1.5 rounded-md border border-dashed border-app-border-strong text-left text-[11px] text-app-accent-soft hover:bg-app-hover flex items-center gap-1.5 transition-colors disabled:opacity-50"
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span>{importingFromPC ? 'Scanning PC...' : 'Auto-Import from PC'}</span>
@@ -804,7 +805,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                           handleSwitchProfile(acc.name, activeRepoPath ? 'local' : 'global')
                         }
                         title={`Switch active repo to ${acc.name} (${acc.email})`}
-                        className={`w-full px-2 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                        className={`w-full px-2 py-1 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
                           isActive
                             ? 'bg-app-selected text-app-selected-text font-medium'
                             : 'text-app-muted hover:bg-app-hover hover:text-app-text'
@@ -967,8 +968,12 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onApplyFix={handleApplyFix}
                   onUnsetKey={handleUnsetKey}
                   onRunQuickSetup={async () => {
-                    await runInstallation('');
-                    setPage('system');
+                    try {
+                      await runInstallation('');
+                      setPage('system');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onImportAccounts={handleImportFromPC}
                 />
@@ -978,6 +983,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 <AccountsView
                   accounts={accounts}
                   sshKeys={sshKeys}
+                  hasActiveRepo={Boolean(activeRepoPath)}
                   subTab={accountsSub}
                   onSubTabChange={setAccountsSub}
                   onRefresh={refreshAll}

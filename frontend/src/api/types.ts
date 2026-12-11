@@ -38,6 +38,7 @@ export interface UpdateAccountInput {
   username?: string;
   provider?: string;
   account_type?: string;
+  ssh_key_id?: string;
   gpg_key_id?: string;
   is_default?: boolean;
 }

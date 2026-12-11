@@ -109,11 +109,11 @@ func runCLI() {
 func runGUI(bootMode string, showSetupBanner bool) {
 	app := NewApp(db, cfg, bootMode, showSetupBanner)
 	title := "GitMultiverse"
-	width, height := 1240, 800
+	var width, height int
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
 	windowState := options.Normal
-	bgColor := &options.RGBA{R: 13, G: 16, B: 22, A: 1}
+	bgColor := &options.RGBA{R: 27, G: 30, B: 37, A: 1}
 	winTheme := windows.Dark
 	switch bootMode {
 	case "installer":

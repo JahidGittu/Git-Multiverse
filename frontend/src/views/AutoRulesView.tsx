@@ -169,8 +169,12 @@ export default function AutoRulesView({
               <button
                 type="button"
                 onClick={async () => {
-                  const d = await selectDirectory('Select Base Folder for Auto-Switch');
-                  if (d) setRuleDir(d);
+                  try {
+                    const d = await selectDirectory('Select Base Folder for Auto-Switch');
+                    if (d) setRuleDir(d);
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  }
                 }}
                 className="btn-secondary px-2.5"
                 title="Browse Folder"
@@ -216,9 +220,13 @@ export default function AutoRulesView({
                   </div>
                   <button
                     onClick={async () => {
-                      await removeDirectoryRule(r.directory);
-                      toast(`Removed folder rule ${r.directory}`, 'info');
-                      await onRefresh();
+                      try {
+                        await removeDirectoryRule(r.directory);
+                        toast(`Removed folder rule ${r.directory}`, 'info');
+                        await onRefresh();
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      }
                     }}
                     className="btn-ghost text-red-500 p-1.5 shrink-0"
                     title="Remove rule"
@@ -295,9 +303,13 @@ export default function AutoRulesView({
                   </div>
                   <button
                     onClick={async () => {
-                      await deletePattern(p.id);
-                      toast('Removed URL pattern', 'info');
-                      await onRefresh();
+                      try {
+                        await deletePattern(p.id);
+                        toast('Removed URL pattern', 'info');
+                        await onRefresh();
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      }
                     }}
                     className="btn-ghost text-red-500 p-1.5 shrink-0"
                     title="Delete pattern"

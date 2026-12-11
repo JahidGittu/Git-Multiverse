@@ -121,16 +121,20 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
           <div className="flex items-center justify-between gap-2 pt-1">
             <button
               onClick={async () => {
-                if (hookStatus?.globalInstalled) await removeHook('global', '');
-                else await installHook('global', '');
-                toast(
-                  hookStatus?.globalInstalled
-                    ? 'Global pre-commit guard disabled'
-                    : 'Global pre-commit guard activated',
-                  'success'
-                );
-                await loadAll();
-                await onRefresh();
+                try {
+                  if (hookStatus?.globalInstalled) await removeHook('global', '');
+                  else await installHook('global', '');
+                  toast(
+                    hookStatus?.globalInstalled
+                      ? 'Global pre-commit guard disabled'
+                      : 'Global pre-commit guard activated',
+                    'success'
+                  );
+                  await loadAll();
+                  await onRefresh();
+                } catch (err) {
+                  toast(String(err), 'error');
+                }
               }}
               className={hookStatus?.globalInstalled ? 'btn-danger' : 'btn-primary'}
             >
@@ -222,10 +226,14 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                   {d.canAutoFix && d.status !== 'pass' ? (
                     <button
                       onClick={async () => {
-                        await fixDiagnostic(d.name);
-                        toast(`Auto-fixed ${d.name}`, 'success');
-                        await loadAll();
-                        await onRefresh();
+                        try {
+                          await fixDiagnostic(d.name);
+                          toast(`Auto-fixed ${d.name}`, 'success');
+                          await loadAll();
+                          await onRefresh();
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
                       }}
                       className="btn-primary py-1 text-[11px] shrink-0"
                     >
@@ -275,7 +283,8 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
               setBusy(true);
               try {
                 const out = await saveFileDialog('Save Vault Backup', 'gitmultiverse-backup.gmv2');
-                const res = await createBackup(out || '', backupPass, true);
+                if (!out) return;
+                const res = await createBackup(out, backupPass, true);
                 toast(`Exported ${res.accountsCount} account(s) -> ${res.path}`, 'success');
               } catch (e) {
                 toast(String(e), 'error');
@@ -334,11 +343,15 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
             <button
               disabled={wipeConfirm !== 'DELETE'}
               onClick={async () => {
-                await removeUserCompletely();
-                setWipeOpen(false);
-                setWipeConfirm('');
-                toast('Removed all GitMultiverse profiles & credentials', 'info');
-                await onRefresh();
+                try {
+                  await removeUserCompletely();
+                  setWipeOpen(false);
+                  setWipeConfirm('');
+                  toast('Removed all GitMultiverse profiles & credentials', 'info');
+                  await onRefresh();
+                } catch (err) {
+                  toast(String(err), 'error');
+                }
               }}
               className="btn-danger"
             >

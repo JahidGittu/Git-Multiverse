@@ -164,11 +164,16 @@ export default function WorkspaceView({
     });
   }, [effectiveRepo, rules]);
 
+  const unpushedMismatched = useMemo(
+    () => mismatched.filter((m) => !m.isPushed),
+    [mismatched]
+  );
+
   const mismatchedByHash = useMemo(() => {
     const map = new Map<string, MismatchedCommit>();
-    mismatched.forEach((m) => map.set(m.hash, m));
+    unpushedMismatched.forEach((m) => map.set(m.hash, m));
     return map;
-  }, [mismatched]);
+  }, [unpushedMismatched]);
 
   const emailScopeLabel = useMemo(() => {
     const entries = waterfall.filter((w) => w.key.toLowerCase() === 'user.email');
@@ -182,12 +187,12 @@ export default function WorkspaceView({
   };
 
   const alertCommitCount = useMemo(() => {
-    const flagged = new Set<string>(mismatched.map((m) => m.hash));
+    const flagged = new Set<string>(unpushedMismatched.map((m) => m.hash));
     commits.forEach((c) => {
-      if (isPlaceholderEmail(c.authorEmail)) flagged.add(c.hash);
+      if (!c.isPushed && isPlaceholderEmail(c.authorEmail)) flagged.add(c.hash);
     });
     return flagged.size;
-  }, [commits, mismatched]);
+  }, [commits, unpushedMismatched]);
 
   const activeAcctChoice =
     selectedAcct || inspection?.matchedAccount || accounts[0]?.name || '';
@@ -230,13 +235,13 @@ export default function WorkspaceView({
   };
 
   const fixAllUnpushed = async () => {
-    if (!mismatched.length || !effectiveRepo) return;
+    if (!unpushedMismatched.length || !effectiveRepo) return;
     setCommitsLoading(true);
     try {
       const n = await fixMismatchedCommits(
         effectiveRepo,
-        mismatched[0].expectedName,
-        mismatched[0].expectedEmail,
+        unpushedMismatched[0].expectedName,
+        unpushedMismatched[0].expectedEmail,
         25
       );
       toast(`Fixed author on ${n} unpushed commit(s)`, 'success');
@@ -526,11 +531,11 @@ export default function WorkspaceView({
           </div>
 
           {accounts.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-2.5">
               <select
                 value={activeAcctChoice}
                 onChange={(e) => setSelectedAcct(e.target.value)}
-                className="select flex-1 min-w-[140px]"
+                className="select w-full"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.name}>
@@ -538,25 +543,27 @@ export default function WorkspaceView({
                   </option>
                 ))}
               </select>
-              <button
-                onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'local')}
-                className="btn-primary"
-              >
-                Use in Project
-              </button>
-              <button
-                onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'global')}
-                className="btn-secondary"
-              >
-                Global
-              </button>
-              <button
-                onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'dir')}
-                className="btn-secondary"
-                title="Bind this profile automatically for this directory tree"
-              >
-                Folder Rule
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'local')}
+                  className="btn-primary"
+                >
+                  Use in Project
+                </button>
+                <button
+                  onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'global')}
+                  className="btn-secondary"
+                >
+                  Global
+                </button>
+                <button
+                  onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'dir')}
+                  className="btn-secondary"
+                  title="Bind this profile automatically for this directory tree"
+                >
+                  Folder Rule
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -661,7 +668,7 @@ export default function WorkspaceView({
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            {mismatched.length > 0 && (
+            {unpushedMismatched.length > 0 && (
               <button onClick={fixAllUnpushed} disabled={commitsLoading} className="btn-primary py-1 text-[11px]">
                 Fix Unpushed Authors
               </button>
@@ -699,7 +706,7 @@ export default function WorkspaceView({
                           Mismatch
                         </span>
                       )}
-                      {!mismatch && isPlaceholderEmail(c.authorEmail) && (
+                      {!mismatch && !c.isPushed && isPlaceholderEmail(c.authorEmail) && (
                         <span className="pill-warn" title="Placeholder commit author email">
                           <AlertTriangle className="w-2.5 h-2.5" />
                           Placeholder
@@ -843,10 +850,14 @@ export default function WorkspaceView({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!rewordTarget) return;
-            await rewordCommit(effectiveRepo, rewordTarget.hash, newMessage.trim());
-            setRewordTarget(null);
-            await loadCommits(effectiveRepo);
-            toast('Commit message updated', 'success');
+            try {
+              await rewordCommit(effectiveRepo, rewordTarget.hash, newMessage.trim());
+              setRewordTarget(null);
+              await loadCommits(effectiveRepo);
+              toast('Commit message updated', 'success');
+            } catch (err) {
+              toast(String(err), 'error');
+            }
           }}
           className="space-y-3"
         >
@@ -877,10 +888,14 @@ export default function WorkspaceView({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!reauthorTarget) return;
-            await reauthorCommit(effectiveRepo, reauthorTarget.hash, targetName.trim(), targetEmail.trim());
-            setReauthorTarget(null);
-            await loadCommits(effectiveRepo);
-            toast('Commit author updated', 'success');
+            try {
+              await reauthorCommit(effectiveRepo, reauthorTarget.hash, targetName.trim(), targetEmail.trim());
+              setReauthorTarget(null);
+              await loadCommits(effectiveRepo);
+              toast('Commit author updated', 'success');
+            } catch (err) {
+              toast(String(err), 'error');
+            }
           }}
           className="space-y-3"
         >
@@ -909,10 +924,14 @@ export default function WorkspaceView({
             e.preventDefault();
             const acc = accounts.find((a) => a.name === bulkAcct) || accounts[0];
             if (!acc) return;
-            const res = await bulkReauthor(effectiveRepo, oldEmail.trim(), acc.display_name || acc.name, acc.email, forcePushed);
-            toast(`Reauthored ${res.commitsChanged} commit(s)`, 'success');
-            setBulkOpen(false);
-            await loadCommits(effectiveRepo);
+            try {
+              const res = await bulkReauthor(effectiveRepo, oldEmail.trim(), acc.display_name || acc.name, acc.email, forcePushed);
+              toast(`Reauthored ${res.commitsChanged} commit(s)`, 'success');
+              setBulkOpen(false);
+              await loadCommits(effectiveRepo);
+            } catch (err) {
+              toast(String(err), 'error');
+            }
           }}
           className="space-y-3"
         >

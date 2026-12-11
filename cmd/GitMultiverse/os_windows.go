@@ -93,7 +93,7 @@ func platformAddToPATH(dir string) {
 	if err != nil {
 		return
 	}
-	defer k.Close()
+	defer func() { _ = k.Close() }()
 	path, _, err := k.GetStringValue("Path")
 	if err != nil {
 		path = ""

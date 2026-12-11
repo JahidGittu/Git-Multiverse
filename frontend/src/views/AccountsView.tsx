@@ -34,6 +34,7 @@ import { useToast } from '../components/Toast';
 interface AccountsViewProps {
   accounts: Account[];
   sshKeys: SSHKey[];
+  hasActiveRepo?: boolean;
   subTab?: 'profiles' | 'ssh' | 'oauth';
   onSubTabChange?: (tab: 'profiles' | 'ssh' | 'oauth') => void;
   onRefresh: () => Promise<void>;
@@ -43,6 +44,7 @@ interface AccountsViewProps {
 export default function AccountsView({
   accounts = [],
   sshKeys = [],
+  hasActiveRepo = true,
   subTab: controlledSubTab,
   onSubTabChange,
   onRefresh,
@@ -133,6 +135,7 @@ export default function AccountsView({
           username: form.username,
           provider: form.provider,
           account_type: form.account_type,
+          ssh_key_id: form.ssh_key_id,
           gpg_key_id: form.gpg_key_id,
           is_default: form.is_default,
         });
@@ -318,7 +321,7 @@ export default function AccountsView({
               <div key={acc.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    {acc.is_default && <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />}
+                    {acc.is_default && <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />}
                     <span className="text-sm font-semibold text-app-text">{acc.name}</span>
                     <span className="pill-muted">{acc.provider}</span>
                     {acc.has_token ? (
@@ -336,8 +339,12 @@ export default function AccountsView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button onClick={() => onSwitchAccount(acc.name, 'local')} className="btn-secondary py-1.5">
-                    Use in Repo
+                  <button
+                    onClick={() => onSwitchAccount(acc.name, hasActiveRepo ? 'local' : 'global')}
+                    className="btn-secondary py-1.5"
+                    title={hasActiveRepo ? 'Bind this profile to active repository' : 'Apply globally (no active repository)'}
+                  >
+                    {hasActiveRepo ? 'Use in Repo' : 'Set Global'}
                   </button>
                   <button
                     onClick={() => {
@@ -346,15 +353,19 @@ export default function AccountsView({
                     }}
                     className="btn-secondary py-1.5"
                   >
-                    <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-500" />
                     {acc.has_token ? 'Update PAT' : 'Store PAT'}
                   </button>
                   {acc.has_token && (
                     <button
                       onClick={async () => {
-                        await deleteAccountCredential(acc.id);
-                        await onRefresh();
-                        toast(`Removed token for ${acc.name}`, 'info');
+                        try {
+                          await deleteAccountCredential(acc.id);
+                          await onRefresh();
+                          toast(`Removed token for ${acc.name}`, 'info');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
                       }}
                       className="btn-ghost"
                     >
@@ -364,9 +375,13 @@ export default function AccountsView({
                   {!acc.is_default && (
                     <button
                       onClick={async () => {
-                        await setDefaultAccount(acc.id);
-                        await onRefresh();
-                        toast(`${acc.name} is now default`, 'success');
+                        try {
+                          await setDefaultAccount(acc.id);
+                          await onRefresh();
+                          toast(`${acc.name} is now default`, 'success');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
                       }}
                       className="btn-ghost"
                     >
@@ -378,11 +393,15 @@ export default function AccountsView({
                   </button>
                   <button
                     onClick={async () => {
-                      await removeAccountCompletely(acc.id);
-                      await onRefresh();
-                      toast(`Removed ${acc.name}`, 'info');
+                      try {
+                        await removeAccountCompletely(acc.id);
+                        await onRefresh();
+                        toast(`Removed ${acc.name}`, 'info');
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      }
                     }}
-                    className="btn-ghost text-red-400 hover:bg-red-500/10"
+                    className="btn-ghost text-red-500 hover:bg-red-500/10"
                     title="Delete profile & credentials"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -414,9 +433,13 @@ export default function AccountsView({
             <button
               type="button"
               onClick={async () => {
-                const list = await discoverSSHKeys();
-                toast(`Found ${list.length} public key(s) in ~/.ssh`, 'info');
-                await onRefresh();
+                try {
+                  const list = await discoverSSHKeys();
+                  toast(`Found ${list.length} public key(s) in ~/.ssh`, 'info');
+                  await onRefresh();
+                } catch (err) {
+                  toast(String(err), 'error');
+                }
               }}
               className="btn-secondary"
             >
@@ -439,9 +462,13 @@ export default function AccountsView({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(k.public_key);
-                        toast('Public key copied', 'success');
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(k.public_key);
+                          toast('Public key copied', 'success');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
                       }}
                       className="btn-secondary py-1.5"
                     >
@@ -449,11 +476,16 @@ export default function AccountsView({
                     </button>
                     <button
                       onClick={async () => {
-                        await deleteSSHKey(k.id);
-                        await onRefresh();
-                        toast(`Deleted SSH key ${k.name}`, 'info');
+                        try {
+                          await deleteSSHKey(k.id);
+                          await onRefresh();
+                          toast(`Deleted SSH key ${k.name}`, 'info');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
                       }}
-                      className="btn-ghost text-red-400 hover:bg-red-500/10"
+                      className="btn-ghost text-red-500 hover:bg-red-500/10"
+                      title="Delete SSH key"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -496,16 +528,20 @@ export default function AccountsView({
                 </div>
                 <div className="flex justify-center gap-2">
                   <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(deviceResp.user_code);
-                      toast('Code copied', 'success');
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(deviceResp.user_code);
+                        toast('Code copied', 'success');
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      }
                     }}
                     className="btn-secondary py-1"
                   >
                     <Copy className="w-3 h-3" /> Copy
                   </button>
                   <button
-                    onClick={() => openExternalURL(deviceResp.verification_uri)}
+                    onClick={() => openExternalURL(deviceResp.verification_uri).catch((err) => toast(String(err), 'error'))}
                     className="btn-secondary py-1"
                   >
                     <ExternalLink className="w-3 h-3" /> Open GitHub
@@ -599,6 +635,21 @@ export default function AccountsView({
                 <option value="shared">Shared</option>
               </select>
             </div>
+          </div>
+          <div>
+            <label className="field-label">SSH Key (Optional)</label>
+            <select
+              value={form.ssh_key_id}
+              onChange={(e) => setForm({ ...form, ssh_key_id: e.target.value })}
+              className="select font-mono"
+            >
+              <option value="">None (HTTPS / system default)</option>
+              {sshKeys.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name} ({k.key_type})
+                </option>
+              ))}
+            </select>
           </div>
           {!editing && (
             <div>

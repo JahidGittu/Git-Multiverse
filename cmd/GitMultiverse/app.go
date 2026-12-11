@@ -613,6 +613,13 @@ func (a *App) UpdateAccount(id string, input models.UpdateAccountInput) (*models
 	if input.GPGKeyID != nil {
 		account.GPGKeyID = *input.GPGKeyID
 	}
+	if input.SSHKeyID != nil {
+		if *input.SSHKeyID == "" {
+			account.SSHKeyID = nil
+		} else if kid, kErr := uuid.Parse(*input.SSHKeyID); kErr == nil {
+			account.SSHKeyID = &kid
+		}
+	}
 	if input.IsDefault != nil {
 		account.IsDefault = *input.IsDefault
 	}

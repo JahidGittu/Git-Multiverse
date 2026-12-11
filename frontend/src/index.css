@@ -4,38 +4,38 @@
 
 :root,
 [data-theme='dark'] {
-  --app-chrome: 13 16 22;
-  --app-bg: 18 22 31;
-  --app-surface: 24 30 42;
-  --app-hover: 32 40 55;
-  --app-selected: 30 58 95;
-  --app-selected-text: 255 255 255;
-  --app-input: 14 18 26;
-  --app-border: 35 43 59;
-  --app-border-strong: 51 63 86;
+  --app-chrome: 27 30 37;
+  --app-bg: 32 36 45;
+  --app-surface: 40 45 56;
+  --app-hover: 50 57 71;
+  --app-selected: 42 74 128;
+  --app-selected-text: 248 250 252;
+  --app-input: 24 27 34;
+  --app-border: 55 62 78;
+  --app-border-strong: 72 82 102;
   --app-accent: 37 99 235;
   --app-accent-hover: 59 130 246;
-  --app-accent-soft: 96 165 250;
-  --app-text: 241 245 249;
-  --app-muted: 148 163 184;
-  --app-dim: 100 116 139;
-  --app-scroll-thumb: 45 55 75;
-  --app-scroll-hover: 61 75 102;
-  --pill-ok-bg: rgba(16, 185, 129, 0.14);
+  --app-accent-soft: 110 175 255;
+  --app-text: 235 240 247;
+  --app-muted: 168 179 197;
+  --app-dim: 128 141 163;
+  --app-scroll-thumb: 66 75 94;
+  --app-scroll-hover: 88 100 124;
+  --pill-ok-bg: rgba(16, 185, 129, 0.16);
   --pill-ok-text: #34d399;
-  --pill-ok-border: rgba(16, 185, 129, 0.28);
-  --pill-warn-bg: rgba(245, 158, 11, 0.14);
+  --pill-ok-border: rgba(16, 185, 129, 0.34);
+  --pill-warn-bg: rgba(245, 158, 11, 0.16);
   --pill-warn-text: #fbbf24;
-  --pill-warn-border: rgba(245, 158, 11, 0.28);
-  --pill-err-bg: rgba(239, 68, 68, 0.14);
+  --pill-warn-border: rgba(245, 158, 11, 0.34);
+  --pill-err-bg: rgba(239, 68, 68, 0.16);
   --pill-err-text: #f87171;
-  --pill-err-border: rgba(239, 68, 68, 0.28);
-  --pill-acc-bg: rgba(59, 130, 246, 0.15);
+  --pill-err-border: rgba(239, 68, 68, 0.34);
+  --pill-acc-bg: rgba(59, 130, 246, 0.18);
   --pill-acc-text: #93c5fd;
-  --pill-acc-border: rgba(59, 130, 246, 0.32);
-  --pill-mut-bg: rgba(148, 163, 184, 0.1);
-  --pill-mut-text: #94a3b8;
-  --pill-mut-border: #2c3546;
+  --pill-acc-border: rgba(59, 130, 246, 0.36);
+  --pill-mut-bg: rgba(148, 163, 184, 0.14);
+  --pill-mut-text: #b8c4d6;
+  --pill-mut-border: #3d4659;
 }
 
 [data-theme='light'] {

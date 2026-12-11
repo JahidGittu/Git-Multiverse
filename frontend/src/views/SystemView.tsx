@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   LogOut,
@@ -57,6 +57,8 @@ export default function SystemView({
   const { toast } = useToast();
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const pollTimerRef = useRef<number | null>(null);
 
   const loadInfo = async () => {
     const info = await getSystemInfo().catch(() => null);
@@ -65,32 +67,60 @@ export default function SystemView({
 
   useEffect(() => {
     loadInfo();
+    return () => {
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+      }
+    };
   }, []);
 
   const handleInstallCLI = async () => {
+    if (installing) return;
+    setInstalling(true);
     try {
       await runInstallation('');
-      const timer = window.setInterval(async () => {
-        const p = await getInstallProgress();
-        if (p) {
-          setInstallProg(p);
-          if (p.done || p.error) {
-            window.clearInterval(timer);
-            if (p.error) toast(p.error, 'error');
-            else toast('CLI, PATH & shortcuts updated cleanly', 'success');
-            await onRefresh();
-            await loadInfo();
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+      }
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const p = await getInstallProgress();
+          if (p) {
+            setInstallProg(p);
+            if (p.done || p.error) {
+              if (pollTimerRef.current !== null) {
+                window.clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+              }
+              setInstalling(false);
+              if (p.error) toast(p.error, 'error');
+              else toast('CLI, PATH & shortcuts updated cleanly', 'success');
+              await onRefresh();
+              await loadInfo();
+            }
           }
+        } catch (err) {
+          if (pollTimerRef.current !== null) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setInstalling(false);
+          toast(String(err), 'error');
         }
       }, 300);
     } catch (err) {
+      setInstalling(false);
       toast(String(err), 'error');
     }
   };
 
-  const copyCmd = (cmd: string, label = 'command') => {
-    navigator.clipboard.writeText(cmd);
-    toast(`Copied ${label}: ${cmd}`, 'success');
+  const copyCmd = async (cmd: string, label = 'command') => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast(`Copied ${label}: ${cmd}`, 'success');
+    } catch (err) {
+      toast(String(err), 'error');
+    }
   };
 
   return (
@@ -180,8 +210,8 @@ export default function SystemView({
             </p>
           </div>
           <div className="space-y-2">
-            <button onClick={handleInstallCLI} className="btn-primary w-full">
-              Install / Repair CLI
+            <button onClick={handleInstallCLI} disabled={installing} className="btn-primary w-full">
+              {installing ? 'Installing CLI...' : 'Install / Repair CLI'}
             </button>
             {installProg && (
               <div className="text-[11px] font-mono text-app-muted truncate">
