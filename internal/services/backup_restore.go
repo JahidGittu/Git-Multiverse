@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/pbkdf2"
 	"gorm.io/gorm"
 )
 
@@ -157,7 +159,7 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 
 // RestoreBackup imports accounts, patterns, and optionally SSH keys from a backup.
 func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *BackupData) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		accountMap := make(map[string]uuid.UUID)
 
 		for _, ba := range backup.Accounts {
@@ -177,6 +179,7 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 				Provider:    ba.Provider,
 				AccountType: ba.AccountType,
 				IsDefault:   ba.IsDefault,
+				IsActive:    true,
 				Settings:    ba.Settings,
 			}
 			if err := tx.Create(&account).Error; err != nil {
@@ -231,17 +234,30 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 			}
 		}
 
-		for _, rule := range backup.Rules {
-			_ = AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName)
-		}
-
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	// Apply directory rules only after DB commit succeeds
+	for _, rule := range backup.Rules {
+		_ = AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName)
+	}
+	return nil
 }
 
+var backupMagicV2 = []byte("GMV2")
+
+const backupSaltSize = 16
+
 func encrypt(plaintext []byte, password string) ([]byte, error) {
-	key := sha256.Sum256([]byte(password))
-	block, err := aes.NewCipher(key[:])
+	salt := make([]byte, backupSaltSize)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return nil, err
+	}
+	key := pbkdf2.Key([]byte(password), salt, pbkdf2Iterations, 32, sha256.New)
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
@@ -256,10 +272,39 @@ func encrypt(plaintext []byte, password string) ([]byte, error) {
 		return nil, err
 	}
 
-	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+	sealed := gcm.Seal(nil, nonce, plaintext, nil)
+	out := make([]byte, 0, len(backupMagicV2)+backupSaltSize+len(nonce)+len(sealed))
+	out = append(out, backupMagicV2...)
+	out = append(out, salt...)
+	out = append(out, nonce...)
+	out = append(out, sealed...)
+	return out, nil
 }
 
 func decrypt(ciphertext []byte, password string) ([]byte, error) {
+	// v2 salted PBKDF2 format: "GMV2" + 16-byte salt + nonce + ciphertext
+	if len(ciphertext) > len(backupMagicV2)+backupSaltSize && bytes.Equal(ciphertext[:len(backupMagicV2)], backupMagicV2) {
+		rest := ciphertext[len(backupMagicV2):]
+		salt := rest[:backupSaltSize]
+		payload := rest[backupSaltSize:]
+		key := pbkdf2.Key([]byte(password), salt, pbkdf2Iterations, 32, sha256.New)
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		nonceSize := gcm.NonceSize()
+		if len(payload) < nonceSize {
+			return nil, fmt.Errorf("ciphertext too short")
+		}
+		nonce, enc := payload[:nonceSize], payload[nonceSize:]
+		return gcm.Open(nil, nonce, enc, nil)
+	}
+
+	// Legacy v1 unsalted SHA-256 format fallback
 	key := sha256.Sum256([]byte(password))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {

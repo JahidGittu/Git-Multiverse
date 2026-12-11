@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/google/uuid"
@@ -41,11 +42,11 @@ type GitLabUser struct {
 }
 
 type ImportResult struct {
-	AccountsCreated int
-	PatternsCreated int
-	OrgsImported    []string
-	Emails          []string
-	SSHKeysFound    int
+	AccountsCreated int      `json:"accountsCreated"`
+	PatternsCreated int      `json:"patternsCreated"`
+	OrgsImported    []string `json:"orgsImported"`
+	Emails          []string `json:"emails"`
+	SSHKeysFound    int      `json:"sshKeysFound"`
 }
 
 // ImportFromGitHub fetches the user profile, emails, organizations, and SSH
@@ -90,10 +91,12 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 			ID:          uuid.New(),
 			UserID:      userID,
 			Name:        user.Login,
+			DisplayName: displayName,
 			Email:       primaryEmail,
 			Username:    user.Login,
 			Provider:    "github",
 			AccountType: "personal",
+			IsActive:    true,
 			Settings: models.MapJSON{
 				"displayName": displayName,
 				"importedVia": "oauth",
@@ -101,22 +104,31 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		}
 		if err := db.Create(&account).Error; err == nil {
 			result.AccountsCreated++
+			existing = account
 
 			pattern := models.Pattern{
 				ID:          uuid.New(),
 				AccountID:   account.ID,
-				PatternType: "domain",
-				Pattern:     fmt.Sprintf("github.com/%s", user.Login),
-				Priority:    10,
+				PatternType: models.PatternTypeOrg,
+				Pattern:     strings.ToLower(user.Login),
+				Priority:    9,
 				IsEnabled:   true,
 			}
 			if err := db.Create(&pattern).Error; err == nil {
 				result.PatternsCreated++
 			}
 		}
+	} else if existing.DisplayName == "" && displayName != "" {
+		existing.DisplayName = displayName
+		_ = db.Model(&existing).Update("display_name", displayName).Error
 	}
 
-	orgs, _ := githubGetList[GitHubOrg](token, "https://api.github.com/user/orgs")
+	// Persist encrypted credential for gitm credential helper if token provided
+	if existing.ID != uuid.Nil && token != "" {
+		_ = StorePAT(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth")
+	}
+
+	orgs, _ := githubGetList[GitHubOrg](token, "https://api.github.com/user/orgs?per_page=100")
 	for _, org := range orgs {
 		result.OrgsImported = append(result.OrgsImported, org.Login)
 
@@ -127,10 +139,12 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 				ID:          uuid.New(),
 				UserID:      userID,
 				Name:        "github-" + org.Login,
+				DisplayName: displayName,
 				Email:       primaryEmail,
 				Username:    user.Login,
 				Provider:    "github",
 				AccountType: "work",
+				IsActive:    true,
 				Settings: models.MapJSON{
 					"organization": org.Login,
 					"importedVia":  "oauth",
@@ -138,12 +152,15 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 			}
 			if err := db.Create(&orgAcc).Error; err == nil {
 				result.AccountsCreated++
+				if token != "" {
+					_ = StorePAT(db, ctx, userID, orgAcc.ID, "github", user.Login, token, "oauth")
+				}
 
 				orgPattern := models.Pattern{
 					ID:          uuid.New(),
 					AccountID:   orgAcc.ID,
-					PatternType: "org",
-					Pattern:     fmt.Sprintf("github.com/%s", org.Login),
+					PatternType: models.PatternTypeOrg,
+					Pattern:     strings.ToLower(org.Login),
 					Priority:    8,
 					IsEnabled:   true,
 				}
@@ -184,10 +201,12 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 			ID:          uuid.New(),
 			UserID:      userID,
 			Name:        "gitlab-" + user.Username,
+			DisplayName: displayName,
 			Email:       user.Email,
 			Username:    user.Username,
 			Provider:    "gitlab",
 			AccountType: "personal",
+			IsActive:    true,
 			Settings: models.MapJSON{
 				"displayName": displayName,
 				"importedVia": "oauth",
@@ -195,19 +214,23 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		}
 		if err := db.Create(&account).Error; err == nil {
 			result.AccountsCreated++
+			existing = account
 
 			pattern := models.Pattern{
 				ID:          uuid.New(),
 				AccountID:   account.ID,
-				PatternType: "domain",
-				Pattern:     fmt.Sprintf("gitlab.com/%s", user.Username),
-				Priority:    10,
+				PatternType: models.PatternTypeOrg,
+				Pattern:     strings.ToLower(user.Username),
+				Priority:    9,
 				IsEnabled:   true,
 			}
 			if err := db.Create(&pattern).Error; err == nil {
 				result.PatternsCreated++
 			}
 		}
+	}
+	if existing.ID != uuid.Nil && token != "" {
+		_ = StorePAT(db, ctx, userID, existing.ID, "gitlab", user.Username, token, "oauth")
 	}
 
 	return result, nil

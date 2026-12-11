@@ -12,6 +12,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -93,13 +94,30 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var passwordHash *string
+	if !input.IsGuest {
+		if len(input.Password) < 8 {
+			Error(w, http.StatusBadRequest, "Password must be at least 8 characters")
+			return
+		}
+		hashed, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to process password")
+			return
+		}
+		s := string(hashed)
+		passwordHash = &s
+	}
+
 	// Create user
 	user := &models.User{
-		Email:    input.Email,
-		FullName: input.FullName,
-		IsGuest:  false,
-		IsActive: true,
-		Settings: models.MapJSON{},
+		ID:           uuid.New(),
+		Email:        input.Email,
+		PasswordHash: passwordHash,
+		FullName:     input.FullName,
+		IsGuest:      input.IsGuest,
+		IsActive:     true,
+		Settings:     models.MapJSON{},
 	}
 
 	userRepo := repository.NewUserRepository(h.db)
@@ -124,7 +142,11 @@ func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
 
 	userRepo := repository.NewUserRepository(h.db)
 	user, err := userRepo.FindByEmail(r.Context(), input.Email)
-	if err != nil || user == nil {
+	if err != nil || user == nil || user.PasswordHash == nil {
+		Error(w, http.StatusUnauthorized, "Invalid credentials")
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(input.Password)); err != nil {
 		Error(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
@@ -189,14 +211,23 @@ func (h *Handlers) AccountHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *Handlers) resolveRequestUserID(r *http.Request) (uuid.UUID, error) {
+	if userID, ok := r.Context().Value("userID").(uuid.UUID); ok && userID != uuid.Nil {
+		return userID, nil
+	}
+	userRepo := repository.NewUserRepository(h.db)
+	user, err := userRepo.FindOrCreateGuest(r.Context(), "GitMultiverse User")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return user.ID, nil
+}
+
 func (h *Handlers) listAccounts(w http.ResponseWriter, r *http.Request) {
-	// Get user ID from context (set by auth middleware)
-	userID, ok := r.Context().Value("userID").(uuid.UUID)
-	if !ok {
-		// For now, get first guest user
-		var user models.User
-		h.db.Where("is_guest = ?", true).First(&user)
-		userID = user.ID
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
 	}
 
 	accountRepo := repository.NewAccountRepository(h.db)
@@ -206,10 +237,17 @@ func (h *Handlers) listAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Convert to responses
+	// Convert to responses with HasToken flags
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, acc := range accounts {
+		ids = append(ids, acc.ID)
+	}
+	hasPAT := services.HasPATMap(h.db, r.Context(), ids)
 	responses := make([]models.AccountResponse, len(accounts))
 	for i, acc := range accounts {
-		responses[i] = acc.ToResponse()
+		resp := acc.ToResponse()
+		resp.HasToken = hasPAT[acc.ID]
+		responses[i] = resp
 	}
 
 	Success(w, responses)
@@ -222,23 +260,24 @@ func (h *Handlers) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user ID from context
-	userID, ok := r.Context().Value("userID").(uuid.UUID)
-	if !ok {
-		var user models.User
-		h.db.Where("is_guest = ?", true).First(&user)
-		userID = user.ID
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
 	}
 
 	// Create account
 	account := &models.Account{
+		ID:          uuid.New(),
 		UserID:      userID,
 		Name:        input.Name,
+		DisplayName: input.DisplayName,
 		Email:       input.Email,
 		Username:    input.Username,
 		Provider:    input.Provider,
 		AccountType: input.AccountType,
 		IsDefault:   input.IsDefault,
+		IsActive:    true,
 		Settings:    input.Settings,
 	}
 
@@ -255,19 +294,29 @@ func (h *Handlers) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create default pattern
+	// Create default patterns (username/org + non-consumer email domain)
+	patternRepo := repository.NewPatternRepository(h.db)
+	if input.Username != "" {
+		_ = patternRepo.Create(r.Context(), &models.Pattern{
+			AccountID:   account.ID,
+			PatternType: models.PatternTypeOrg,
+			Pattern:     strings.ToLower(input.Username),
+			Priority:    8,
+			IsEnabled:   true,
+		})
+	}
 	if input.Email != "" {
-		domain := extractDomain(input.Email)
-		if domain != "" {
-			pattern := &models.Pattern{
+		domain := strings.ToLower(extractDomain(input.Email))
+		if domain != "" && domain != "gmail.com" && domain != "outlook.com" && domain != "hotmail.com" &&
+			domain != "yahoo.com" && domain != "icloud.com" && domain != "proton.me" && domain != "protonmail.com" &&
+			domain != "users.noreply.github.com" {
+			_ = patternRepo.Create(r.Context(), &models.Pattern{
 				AccountID:   account.ID,
 				PatternType: models.PatternTypeDomain,
 				Pattern:     domain,
 				Priority:    5,
 				IsEnabled:   true,
-			}
-			patternRepo := repository.NewPatternRepository(h.db)
-			_ = patternRepo.Create(r.Context(), pattern)
+			})
 		}
 	}
 
@@ -287,11 +336,10 @@ func (h *Handlers) SSHKeyHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) listSSHKeys(w http.ResponseWriter, r *http.Request) {
-	userID, ok := r.Context().Value("userID").(uuid.UUID)
-	if !ok {
-		var user models.User
-		h.db.Where("is_guest = ?", true).First(&user)
-		userID = user.ID
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
 	}
 
 	sshKeyRepo := repository.NewSSHKeyRepository(h.db)
@@ -320,11 +368,13 @@ func (h *Handlers) createSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, ok := r.Context().Value("userID").(uuid.UUID)
-	if !ok {
-		var user models.User
-		h.db.Where("is_guest = ?", true).First(&user)
-		userID = user.ID
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
+	}
+	if input.KeyType == "" {
+		input.KeyType = models.KeyTypeED25519
 	}
 
 	// Generate key pair
@@ -348,6 +398,7 @@ func (h *Handlers) createSSHKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sshKey := &models.SSHKey{
+		ID:                  uuid.New(),
 		UserID:              userID,
 		Name:                input.Name,
 		PublicKey:           strings.TrimSpace(publicKey),

@@ -14,9 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 
+	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/ssh"
 )
+
+const pbkdf2Iterations = 100000
 
 // EncryptionService handles encryption/decryption of sensitive data
 type EncryptionService struct {
@@ -35,6 +40,50 @@ func NewEncryptionService(masterKey string) (*EncryptionService, error) {
 	return &EncryptionService{
 		masterKey: hash[:],
 	}, nil
+}
+
+// NewSaltedEncryptionService derives a 32-byte AES-256 key using PBKDF2-HMAC-SHA256.
+func NewSaltedEncryptionService(masterKey string, salt []byte) (*EncryptionService, error) {
+	if masterKey == "" {
+		return nil, errors.New("master key cannot be empty")
+	}
+	if len(salt) < 8 {
+		return nil, errors.New("salt must be at least 8 bytes")
+	}
+	derived := pbkdf2.Key([]byte(masterKey), salt, pbkdf2Iterations, 32, sha256.New)
+	return &EncryptionService{
+		masterKey: derived,
+	}, nil
+}
+
+// GenerateRandomSalt generates a cryptographically random 16-byte salt.
+func GenerateRandomSalt() ([]byte, error) {
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return nil, err
+	}
+	return salt, nil
+}
+
+// WriteSSHKeyToDisk writes the private and public SSH key pair into ~/.ssh/ with safe permissions.
+func WriteSSHKeyToDisk(keyName, privateKeyPEM, publicKey string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		return "", fmt.Errorf("create ~/.ssh dir: %w", err)
+	}
+	privPath := filepath.Join(sshDir, keyName)
+	pubPath := privPath + ".pub"
+	if err := os.WriteFile(privPath, []byte(privateKeyPEM), 0600); err != nil {
+		return "", fmt.Errorf("write private key: %w", err)
+	}
+	if err := os.WriteFile(pubPath, []byte(publicKey), 0644); err != nil {
+		return "", fmt.Errorf("write public key: %w", err)
+	}
+	return privPath, nil
 }
 
 // Encrypt encrypts plaintext using AES-256-GCM
@@ -107,28 +156,30 @@ func (es *EncryptionService) GenerateSSHKeyPair(keyType string, bits int) (priva
 
 	switch keyType {
 	case "ed25519":
-		_, privKey, err = ed25519.GenerateKey(rand.Reader)
+		edPub, edPriv, genErr := ed25519.GenerateKey(rand.Reader)
+		if genErr != nil {
+			return "", "", "", fmt.Errorf("failed to generate ed25519 key: %w", genErr)
+		}
+		privKey = edPriv
+		pubKey, err = ssh.NewPublicKey(edPub)
 		if err != nil {
-			return "", "", "", fmt.Errorf("failed to generate ed25519 key: %w", err)
+			return "", "", "", fmt.Errorf("failed to create ed25519 public key: %w", err)
 		}
 	case "rsa":
 		if bits == 0 {
 			bits = 4096
 		}
-		privKey, err = rsa.GenerateKey(rand.Reader, bits)
+		rsaPriv, genErr := rsa.GenerateKey(rand.Reader, bits)
+		if genErr != nil {
+			return "", "", "", fmt.Errorf("failed to generate rsa key: %w", genErr)
+		}
+		privKey = rsaPriv
+		pubKey, err = ssh.NewPublicKey(&rsaPriv.PublicKey)
 		if err != nil {
-			return "", "", "", fmt.Errorf("failed to generate rsa key: %w", err)
+			return "", "", "", fmt.Errorf("failed to create rsa public key: %w", err)
 		}
 	default:
 		return "", "", "", fmt.Errorf("unsupported key type: %s", keyType)
-	}
-
-	// Get public key
-	pubKey, err = ssh.NewPublicKey(privKey.(interface {
-		Public() interface{}
-	}).Public())
-	if err != nil {
-		return "", "", "", fmt.Errorf("failed to create public key: %w", err)
 	}
 
 	// Serialize private key to PEM
@@ -154,6 +205,15 @@ func serializePrivateKeyToPEM(key interface{}) (string, error) {
 	var pemBlock *pem.Block
 
 	switch k := key.(type) {
+	case ed25519.PrivateKey:
+		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(k)
+		if err != nil {
+			return "", err
+		}
+		pemBlock = &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: pkcs8Bytes,
+		}
 	case *ed25519.PrivateKey:
 		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(*k)
 		if err != nil {

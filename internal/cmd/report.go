@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -130,25 +131,21 @@ Examples:
 }
 
 func printReportJSON(results []services.RepoScanResult, issues int) error {
-	fmt.Printf(`{"total":%d,"issues":%d,"repos":[`, len(results), issues)
-	for i, r := range results {
-		if i > 0 {
-			fmt.Print(",")
-		}
-		fmt.Printf(`{"path":"%s","remote":"%s","userName":"%s","userEmail":"%s","account":"%s","status":"%s","hasIssue":%t}`,
-			escapeJSON(r.Path), escapeJSON(r.RemoteURL), escapeJSON(r.UserName), escapeJSON(r.UserEmail),
-			escapeJSON(r.AccountName), escapeJSON(r.Status), r.HasIssue)
+	payload := struct {
+		Total  int                       `json:"total"`
+		Issues int                       `json:"issues"`
+		Repos  []services.RepoScanResult `json:"repos"`
+	}{
+		Total:  len(results),
+		Issues: issues,
+		Repos:  results,
 	}
-	fmt.Println("]}")
+	b, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
 	return nil
-}
-
-func escapeJSON(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\n", `\n`)
-	s = strings.ReplaceAll(s, "\r", `\r`)
-	return s
 }
 
 func init() {

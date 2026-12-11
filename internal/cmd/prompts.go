@@ -54,6 +54,22 @@ func InputString(message, defaultVal string, required bool) (string, error) {
 	return out, nil
 }
 
+// InputPassword prompts for sensitive input (tokens, passwords) with masked input.
+func InputPassword(message string, required bool) (string, error) {
+	prompt := &survey.Password{
+		Message: message,
+	}
+	var out string
+	if err := survey.AskOne(prompt, &out); err != nil {
+		return "", err
+	}
+	out = strings.TrimSpace(out)
+	if required && out == "" {
+		return "", fmt.Errorf("this field is required")
+	}
+	return out, nil
+}
+
 // SelectOption shows an arrow-key select for a list of options.
 func SelectOption(message string, options []string, defaultIdx int) (int, error) {
 	if len(options) == 0 {

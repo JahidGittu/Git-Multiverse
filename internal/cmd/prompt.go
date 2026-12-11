@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,7 +47,11 @@ Install prompt integration:
 
 		switch format {
 		case "json":
-			fmt.Printf(`{"name":"%s","email":"%s"}`, name, email)
+			b, _ := json.Marshal(struct {
+				Name  string `json:"name"`
+				Email string `json:"email"`
+			}{Name: name, Email: email})
+			fmt.Print(string(b))
 		case "short":
 			if email != "" {
 				fmt.Print(email)

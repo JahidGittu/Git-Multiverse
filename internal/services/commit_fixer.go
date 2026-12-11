@@ -2,7 +2,7 @@ package services
 
 import (
 	"fmt"
-	"os/exec"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -24,8 +24,8 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 		limit = 20
 	}
 
-	currentName, _ := exec.Command("git", "-C", repoPath, "config", "user.name").Output()
-	currentEmail, _ := exec.Command("git", "-C", repoPath, "config", "user.email").Output()
+	currentName, _ := HiddenCmd("git", "-C", repoPath, "config", "user.name").Output()
+	currentEmail, _ := HiddenCmd("git", "-C", repoPath, "config", "user.email").Output()
 	expectedName := strings.TrimSpace(string(currentName))
 	expectedEmail := strings.TrimSpace(string(currentEmail))
 
@@ -34,17 +34,17 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 	}
 
 	logFmt := "--format=%H|%an|%ae|%s"
-	out, err := exec.Command("git", "-C", repoPath, "log", logFmt, "-n", strconv.Itoa(limit)).Output()
+	out, err := HiddenCmd("git", "-C", repoPath, "log", logFmt, "-n", strconv.Itoa(limit)).Output()
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository or no commits found")
 	}
 
-	trackingBranch, _ := exec.Command("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").Output()
+	trackingBranch, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").Output()
 	tracking := strings.TrimSpace(string(trackingBranch))
 
 	var pushedHashes map[string]bool
 	if tracking != "" {
-		pushed, _ := exec.Command("git", "-C", repoPath, "log", "--format=%H", tracking).Output()
+		pushed, _ := HiddenCmd("git", "-C", repoPath, "log", "--format=%H", tracking).Output()
 		pushedHashes = make(map[string]bool)
 		for _, h := range strings.Split(strings.TrimSpace(string(pushed)), "\n") {
 			if h != "" {
@@ -107,12 +107,12 @@ func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int)
 		return 0, nil
 	}
 
-	// Use git rebase to rewrite unpushed commits
-	// Find the oldest unpushed mismatched commit
+	// mismatched is ordered newest-first (from git log); find the oldest unpushed commit.
 	var oldestUnpushed string
 	for i := len(mismatched) - 1; i >= 0; i-- {
 		if !mismatched[i].IsPushed {
 			oldestUnpushed = mismatched[i].Hash
+			break
 		}
 	}
 
@@ -120,18 +120,27 @@ func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int)
 		return 0, nil
 	}
 
-	filterScript := fmt.Sprintf(
-		`if [ "$GIT_AUTHOR_EMAIL" != "%s" ]; then export GIT_AUTHOR_NAME="%s"; export GIT_AUTHOR_EMAIL="%s"; export GIT_COMMITTER_NAME="%s"; export GIT_COMMITTER_EMAIL="%s"; fi`,
-		correctEmail, correctName, correctEmail, correctName, correctEmail,
-	)
+	// Determine revision range safely (handle root commit which has no parent ^)
+	revRange := oldestUnpushed + "^..HEAD"
+	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", oldestUnpushed+"^").Run(); err != nil {
+		revRange = "HEAD"
+	}
 
-	cmd := exec.Command("git", "-C", repoPath, "filter-branch", "-f",
+	filterScript := `if [ "$GIT_AUTHOR_EMAIL" != "$GITM_EXPECTED_EMAIL" ]; then export GIT_AUTHOR_NAME="$GITM_EXPECTED_NAME"; export GIT_AUTHOR_EMAIL="$GITM_EXPECTED_EMAIL"; export GIT_COMMITTER_NAME="$GITM_EXPECTED_NAME"; export GIT_COMMITTER_EMAIL="$GITM_EXPECTED_EMAIL"; fi`
+
+	cmd := HiddenCmd("git", "-C", repoPath, "filter-branch", "-f",
 		"--env-filter", filterScript,
-		oldestUnpushed+"^..HEAD")
+		revRange)
+	cmd.Env = append(os.Environ(),
+		"FILTER_BRANCH_SQUELCH_WARNING=1",
+		"GITM_EXPECTED_NAME="+correctName,
+		"GITM_EXPECTED_EMAIL="+correctEmail,
+	)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return 0, fmt.Errorf("rewrite failed: %s\n%w", string(output), err)
 	}
+	cleanFilterBranchRefs(repoPath)
 
 	return fixable, nil
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
@@ -74,6 +75,7 @@ Run without subcommand for interactive menu (↑↓ arrow keys).`,
 			"Update an account",
 			"Delete an account",
 			"Set default account",
+			"Manage stored PAT/OAuth credentials",
 		}, 0)
 		if err != nil {
 			if IsInterrupt(err) {
@@ -82,7 +84,7 @@ Run without subcommand for interactive menu (↑↓ arrow keys).`,
 			}
 			return err
 		}
-		children := []*cobra.Command{accountAddCmd, accountListCmd, accountUpdateCmd, accountDeleteCmd, accountSetDefaultCmd}
+		children := []*cobra.Command{accountAddCmd, accountListCmd, accountUpdateCmd, accountDeleteCmd, accountSetDefaultCmd, accountCredentialCmd}
 		return children[idx].RunE(children[idx], nil)
 	},
 }
@@ -99,12 +101,14 @@ Example (flags):
   gitm account add  # interactive: prompts for name, email, username, provider`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
+		displayName, _ := cmd.Flags().GetString("display-name")
 		email, _ := cmd.Flags().GetString("email")
 		username, _ := cmd.Flags().GetString("username")
 		provider, _ := cmd.Flags().GetString("provider")
 		isDefault, _ := cmd.Flags().GetBool("default")
 		sshKeyName, _ := cmd.Flags().GetString("ssh-key")
 		gpgKey, _ := cmd.Flags().GetString("gpg-key")
+		token, _ := cmd.Flags().GetString("token")
 
 		// Interactive mode when required flags omitted
 		if name == "" || email == "" || username == "" {
@@ -129,17 +133,24 @@ Example (flags):
 			return fmt.Errorf("failed to get user: %w", err)
 		}
 
+		if displayName == "" {
+			displayName = name
+		}
+
 		// Create account
 		account := &models.Account{
 			UserID:      user.ID,
 			Name:        name,
+			DisplayName: displayName,
 			Email:       email,
 			Username:    username,
 			Provider:    provider,
 			AccountType: models.AccountTypePersonal,
 			GPGKeyID:    gpgKey,
 			IsDefault:   isDefault,
-			Settings:    models.MapJSON{},
+			Settings: models.MapJSON{
+				"displayName": displayName,
+			},
 		}
 
 		// Link SSH key if provided
@@ -161,18 +172,34 @@ Example (flags):
 			return fmt.Errorf("failed to create account: %w", err)
 		}
 
-		// Create default pattern for the account based on email domain
+		// Create sensible default detection patterns (avoid generic consumer email domains like gmail.com)
 		patternRepo := repository.NewPatternRepository(db)
+		if username != "" {
+			_ = patternRepo.Create(ctx, &models.Pattern{
+				AccountID:   account.ID,
+				PatternType: models.PatternTypeOrg,
+				Pattern:     strings.ToLower(username),
+				Priority:    8,
+				IsEnabled:   true,
+			})
+		}
 		domain := extractDomain(email)
-		if domain != "" {
-			pattern := &models.Pattern{
+		if domain != "" && !isConsumerEmailDomain(domain) {
+			_ = patternRepo.Create(ctx, &models.Pattern{
 				AccountID:   account.ID,
 				PatternType: models.PatternTypeDomain,
 				Pattern:     domain,
-				Priority:    5,
+				Priority:    6,
 				IsEnabled:   true,
+			})
+		}
+
+		if token != "" {
+			if err := services.StorePAT(db, ctx, user.ID, account.ID, provider, username, token, "pat"); err != nil {
+				fmt.Printf("⚠️  Account created, but failed to store PAT: %v\n", err)
+			} else {
+				fmt.Println("   HTTPS Auth: encrypted PAT saved (403-ready via !gitm credential)")
 			}
-			_ = patternRepo.Create(ctx, pattern)
 		}
 
 		fmt.Printf("✅ Account '%s' added successfully!\n", name)
@@ -221,27 +248,38 @@ var accountListCmd = &cobra.Command{
 			return nil
 		}
 
+		ids := make([]uuid.UUID, 0, len(accounts))
+		for _, a := range accounts {
+			ids = append(ids, a.ID)
+		}
+		hasPAT := services.HasPATMap(db, context.Background(), ids)
+
 		fmt.Println("\n📋 Configured Git Accounts:")
-		fmt.Println(strings.Repeat("─", 80))
-		fmt.Printf("%-5s %-15s %-25s %-15s %-10s\n", "ID", "Name", "Email", "Username", "Default")
-		fmt.Println(strings.Repeat("─", 80))
+		fmt.Println(strings.Repeat("─", 92))
+		fmt.Printf("%-8s %-15s %-26s %-15s %-8s %-7s\n", "ID", "Name", "Email", "Username", "PAT", "Default")
+		fmt.Println(strings.Repeat("─", 92))
 
 		for _, acc := range accounts {
 			defaultMark := ""
 			if acc.IsDefault {
 				defaultMark = "★"
 			}
+			patMark := "—"
+			if hasPAT[acc.ID] {
+				patMark = "✓"
+			}
 			shortID := acc.ID.String()[:8]
-			fmt.Printf("%-5s %-15s %-25s %-15s %-10s\n",
+			fmt.Printf("%-8s %-15s %-26s %-15s %-8s %-7s\n",
 				shortID,
 				truncate(acc.Name, 15),
-				truncate(acc.Email, 25),
+				truncate(acc.Email, 26),
 				truncate(acc.Username, 15),
+				patMark,
 				defaultMark,
 			)
 		}
 
-		fmt.Println(strings.Repeat("─", 80))
+		fmt.Println(strings.Repeat("─", 92))
 		fmt.Printf("\nTotal: %d account(s)\n", len(accounts))
 		fmt.Println("\nUse 'gitm account update <id>' to modify an account")
 		fmt.Println("Use 'gitm account set-default <id>' to set the default account")
@@ -267,13 +305,9 @@ var accountUpdateCmd = &cobra.Command{
 
 		var account *models.Account
 		if len(args) > 0 {
-			id, parseErr := uuid.Parse(args[0])
-			if parseErr != nil {
-				return fmt.Errorf("invalid account ID: %w", parseErr)
-			}
-			account, err = accountRepo.FindByID(ctx, id)
+			account, err = resolveAccountByArg(ctx, db, args[0])
 			if err != nil {
-				return fmt.Errorf("account not found: %w", err)
+				return err
 			}
 		} else {
 			userRepo := repository.NewUserRepository(db)
@@ -390,13 +424,9 @@ var accountDeleteCmd = &cobra.Command{
 
 		var account *models.Account
 		if accountID != "" {
-			id, err := uuid.Parse(accountID)
+			account, err = resolveAccountByArg(ctx, db, accountID)
 			if err != nil {
-				return fmt.Errorf("invalid account ID: %w", err)
-			}
-			account, err = accountRepo.FindByID(ctx, id)
-			if err != nil {
-				return fmt.Errorf("account not found: %w", err)
+				return err
 			}
 		} else {
 			userRepo := repository.NewUserRepository(db)
@@ -425,11 +455,11 @@ var accountDeleteCmd = &cobra.Command{
 			}
 		}
 
-		if err := accountRepo.Delete(ctx, account.ID); err != nil {
+		if err := services.RemoveAccountCompletely(db, ctx, account.ID); err != nil {
 			return fmt.Errorf("failed to delete account: %w", err)
 		}
 
-		fmt.Printf("✅ Account '%s' deleted successfully!\n", account.Name)
+		fmt.Printf("✅ Account '%s' deleted cleanly (DB, patterns, credentials, exclusive SSH keys)!\n", account.Name)
 		return nil
 	},
 }
@@ -456,13 +486,9 @@ var accountSetDefaultCmd = &cobra.Command{
 
 		var account *models.Account
 		if accountID != "" {
-			id, err := uuid.Parse(accountID)
+			account, err = resolveAccountByArg(ctx, db, accountID)
 			if err != nil {
-				return fmt.Errorf("invalid account ID: %w", err)
-			}
-			account, err = accountRepo.FindByID(ctx, id)
-			if err != nil {
-				return fmt.Errorf("account not found: %w", err)
+				return err
 			}
 		} else {
 			userRepo := repository.NewUserRepository(db)
@@ -496,15 +522,20 @@ func init() {
 	accountCmd.AddCommand(accountUpdateCmd)
 	accountCmd.AddCommand(accountDeleteCmd)
 	accountCmd.AddCommand(accountSetDefaultCmd)
+	accountCmd.AddCommand(accountCredentialCmd)
+	accountCredentialCmd.AddCommand(accountCredentialSetCmd, accountCredentialRemoveCmd, accountCredentialStatusCmd)
 
 	// Account add flags
 	accountAddCmd.Flags().StringP("name", "n", "", "Account name (e.g., personal, work)")
+	accountAddCmd.Flags().String("display-name", "", "Commit author display name (defaults to profile name)")
 	accountAddCmd.Flags().StringP("email", "e", "", "Git email address")
 	accountAddCmd.Flags().StringP("username", "u", "", "Git username")
 	accountAddCmd.Flags().StringP("provider", "p", "github", "Git provider (github, gitlab, bitbucket)")
 	accountAddCmd.Flags().StringP("ssh-key", "k", "", "SSH key name")
 	accountAddCmd.Flags().BoolP("default", "d", false, "Set as default account")
 	accountAddCmd.Flags().StringP("gpg-key", "g", "", "GPG key ID for commit signing")
+	accountAddCmd.Flags().String("token", "", "Personal Access Token to store in encrypted credential vault")
+	accountCredentialSetCmd.Flags().String("token", "", "Personal Access Token (omit for masked prompt)")
 
 	// Account update flags
 	accountUpdateCmd.Flags().StringP("name", "n", "", "New account name")
@@ -514,6 +545,35 @@ func init() {
 
 	// Account delete flags
 	accountDeleteCmd.Flags().BoolP("force", "f", false, "Force deletion without confirmation")
+}
+
+func resolveAccountByArg(ctx context.Context, db *gorm.DB, arg string) (*models.Account, error) {
+	accountRepo := repository.NewAccountRepository(db)
+	if id, err := uuid.Parse(arg); err == nil {
+		acc, err := accountRepo.FindByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("account not found: %w", err)
+		}
+		return acc, nil
+	}
+	user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve user: %w", err)
+	}
+	accounts, err := accountRepo.FindByUserID(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to search accounts: %w", err)
+	}
+	lower := strings.ToLower(strings.TrimSpace(arg))
+	for i := range accounts {
+		a := &accounts[i]
+		if strings.ToLower(a.Name) == lower ||
+			strings.ToLower(a.Email) == lower ||
+			strings.HasPrefix(strings.ToLower(a.ID.String()), lower) {
+			return a, nil
+		}
+	}
+	return nil, fmt.Errorf("account not found matching %q", arg)
 }
 
 // initDB initializes the database connection
@@ -538,7 +598,180 @@ func truncate(s string, maxLen int) string {
 func extractDomain(email string) string {
 	parts := strings.Split(email, "@")
 	if len(parts) == 2 {
-		return parts[1]
+		return strings.ToLower(parts[1])
 	}
 	return ""
+}
+
+func isConsumerEmailDomain(domain string) bool {
+	switch strings.ToLower(domain) {
+	case "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
+		"yahoo.com", "icloud.com", "me.com", "proton.me", "protonmail.com",
+		"users.noreply.github.com", "noreply.github.com":
+		return true
+	default:
+		return false
+	}
+}
+
+var accountCredentialCmd = &cobra.Command{
+	Use:   "credential",
+	Short: "Manage encrypted HTTPS PAT/OAuth tokens for accounts",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		idx, err := SelectOption("Credential Vault Action:", []string{
+			"Store/Update PAT for an account",
+			"Check stored credential status",
+			"Remove stored token for an account",
+		}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		children := []*cobra.Command{accountCredentialSetCmd, accountCredentialStatusCmd, accountCredentialRemoveCmd}
+		return children[idx].RunE(children[idx], nil)
+	},
+}
+
+var accountCredentialSetCmd = &cobra.Command{
+	Use:   "set [account-name]",
+	Short: "Store an encrypted Personal Access Token for an account",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		db, err := initDB()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+		if err != nil {
+			return err
+		}
+		accounts, err := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+		if err != nil || len(accounts) == 0 {
+			return fmt.Errorf("no accounts found; add one with 'gitm account add'")
+		}
+		var target *models.Account
+		if len(args) > 0 {
+			for i := range accounts {
+				if strings.EqualFold(accounts[i].Name, args[0]) || strings.EqualFold(accounts[i].Username, args[0]) || strings.EqualFold(accounts[i].Email, args[0]) {
+					target = &accounts[i]
+					break
+				}
+			}
+			if target == nil {
+				return fmt.Errorf("account '%s' not found", args[0])
+			}
+		} else {
+			target, err = SelectAccount(accounts, "Select account for PAT/token:", 0)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+
+		token, _ := cmd.Flags().GetString("token")
+		if token == "" {
+			token, err = InputPassword(fmt.Sprintf("Enter PAT/token for %s (%s):", target.Name, target.Provider), true)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
+		}
+
+		if err := services.StorePAT(db, ctx, user.ID, target.ID, target.Provider, target.Username, token, "pat"); err != nil {
+			return err
+		}
+		fmt.Printf("✅ Encrypted token stored for %s (%s) — %s\n", target.Name, target.Username, services.MaskPAT(token))
+		return nil
+	},
+}
+
+var accountCredentialRemoveCmd = &cobra.Command{
+	Use:   "remove [account-name]",
+	Short: "Remove stored encrypted token for an account",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		db, err := initDB()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+		if err != nil {
+			return err
+		}
+		accounts, err := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+		if err != nil || len(accounts) == 0 {
+			return fmt.Errorf("no accounts configured")
+		}
+		var target *models.Account
+		if len(args) > 0 {
+			for i := range accounts {
+				if strings.EqualFold(accounts[i].Name, args[0]) {
+					target = &accounts[i]
+					break
+				}
+			}
+		} else {
+			target, err = SelectAccount(accounts, "Select account to remove stored token from:", 0)
+			if err != nil {
+				return err
+			}
+		}
+		if target == nil {
+			return fmt.Errorf("account not found")
+		}
+		if err := services.DeletePAT(db, ctx, target.ID); err != nil {
+			return err
+		}
+		fmt.Printf("✅ Removed stored credential for %s\n", target.Name)
+		return nil
+	},
+}
+
+var accountCredentialStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show stored HTTPS token status for all accounts",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		db, err := initDB()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+		if err != nil {
+			return err
+		}
+		accounts, err := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		ids := make([]uuid.UUID, 0, len(accounts))
+		for _, a := range accounts {
+			ids = append(ids, a.ID)
+		}
+		hasPAT := services.HasPATMap(db, ctx, ids)
+		fmt.Println("\n🔐 Account HTTPS Credential Vault Status:")
+		for _, acc := range accounts {
+			status := "not stored"
+			if hasPAT[acc.ID] {
+				if tok, e := services.GetPAT(db, ctx, acc.ID); e == nil {
+					status = "stored (" + services.MaskPAT(tok) + ")"
+				} else {
+					status = "stored (locked)"
+				}
+			}
+			fmt.Printf("  • %-18s %-15s %s\n", acc.Name, acc.Provider, status)
+		}
+		return nil
+	},
 }

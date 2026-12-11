@@ -51,9 +51,11 @@ node_modules/
 
 # Frontend build output
 frontend/dist/
+cmd/GitMultiverse/dist/
 
 # Embedded binaries (copied during build)
-cmd/GitMultiverse/bin/*.exe
+cmd/GitMultiverse/bin/*
+!cmd/GitMultiverse/bin/.gitkeep
 
 
 # Generated icon PNGs (gen_icon.go output)

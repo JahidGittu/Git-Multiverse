@@ -3,9 +3,11 @@ package models
 import (
 	"database/sql/driver"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // User represents a GitMultiverse user
@@ -24,10 +26,17 @@ type User struct {
 	// Relations
 	Accounts        []Account      `json:"accounts,omitempty" gorm:"foreignKey:UserID"`
 	SSHKeys         []SSHKey       `json:"ssh_keys,omitempty" gorm:"foreignKey:UserID"`
-	Patterns        []Pattern      `json:"patterns,omitempty" gorm:"foreignKey:AccountID"`
 	CloneHistory    []CloneHistory `json:"clone_history,omitempty" gorm:"foreignKey:UserID"`
 	AuditLogs       []AuditLog     `json:"audit_logs,omitempty" gorm:"foreignKey:UserID"`
 	TeamMemberships []TeamMember   `json:"team_memberships,omitempty" gorm:"foreignKey:UserID"`
+}
+
+// BeforeCreate ensures a UUID is always assigned for SQLite compatibility.
+func (u *User) BeforeCreate(_ *gorm.DB) error {
+	if u.ID == uuid.Nil {
+		u.ID = uuid.New()
+	}
+	return nil
 }
 
 func (User) TableName() string {
@@ -37,18 +46,27 @@ func (User) TableName() string {
 // MapJSON is a custom type for JSON map storage
 type MapJSON map[string]interface{}
 
-// Scan implements the sql.Scanner interface for MapJSON
+// Scan implements the sql.Scanner interface for MapJSON.
 func (m *MapJSON) Scan(value interface{}) error {
 	if value == nil {
 		*m = make(MapJSON)
 		return nil
 	}
-	bytes, ok := value.([]byte)
-	if !ok {
+	var raw []byte
+	switch v := value.(type) {
+	case []byte:
+		raw = v
+	case string:
+		raw = []byte(v)
+	default:
 		*m = make(MapJSON)
 		return nil
 	}
-	return json.Unmarshal(bytes, m)
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		*m = make(MapJSON)
+		return nil
+	}
+	return json.Unmarshal(raw, m)
 }
 
 // Value implements the driver.Valuer interface for MapJSON

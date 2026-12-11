@@ -26,7 +26,7 @@ Examples:
 
 		if includeKeys && password == "" {
 			var err error
-			password, err = InputString("Encryption password (required for SSH keys):", "", true)
+			password, err = InputPassword("Encryption password (required for SSH keys):", true)
 			if err != nil {
 				if IsInterrupt(err) {
 					fmt.Println("\n  Cancelled.")
@@ -122,6 +122,12 @@ Examples:
 		}
 
 		backup, err := services.LoadBackup(input, password)
+		if err != nil && password == "" {
+			// Prompt masked password if backup appears encrypted
+			if pw, pErr := InputPassword("Backup appears encrypted. Enter decryption password:", true); pErr == nil {
+				backup, err = services.LoadBackup(input, pw)
+			}
+		}
 		if err != nil {
 			return err
 		}

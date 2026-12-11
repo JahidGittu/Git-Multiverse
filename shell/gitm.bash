@@ -21,7 +21,7 @@ fi
 # Completion support
 _gitm_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
-  local cmds="account use rule fix backup restore prompt auth doctor detect scan hook status"
+  local cmds="account use switch rescue whoami repo credential rule fix backup restore prompt auth doctor detect scan hook status ssh-key init clone"
 
   if [ "${COMP_CWORD}" -eq 1 ]; then
     COMPREPLY=($(compgen -W "$cmds" -- "$cur"))

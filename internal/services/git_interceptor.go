@@ -8,13 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -140,151 +142,43 @@ func (gi *GitInterceptor) DetectAccount(url string) (*models.Account, *models.Pa
 	return gi.detectAccountInternal(url)
 }
 
-// detectAccountInternal is the internal implementation
+// detectAccountInternal uses unified pkg/git URL parsing and pkg/detection scoring.
 func (gi *GitInterceptor) detectAccountInternal(url string) (*models.Account, *models.Pattern, float64, error) {
-	// Parse URL to extract components for detection
-	components, err := parseGitURL(url)
-	if err != nil {
-		return nil, nil, 0, err
+	parsed := pkgGit.ParseURL(url)
+	if !parsed.IsValid {
+		return nil, nil, 0, fmt.Errorf("invalid git URL: %s", url)
 	}
 
-	// Get all active accounts
 	var accounts []models.Account
 	result := gi.db.Preload("Patterns").Where("is_active = ?", true).Find(&accounts)
 	if result.Error != nil {
 		return nil, nil, 0, result.Error
 	}
-
 	if len(accounts) == 0 {
 		return nil, nil, 0, ErrNoAccountsConfigured
 	}
 
-	// Find best matching account
-	var bestAccount *models.Account
-	var bestPattern *models.Pattern
-	var bestConfidence float64 = 0
-
-	for _, account := range accounts {
-		for _, pattern := range account.Patterns {
-			if !pattern.IsEnabled {
-				continue
-			}
-
-			confidence := gi.matchPattern(pattern, components)
-			if confidence > bestConfidence {
-				bestConfidence = confidence
-				bestAccount = &account
-				bestPattern = &pattern
-			}
-		}
+	var allPatterns []models.Pattern
+	for _, acc := range accounts {
+		allPatterns = append(allPatterns, acc.Patterns...)
 	}
 
-	// If no pattern matches, use default account
-	if bestAccount == nil {
-		var defaultAccount models.Account
-		result := gi.db.Where("is_default = ? AND is_active = ?", true, true).First(&defaultAccount)
-		if result.Error == nil {
-			bestAccount = &defaultAccount
-			bestConfidence = 0.5
-		} else {
-			// Fallback to first account
-			bestAccount = &accounts[0]
-			bestConfidence = 0.3
-		}
+	detector := detection.NewDetector(allPatterns, accounts)
+	res := detector.Detect(url)
+	if res.Account != nil {
+		return res.Account, res.Pattern, res.Confidence, nil
 	}
 
-	return bestAccount, bestPattern, bestConfidence, nil
+	// Fallback: first default or first active account
+	for i := range accounts {
+		if accounts[i].IsDefault {
+			return &accounts[i], nil, 0.5, nil
+		}
+	}
+	return &accounts[0], nil, 0.3, nil
 }
 
-// parseGitURL parses a git URL and extracts meaningful components
-func parseGitURL(url string) (map[string]string, error) {
-	components := make(map[string]string)
-
-	// Clean URL: remove protocols and user if present for basic domain/path analysis
-	cleanURL := url
-	if strings.Contains(cleanURL, "://") {
-		parts := strings.SplitN(cleanURL, "://", 2)
-		if len(parts) > 1 {
-			cleanURL = parts[1]
-		}
-	}
-	if strings.Contains(cleanURL, "@") {
-		parts := strings.SplitN(cleanURL, "@", 2)
-		if len(parts) > 1 {
-			cleanURL = parts[1]
-		}
-	}
-
-	// Extract domain (handling port numbers)
-	domainRegex := regexp.MustCompile(`^([\w.-]+)(?::\d+)?(?:/|:|$)`)
-	if domainMatch := domainRegex.FindStringSubmatch(cleanURL); domainMatch != nil {
-		components["domain"] = strings.ToLower(domainMatch[1])
-	}
-
-	// Extract organization and repository
-	// Handle scp-like syntax: domain:org/repo.git
-	// Handle URL-like syntax: domain/org/repo.git
-	pathPart := cleanURL
-	if domain, exists := components["domain"]; exists {
-		pathPart = strings.TrimPrefix(pathPart, domain)
-		pathPart = strings.TrimPrefix(pathPart, ":")
-		pathPart = strings.TrimPrefix(pathPart, "/")
-	}
-
-	pathParts := strings.Split(pathPart, "/")
-	if len(pathParts) >= 2 {
-		components["org"] = strings.ToLower(pathParts[0])
-		repoName := pathParts[len(pathParts)-1]
-		components["repo"] = strings.ToLower(strings.TrimSuffix(repoName, ".git"))
-	} else if len(pathParts) == 1 && pathParts[0] != "" {
-		components["repo"] = strings.ToLower(strings.TrimSuffix(pathParts[0], ".git"))
-	}
-
-	// Determine provider
-	if domain, exists := components["domain"]; exists {
-		switch {
-		case strings.Contains(domain, "github"):
-			components["provider"] = models.ProviderGitHub
-		case strings.Contains(domain, "gitlab"):
-			components["provider"] = models.ProviderGitLab
-		case strings.Contains(domain, "bitbucket"):
-			components["provider"] = models.ProviderBitbucket
-		default:
-			components["provider"] = models.ProviderCustom
-		}
-	}
-
-	return components, nil
-}
-
-// matchPattern determines how well a pattern matches the URL components
-func (gi *GitInterceptor) matchPattern(pattern models.Pattern, components map[string]string) float64 {
-	switch pattern.PatternType {
-	case models.PatternTypeDomain:
-		if domain, exists := components["domain"]; exists && strings.Contains(domain, pattern.Pattern) {
-			return 0.9 * (float64(pattern.Priority) / 10.0)
-		}
-	case models.PatternTypeOrg:
-		if org, exists := components["org"]; exists && strings.Contains(org, pattern.Pattern) {
-			return 0.8 * (float64(pattern.Priority) / 10.0)
-		}
-	case models.PatternTypePath:
-		if repo, exists := components["repo"]; exists && strings.Contains(repo, pattern.Pattern) {
-			return 0.7 * (float64(pattern.Priority) / 10.0)
-		}
-	case models.PatternTypeEmail:
-		// Email pattern is used for explicit matches
-		return 0.6 * (float64(pattern.Priority) / 10.0)
-	case models.PatternTypeRegex:
-		if matched, err := regexp.MatchString(pattern.Pattern, components["domain"]+"/"+components["org"]+"/"+components["repo"]); err == nil && matched {
-			return 0.95 * (float64(pattern.Priority) / 10.0)
-		}
-	}
-
-	return 0.0
-}
-
-// executeGitClone runs the actual git clone command
+// executeGitClone runs the actual git clone command using the real git binary
 func (gi *GitInterceptor) executeGitClone(url, targetPath string, otherArgs []string) error {
 	// Build git clone command
 	cmdArgs := []string{"clone"}
@@ -294,7 +188,7 @@ func (gi *GitInterceptor) executeGitClone(url, targetPath string, otherArgs []st
 		cmdArgs = append(cmdArgs, targetPath)
 	}
 
-	cmd := exec.Command("git", cmdArgs...)
+	cmd := exec.Command(resolveRealGitBinary(), cmdArgs...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -307,31 +201,43 @@ func (gi *GitInterceptor) getRepoPath(url, targetPath string) (string, error) {
 		return filepath.Abs(targetPath)
 	}
 
-	// Extract repo name from URL
-	repoName := strings.TrimSuffix(filepath.Base(url), ".git")
-
+	parsed := pkgGit.ParseURL(url)
+	if parsed.IsValid && parsed.Repo != "" {
+		return filepath.Abs(parsed.Repo)
+	}
+	trimmed := strings.TrimSuffix(strings.TrimRight(url, "/"), ".git")
+	repoName := filepath.Base(trimmed)
 	return filepath.Abs(repoName)
 }
 
 // configureGitRepo configures local git config for the repository
 func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Account) error {
-	// Configure user email and name
+	authorName := account.AuthorName()
 	commands := [][]string{
 		{"config", "--local", "user.email", account.Email},
-		{"config", "--local", "user.name", account.Name},
+		{"config", "--local", "user.name", authorName},
 	}
-
-	// Configure signing key if available
-	if account.SSHKeyID != nil {
+	if account.Username != "" {
+		commands = append(commands, []string{"config", "--local", "credential.username", account.Username})
+	}
+	if account.GPGKeyID != "" {
+		commands = append(commands,
+			[]string{"config", "--local", "user.signingkey", account.GPGKeyID},
+			[]string{"config", "--local", "commit.gpgsign", "true"},
+		)
+	} else if account.SSHKeyID != nil {
 		var sshKey models.SSHKey
-		result := gi.db.First(&sshKey, "id = ?", account.SSHKeyID)
-		if result.Error == nil && sshKey.PublicKey != "" {
-			commands = append(commands, []string{"config", "--local", "user.signingkey", sshKey.PublicKey})
+		if gi.db.First(&sshKey, "id = ?", account.SSHKeyID).Error == nil && sshKey.PublicKey != "" {
+			commands = append(commands,
+				[]string{"config", "--local", "gpg.format", "ssh"},
+				[]string{"config", "--local", "user.signingkey", sshKey.PublicKey},
+			)
 		}
 	}
 
+	gitBin := resolveRealGitBinary()
 	for _, cmdArgs := range commands {
-		cmd := exec.Command("git", cmdArgs...)
+		cmd := HiddenCmd(gitBin, cmdArgs...)
 		cmd.Dir = repoPath
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -348,29 +254,24 @@ func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Acco
 
 // logCloneOperation logs the clone operation to the history
 func (gi *GitInterceptor) logCloneOperation(account *models.Account, url string, pattern *models.Pattern, confidence float64, repoPath string) error {
-	// Parse URL components to extract provider and repo name
-	components, err := parseGitURL(url)
-	if err != nil {
-		return err
-	}
+	parsed := pkgGit.ParseURL(url)
 
-	// Helper to create string pointers
 	strPtr := func(s string) *string { return &s }
 	floatPtr := func(f float64) *float64 { return &f }
 
-	// Get actual user ID
 	userRepo := repository.NewUserRepository(gi.db)
 	user, _ := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 
-	// Create clone history entry
 	cloneHistory := models.CloneHistory{
+		ID:                uuid.New(),
 		UserID:            user.ID,
 		AccountID:         &account.ID,
 		URL:               url,
-		RepositoryName:    strPtr(components["repo"]),
-		Provider:          strPtr(components["provider"]),
+		RepositoryName:    strPtr(parsed.Repo),
+		Provider:          strPtr(parsed.Provider),
 		DetectedPatternID: getPatternID(pattern),
 		ConfidenceScore:   floatPtr(confidence),
+		LocalPath:         strPtr(repoPath),
 	}
 
 	result := gi.db.Create(&cloneHistory)
@@ -396,14 +297,45 @@ func getPatternID(pattern *models.Pattern) *uuid.UUID {
 	return nil
 }
 
-// passthroughCommand passes the command to the real git
+// passthroughCommand passes the command to the real git binary, preventing self-recursion.
 func (gi *GitInterceptor) passthroughCommand(args []string) error {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command(resolveRealGitBinary(), args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
 	return cmd.Run()
+}
+
+// resolveRealGitBinary finds the actual system git executable, skipping GitMultiverse shim directories.
+func resolveRealGitBinary() string {
+	selfExe, _ := os.Executable()
+	selfDir := strings.ToLower(filepath.Dir(selfExe))
+	gitName := "git"
+	if runtime.GOOS == "windows" {
+		gitName = "git.exe"
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		cleanDir := strings.ToLower(filepath.Clean(dir))
+		if cleanDir == "" || cleanDir == selfDir || strings.Contains(cleanDir, "gitmultiverse") {
+			continue
+		}
+		candidate := filepath.Join(dir, gitName)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, p := range []string{
+			`C:\Program Files\Git\cmd\git.exe`,
+			`C:\Program Files (x86)\Git\cmd\git.exe`,
+		} {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
+	return "git"
 }
 
 // CloneWithAccount clones a repository using a specific account instead of auto-detecting

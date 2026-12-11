@@ -99,7 +99,7 @@ runs:
           return 1
         }
 
-        while IFS='|' read -r hash name email signed subject; do
+        while IFS=$'\x1f' read -r hash name email signed subject; do
           VIOLATION=""
 
           if ! check_email "$email"; then
@@ -125,7 +125,7 @@ runs:
         print(json.dumps(d))
         " 2>/dev/null || echo "$DETAILS")
           fi
-        done < <(git log "$BASE_REF..HEAD" --format="%H|%an|%ae|%G?|%s" 2>/dev/null || true)
+        done < <(git log "$BASE_REF..HEAD" --format="%H%x1f%an%x1f%ae%x1f%G?%x1f%s" 2>/dev/null || true)
 
         echo "violations=$VIOLATIONS" >> "$GITHUB_OUTPUT"
         echo "details=$DETAILS" >> "$GITHUB_OUTPUT"

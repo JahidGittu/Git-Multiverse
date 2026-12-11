@@ -2,11 +2,13 @@ package config
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -135,18 +137,13 @@ func getJWTSecret() string {
 		return string(data)
 	}
 
-	// Generate new secure secret
-	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*"
-	secretBytes := make([]byte, 64)
-	for i := range secretBytes {
-		b := make([]byte, 1)
-		if _, err := rand.Read(b); err != nil {
-			log.Println("Warning: Could not generate secure random, using fallback")
-			return "gitmultiverse-dev-secret-do-not-use-in-production"
-		}
-		secretBytes[i] = chars[b[0]%byte(len(chars))]
+	// Generate unbiased 256-bit (64 hex chars) cryptographic secret.
+	rawBytes := make([]byte, 32)
+	if _, err := rand.Read(rawBytes); err != nil {
+		log.Println("Warning: Could not generate secure random, using fallback")
+		return "gitmultiverse-dev-secret-do-not-use-in-production"
 	}
-	secret = string(secretBytes)
+	secret = hex.EncodeToString(rawBytes)
 
 	// Save secret for persistence
 	if err := os.MkdirAll(filepath.Dir(secretPath), 0700); err == nil {
@@ -166,10 +163,10 @@ func getDefaultDBPath() string {
 		homeDir = os.TempDir()
 	}
 	dbDir := filepath.Join(homeDir, ".config", "gitmultiverse")
-	if err := os.MkdirAll(dbDir, 0755); err != nil {
+	if err := os.MkdirAll(dbDir, 0700); err != nil {
 		log.Printf("Error creating database directory: %v, using temp", err)
 		dbDir = filepath.Join(os.TempDir(), "gitmultiverse")
-		_ = os.MkdirAll(dbDir, 0755)
+		_ = os.MkdirAll(dbDir, 0700)
 	}
 	return filepath.Join(dbDir, "gitmultiverse.db")
 }
@@ -193,7 +190,11 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 	}
 
 	db, err := gorm.Open(dialector, &gorm.Config{
-		Logger: logger.Default.LogMode(logLevel),
+		Logger: logger.New(log.New(os.Stderr, "\r\n", log.LstdFlags), logger.Config{
+			SlowThreshold:             time.Second,
+			LogLevel:                  logLevel,
+			IgnoreRecordNotFoundError: true,
+		}),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
@@ -296,6 +297,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    display_name TEXT DEFAULT '',
     email TEXT NOT NULL,
     username TEXT NOT NULL,
     provider TEXT DEFAULT 'github',
@@ -309,6 +311,31 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS credentials (
+    id TEXT PRIMARY KEY,
+    account_id TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    username TEXT NOT NULL,
+    encrypted_token TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    token_type TEXT DEFAULT 'pat',
+    scopes TEXT DEFAULT '',
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (account_id) REFERENCES accounts(id),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS system_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    metric TEXT,
+    value REAL,
+    labels TEXT DEFAULT '{}',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS ssh_keys (
@@ -408,11 +435,12 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 	if err := db.Exec(sql).Error; err != nil {
 		return err
 	}
-	// Add gpg_key_id to existing accounts tables (migration for DBs created before this column existed)
-	// Skip if column already exists (idempotent)
-	var exists int
-	if db.Raw("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name='gpg_key_id'").Scan(&exists).Error == nil && exists == 0 {
-		_ = db.Exec("ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''").Error
+	// Add gpg_key_id and display_name to existing accounts tables (idempotent)
+	for _, col := range []string{"gpg_key_id", "display_name"} {
+		var exists int
+		if db.Raw("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name=?", col).Scan(&exists).Error == nil && exists == 0 {
+			_ = db.Exec(fmt.Sprintf("ALTER TABLE accounts ADD COLUMN %s TEXT DEFAULT ''", col)).Error
+		}
 	}
 	return nil
 }

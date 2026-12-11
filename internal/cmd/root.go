@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const Version = "1.4.0"
+var Version = "2.0.0"
 
 var RootCmd = &cobra.Command{
 	Use:   "gitm",
@@ -29,6 +29,7 @@ For more information, visit: https://gitmultiverse.com`,
 		// Interactive main menu when no subcommand provided
 		fmt.Println("\n  🚀 GitMultiverse (↑↓ select, Enter to run)")
 		idx, err := SelectOption("What would you like to do?", []string{
+			"Rescue 403 / Auth Issues",
 			"Manage accounts",
 			"Switch identity (use)",
 			"Detect account for URL",
@@ -52,7 +53,7 @@ For more information, visit: https://gitmultiverse.com`,
 			return err
 		}
 		children := []*cobra.Command{
-			accountCmd, useCmd, detectCmd, cloneCmd, ruleCmd, commitCmd, fixCmd,
+			rescueCmd, accountCmd, useCmd, detectCmd, cloneCmd, ruleCmd, commitCmd, fixCmd,
 			sshKeyCmd, backupCmd, hookCmd, authCmd, statusCmd, doctorCmd,
 		}
 		if idx == len(children) {

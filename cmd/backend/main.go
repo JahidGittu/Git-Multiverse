@@ -70,30 +70,21 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	// API routes
 	apiPrefix := "/api/v1/"
 
-	// Auth routes
+	// Public auth routes
 	mux.HandleFunc(apiPrefix+"auth/register", h.Register)
 	mux.HandleFunc(apiPrefix+"auth/login", h.Login)
-	mux.HandleFunc(apiPrefix+"auth/logout", h.Logout)
-	mux.HandleFunc(apiPrefix+"auth/refresh", h.RefreshToken)
 	mux.HandleFunc(apiPrefix+"auth/guest", h.CreateGuest)
 
-	// Account routes
-	mux.HandleFunc(apiPrefix+"accounts", func(w http.ResponseWriter, r *http.Request) {
-		h.AccountHandler(w, r)
-	})
+	// Protected routes (enforced via AuthMiddleware when APIKey is active)
+	protectedMux := http.NewServeMux()
+	protectedMux.HandleFunc(apiPrefix+"auth/logout", h.Logout)
+	protectedMux.HandleFunc(apiPrefix+"auth/refresh", h.RefreshToken)
+	protectedMux.HandleFunc(apiPrefix+"accounts", h.AccountHandler)
+	protectedMux.HandleFunc(apiPrefix+"ssh-keys", h.SSHKeyHandler)
+	protectedMux.HandleFunc(apiPrefix+"patterns", h.PatternHandler)
+	protectedMux.HandleFunc(apiPrefix+"detect", h.DetectAccount)
 
-	// SSH Key routes
-	mux.HandleFunc(apiPrefix+"ssh-keys", func(w http.ResponseWriter, r *http.Request) {
-		h.SSHKeyHandler(w, r)
-	})
-
-	// Pattern routes
-	mux.HandleFunc(apiPrefix+"patterns", func(w http.ResponseWriter, r *http.Request) {
-		h.PatternHandler(w, r)
-	})
-
-	// Detection routes
-	mux.HandleFunc(apiPrefix+"detect", h.DetectAccount)
+	mux.Handle(apiPrefix, middleware.AuthMiddleware(cfg)(protectedMux))
 
 	// Apply global middleware
 	handler := middleware.Chain(

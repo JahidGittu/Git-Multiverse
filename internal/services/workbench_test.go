@@ -1,0 +1,450 @@
+package services
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/config"
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+func setupTestEnvAndDB(t *testing.T) (*gorm.DB, uuid.UUID, string) {
+	t.Helper()
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tmpHome, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(tmpHome, ".gitconfig.system"))
+
+	dbPath := filepath.Join(tmpHome, "test.db")
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{
+			Driver: "sqlite",
+			DSN:    dbPath,
+		},
+		Security: config.SecurityConfig{
+			JWTSecret: "test-secret",
+			HashCost:  4,
+		},
+	}
+	db, err := config.InitializeDB(cfg)
+	if err != nil {
+		t.Fatalf("InitializeDB: %v", err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	testEmail := "user@test.local"
+	user := models.User{
+		ID:       uuid.New(),
+		Email:    &testEmail,
+		FullName: "Test User",
+		IsGuest:  true,
+		IsActive: true,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	return db, user.ID, tmpHome
+}
+
+func runGitTestCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %s (%v)", args, dir, string(out), err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestEncryption_ED25519AndSaltedPBKDF2(t *testing.T) {
+	_, _, _ = setupTestEnvAndDB(t)
+
+	enc, err := NewEncryptionService("device-secret-key")
+	if err != nil {
+		t.Fatalf("NewEncryptionService: %v", err)
+	}
+
+	privPEM, pubKey, fp, err := enc.GenerateSSHKeyPair("ed25519", 0)
+	if err != nil {
+		t.Fatalf("GenerateSSHKeyPair(ed25519): %v", err)
+	}
+	if !strings.Contains(privPEM, "BEGIN PRIVATE KEY") || !strings.HasPrefix(pubKey, "ssh-ed25519 ") || !strings.HasPrefix(fp, "SHA256:") {
+		t.Fatalf("unexpected generated ed25519 key outputs: pub=%q fp=%q", pubKey, fp)
+	}
+
+	diskPath, err := WriteSSHKeyToDisk("id_ed25519_test", privPEM, pubKey)
+	if err != nil {
+		t.Fatalf("WriteSSHKeyToDisk: %v", err)
+	}
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("expected private key on disk at %s: %v", diskPath, err)
+	}
+
+	salt, err := GenerateRandomSalt()
+	if err != nil || len(salt) != 16 {
+		t.Fatalf("GenerateRandomSalt failed: %v", err)
+	}
+	salted, err := NewSaltedEncryptionService("strong-pass", salt)
+	if err != nil {
+		t.Fatalf("NewSaltedEncryptionService: %v", err)
+	}
+	ct, err := salted.Encrypt("ghp_super_secret_token_123")
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	pt, err := salted.Decrypt(ct)
+	if err != nil || pt != "ghp_super_secret_token_123" {
+		t.Fatalf("Decrypt mismatch: got %q err=%v", pt, err)
+	}
+}
+
+func TestCredentialStore_EncryptResolveNamespaceAndPattern(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	accA := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "JahidGittu",
+		Email:    "jahid@example.com",
+		Username: "JahidGittu",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}
+	accB := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "codegittu",
+		Email:    "codegittu@example.com",
+		Username: "codegittu",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}
+	if err := db.Create(&accA).Error; err != nil {
+		t.Fatalf("create accA: %v", err)
+	}
+	if err := db.Create(&accB).Error; err != nil {
+		t.Fatalf("create accB: %v", err)
+	}
+
+	// Org pattern for PTTABD mapped to JahidGittu
+	if err := db.Create(&models.Pattern{
+		ID:          uuid.New(),
+		AccountID:   accA.ID,
+		PatternType: models.PatternTypeOrg,
+		Pattern:     "pttabd",
+		Priority:    9,
+		IsEnabled:   true,
+	}).Error; err != nil {
+		t.Fatalf("create pattern: %v", err)
+	}
+
+	if err := StorePAT(db, ctx, userID, accA.ID, "github", "JahidGittu", "ghp_token_jahid", "pat"); err != nil {
+		t.Fatalf("StorePAT accA: %v", err)
+	}
+	if err := StorePAT(db, ctx, userID, accB.ID, "github", "codegittu", "ghp_token_code", "pat"); err != nil {
+		t.Fatalf("StorePAT accB: %v", err)
+	}
+
+	gotA, err := GetPAT(db, ctx, accA.ID)
+	if err != nil || gotA != "ghp_token_jahid" {
+		t.Fatalf("GetPAT mismatch: %q %v", gotA, err)
+	}
+	if !HasPAT(db, ctx, accA.ID) {
+		t.Fatal("HasPAT expected true")
+	}
+
+	// Wire format round-trip
+	wire := FormatGitCredentialStream(map[string]string{
+		"protocol": "https",
+		"host":     "github.com",
+		"path":     "PTTABD/repo.git",
+	})
+	parsed, err := ParseGitCredentialStream(strings.NewReader(wire))
+	if err != nil || parsed["host"] != "github.com" || parsed["path"] != "PTTABD/repo.git" {
+		t.Fatalf("ParseGitCredentialStream mismatch: %+v %v", parsed, err)
+	}
+
+	// Repo 1: matches PTTABD org pattern even though no namespace set
+	repoOrg := filepath.Join(tmpHome, "repo-org")
+	runGitTestCmd(t, "", "init", repoOrg)
+	u, sec, resolvedAcc, err := ResolveCredentialForURL(db, ctx, userID, "github.com", "PTTABD/Module-7.git", repoOrg)
+	if err != nil || u != "JahidGittu" || sec != "ghp_token_jahid" || resolvedAcc.ID != accA.ID {
+		t.Fatalf("org resolution failed: u=%q sec=%q err=%v", u, sec, err)
+	}
+
+	// Repo 2: explicitly bound to codegittu via credential.namespace
+	repoCode := filepath.Join(tmpHome, "repo-code")
+	runGitTestCmd(t, "", "init", repoCode)
+	runGitTestCmd(t, repoCode, "config", "--local", "credential.namespace", "gitmultiverse:codegittu")
+	u2, sec2, resolvedAcc2, err := ResolveCredentialForURL(db, ctx, userID, "github.com", "PTTABD/other.git", repoCode)
+	if err != nil || u2 != "codegittu" || sec2 != "ghp_token_code" || resolvedAcc2.ID != accB.ID {
+		t.Fatalf("namespace override resolution failed: u=%q sec=%q err=%v", u2, sec2, err)
+	}
+
+	if err := DeletePAT(db, ctx, accB.ID); err != nil {
+		t.Fatalf("DeletePAT: %v", err)
+	}
+	if HasPAT(db, ctx, accB.ID) {
+		t.Fatal("HasPAT expected false after DeletePAT")
+	}
+}
+
+func TestCommitFixer_RootAndMultiCommit(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	repo := filepath.Join(tmpHome, "fixer-repo")
+	runGitTestCmd(t, "", "init", repo)
+
+	// Commit 1 (root) & Commit 2 with wrong email
+	runGitTestCmd(t, repo, "config", "--local", "user.name", "Your Name")
+	runGitTestCmd(t, repo, "config", "--local", "user.email", "wrong@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repo, "add", ".")
+	runGitTestCmd(t, repo, "commit", "-m", "initial root commit")
+
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("two\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repo, "add", ".")
+	runGitTestCmd(t, repo, "commit", "-m", "second commit")
+
+	// Switch repo identity to target
+	runGitTestCmd(t, repo, "config", "--local", "user.name", "Jahid Hossen")
+	runGitTestCmd(t, repo, "config", "--local", "user.email", "jahid@example.com")
+
+	mismatched, err := FindMismatchedCommits(repo, 20)
+	if err != nil {
+		t.Fatalf("FindMismatchedCommits: %v", err)
+	}
+	if len(mismatched) != 2 {
+		t.Fatalf("expected 2 mismatched commits, got %d", len(mismatched))
+	}
+
+	fixed, err := FixMismatchedCommits(repo, "Jahid Hossen", "jahid@example.com", 20)
+	if err != nil {
+		t.Fatalf("FixMismatchedCommits: %v", err)
+	}
+	if fixed != 2 {
+		t.Fatalf("expected 2 fixed commits, got %d", fixed)
+	}
+
+	remaining, err := FindMismatchedCommits(repo, 20)
+	if err != nil {
+		t.Fatalf("FindMismatchedCommits after fix: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 remaining mismatched commits, got %d", len(remaining))
+	}
+}
+
+func TestRescue_InspectAndFixes(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	// Create Responsive/index.html and mistakenly init inside Responsive/images
+	parentDir := filepath.Join(tmpHome, "Responsive")
+	imagesDir := filepath.Join(parentDir, "images")
+	if err := os.MkdirAll(imagesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentDir, "index.html"), []byte("<h1>Hi</h1>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imagesDir, "hero.png"), []byte("img"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, "", "init", imagesDir)
+	runGitTestCmd(t, imagesDir, "config", "--local", "user.name", "Your Name")
+	runGitTestCmd(t, imagesDir, "config", "--local", "user.email", "your.email@example.com")
+	runGitTestCmd(t, imagesDir, "remote", "add", "origin", "https://github.com/PTTABD/Grid-Practice.git")
+	runGitTestCmd(t, "", "config", "--global", "user.name", "JahidGittu")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "jahid@example.com")
+
+	if err := db.Create(&models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "JahidGittu",
+		Email:    "jahid@example.com",
+		Username: "JahidGittu",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	errSample := "remote: Permission to PTTABD/Grid-Practice.git denied to codegittu.\nfatal: unable to access: The requested URL returned error: 403"
+	insp, err := AnalyzeAndDiagnoseError(db, ctx, userID, imagesDir, errSample)
+	if err != nil {
+		t.Fatalf("AnalyzeAndDiagnoseError: %v", err)
+	}
+	if !insp.WrongFolder.Detected {
+		t.Fatal("expected WrongFolder.Detected to be true for images/ subfolder")
+	}
+
+	foundIDs := map[string]bool{}
+	for _, iss := range insp.Issues {
+		foundIDs[iss.ID] = true
+	}
+	if !foundIDs["error-403-wrong-transport-user"] {
+		t.Fatalf("expected 403 transport diagnosis, got issues: %+v", insp.Issues)
+	}
+	if !foundIDs["local-placeholder-override"] {
+		t.Fatalf("expected local placeholder diagnosis, got issues: %+v", insp.Issues)
+	}
+
+	// Fix 1: unset local placeholder override
+	res1, err := ApplyRescueFix(db, ctx, userID, imagesDir, "unset-local-identity", nil)
+	if err != nil || !res1.Success {
+		t.Fatalf("unset-local-identity failed: %v", err)
+	}
+	if res1.UpdatedInspection.EffectiveEmail != "jahid@example.com" {
+		t.Fatalf("expected effective email jahid@example.com after unset, got %q", res1.UpdatedInspection.EffectiveEmail)
+	}
+
+	// Fix 2: move .git up to Responsive/
+	res2, err := ApplyRescueFix(db, ctx, userID, imagesDir, "move-repo-up", nil)
+	if err != nil || !res2.Success {
+		t.Fatalf("move-repo-up failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parentDir, ".git")); err != nil {
+		t.Fatalf("expected .git moved to %s: %v", parentDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(imagesDir, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("expected old .git in %s to be moved", imagesDir)
+	}
+}
+
+func TestUninstallCleanup_RemovesManagedPreservesPersonal(t *testing.T) {
+	db, _, tmpHome := setupTestEnvAndDB(t)
+
+	// Ensure DB handle is closed before deleting ~/.config/gitmultiverse
+	if sqlDB, err := db.DB(); err == nil {
+		_ = sqlDB.Close()
+	}
+
+	// Personal settings that MUST survive uninstall
+	runGitTestCmd(t, "", "config", "--global", "user.name", "Real User")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "real@example.com")
+	runGitTestCmd(t, "", "config", "--global", "--add", "credential.helper", "manager")
+	runGitTestCmd(t, "", "config", "--global", "includeIf.gitdir/i:C:/KeepMe/.path", filepath.ToSlash(filepath.Join(tmpHome, ".gitconfig-keep")))
+
+	// GitMultiverse-managed git config entries that MUST be removed
+	runGitTestCmd(t, "", "config", "--global", "--add", "credential.helper", "!gitm credential")
+	runGitTestCmd(t, "", "config", "--global", "credential.namespace", "gitmultiverse:work")
+	runGitTestCmd(t, "", "config", "--global", "gitmultiverse.account", "work")
+
+	profilesDir := filepath.Join(tmpHome, ".config", "gitmultiverse", "profiles")
+	if err := os.MkdirAll(profilesDir, 0755); err != nil {
+		t.Fatalf("mkdir profiles: %v", err)
+	}
+	profileFile := filepath.Join(profilesDir, "work.gitconfig")
+	if err := os.WriteFile(profileFile, []byte("[user]\n\tname = Work\n"), 0644); err != nil {
+		t.Fatalf("write profile: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(tmpHome, ".config", "gitmultiverse", "gitmultiverse.db"), []byte("db"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpHome, ".config", "gitmultiverse", ".jwt_secret"), []byte("sec"), 0600)
+	runGitTestCmd(t, "", "config", "--global", "includeIf.gitdir/i:C:/WorkRepos/.path", filepath.ToSlash(profileFile))
+
+	if err := InstallGlobalPreCommitHook(); err != nil {
+		t.Fatalf("InstallGlobalPreCommitHook: %v", err)
+	}
+
+	// ~/.ssh/config with both managed and adjacent manual Host blocks
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatalf("mkdir .ssh: %v", err)
+	}
+	sshConfig := "# GitMultiverse: github.com-work\n" +
+		"Host github.com-work\n" +
+		"  HostName github.com\n" +
+		"  User git\n" +
+		"  IdentityFile ~/.ssh/id_work\n" +
+		"  IdentitiesOnly yes\n" +
+		"Host myserver\n" +
+		"  HostName 10.0.0.5\n" +
+		"  User admin\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(sshConfig), 0600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+
+	// PowerShell profile + .bashrc
+	psDir := filepath.Join(tmpHome, "Documents", "WindowsPowerShell")
+	_ = os.MkdirAll(psDir, 0755)
+	psProfile := filepath.Join(psDir, "Microsoft.PowerShell_profile.ps1")
+	_ = os.WriteFile(psProfile, []byte("$env:MY_VAR = \"keep\"\n\n# GitMultiverse prompt\n$env:PATH = \"C:\\GitMultiverse\\bin;$env:PATH\"; gitm prompt --install powershell | Invoke-Expression\n"), 0644)
+
+	bashrc := filepath.Join(tmpHome, ".bashrc")
+	_ = os.WriteFile(bashrc, []byte("alias ll='ls -la'\n\nexport PATH=\"/tmp/gitmultiverse/bin:$PATH\" # GitMultiverse\n"), 0644)
+
+	res := CleanupGitMultiverseArtifacts()
+	if len(res.RemainingPaths) > 0 {
+		t.Fatalf("expected clean config removal, remaining: %v", res.RemainingPaths)
+	}
+
+	// Verify ~/.config/gitmultiverse deleted
+	if _, err := os.Stat(filepath.Join(tmpHome, ".config", "gitmultiverse")); !os.IsNotExist(err) {
+		t.Fatalf("expected ~/.config/gitmultiverse to be removed")
+	}
+
+	// Verify personal Git identity preserved
+	if got := runGitTestCmd(t, "", "config", "--global", "user.email"); got != "real@example.com" {
+		t.Fatalf("expected personal user.email preserved, got %q", got)
+	}
+
+	// Verify credential.helper kept manager but dropped gitm credential
+	helpers := runGitTestCmd(t, "", "config", "--global", "--get-all", "credential.helper")
+	if !strings.Contains(helpers, "manager") || strings.Contains(helpers, "gitm credential") {
+		t.Fatalf("unexpected credential.helper after cleanup: %q", helpers)
+	}
+
+	// Verify global list has no profiles/work.gitconfig, no gitmultiverse.account, no credential.namespace, but keeps .gitconfig-keep
+	globalList := runGitTestCmd(t, "", "config", "--global", "--list")
+	if strings.Contains(globalList, "work.gitconfig") ||
+		strings.Contains(globalList, "gitmultiverse.account") ||
+		strings.Contains(globalList, "gitmultiverse:work") ||
+		strings.Contains(globalList, "core.hookspath") {
+		t.Fatalf("managed entries leaked in global git config:\n%s", globalList)
+	}
+	if !strings.Contains(globalList, ".gitconfig-keep") {
+		t.Fatalf("expected manual includeIf .gitconfig-keep preserved:\n%s", globalList)
+	}
+
+	// Verify SSH config
+	sshAfterBytes, err := os.ReadFile(filepath.Join(sshDir, "config"))
+	if err != nil {
+		t.Fatalf("read ssh config after cleanup: %v", err)
+	}
+	sshAfter := string(sshAfterBytes)
+	if strings.Contains(sshAfter, "github.com-work") || strings.Contains(sshAfter, "# GitMultiverse:") {
+		t.Fatalf("managed SSH block remained:\n%s", sshAfter)
+	}
+	if !strings.Contains(sshAfter, "Host myserver") || !strings.Contains(sshAfter, "10.0.0.5") {
+		t.Fatalf("personal SSH block was damaged:\n%s", sshAfter)
+	}
+
+	// Verify shell profiles
+	psAfterBytes, _ := os.ReadFile(psProfile)
+	if strings.Contains(string(psAfterBytes), "GitMultiverse") || !strings.Contains(string(psAfterBytes), "MY_VAR") {
+		t.Fatalf("PowerShell profile cleanup wrong:\n%s", string(psAfterBytes))
+	}
+	bashAfterBytes, _ := os.ReadFile(bashrc)
+	if strings.Contains(string(bashAfterBytes), "GitMultiverse") || !strings.Contains(string(bashAfterBytes), "alias ll") {
+		t.Fatalf(".bashrc cleanup wrong:\n%s", string(bashAfterBytes))
+	}
+}

@@ -143,11 +143,18 @@ Examples:
 			return fmt.Errorf("failed to save SSH key: %w", err)
 		}
 
+		diskPath, writeErr := services.WriteSSHKeyToDisk(name, privateKey, sshKey.PublicKey)
+
 		fmt.Println("\n✅ SSH key generated successfully!")
 		fmt.Println("\n📋 Key Details:")
 		fmt.Printf("   Name:        %s\n", name)
 		fmt.Printf("   Type:        %s\n", keyType)
 		fmt.Printf("   Fingerprint: %s\n", fingerprint)
+		if writeErr == nil {
+			fmt.Printf("   Disk Path:   %s\n", diskPath)
+		} else {
+			fmt.Printf("   Disk Write:  ⚠️  %v\n", writeErr)
+		}
 		fmt.Println("\n🔑 Public Key:")
 		fmt.Println(publicKey)
 		fmt.Println("\n💡 Add this public key to your Git provider:")

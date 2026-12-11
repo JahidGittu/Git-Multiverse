@@ -1,32 +1,32 @@
-//go:build windows
-// +build windows
-
 package main
 
 import (
 	"embed"
 	"fmt"
-	"log"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
-	"unsafe"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/cmd"
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/installer"
-	"github.com/gitmultiverse/gitmultiverse/internal/ui"
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"gorm.io/gorm"
 )
+
+//go:embed all:dist
+var frontendAssets embed.FS
 
 //go:embed bin/*
 var embeddedBinaries embed.FS
 
 const (
 	appName    = "GitMultiverse"
-	appVersion = "1.4.0"
+	appVersion = "2.0.0"
 )
 
 var (
@@ -35,18 +35,17 @@ var (
 )
 
 func main() {
-	// Recover from panics and show error (app is built with -H=windowsgui, so no console)
 	defer func() {
 		if r := recover(); r != nil {
-			showFatalError(fmt.Sprintf("GitMultiverse crashed: %v", r))
+			platformShowFatalError(fmt.Sprintf("GitMultiverse crashed: %v", r))
 			os.Exit(1)
 		}
 	}()
-	// --uninstall: run uninstall wizard first (no db needed)
+
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
 		if arg == "--uninstall" || arg == "-uninstall" || arg == "/uninstall" {
-			installer.RunUninstaller()
+			platformRunUninstaller()
 			return
 		}
 	}
@@ -55,51 +54,37 @@ func main() {
 	cfg = config.NewConfig()
 	db, err = config.InitializeDB(cfg)
 	if err != nil {
-		showFatalError(fmt.Sprintf("Database initialization failed: %v", err))
+		platformShowFatalError(fmt.Sprintf("Database initialization failed: %v", err))
 		os.Exit(1)
 	}
 
-	// --setup or -setup: run installer wizard even if already installed (reinstall/repair)
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
 		if arg == "--setup" || arg == "-setup" || arg == "/setup" {
-			installer.RunInstaller(db, embeddedBinaries, appVersion)
+			platformRunInstaller(db, embeddedBinaries, appVersion)
 			return
 		}
 	}
 
-	// CLI mode: any other arguments run the gitm CLI
+	// CLI mode: delegate commands unless explicitly launching desktop window
 	if len(os.Args) > 1 {
-		runCLI()
+		first := strings.ToLower(os.Args[1])
+		if first != "--gui" && first != "--workbench" {
+			runCLI()
+			return
+		}
+		runGUI(!platformIsAlreadyInstalled())
 		return
 	}
 
-	// Show wizard when running from setup location (bin\, downloads) - not from installed Program Files
-	// This ensures bin\GitMultiverse.exe always shows the installer wizard
-	if isRunningFromSetupLocation() || !isAlreadyInstalled() {
-		installer.RunInstaller(db, embeddedBinaries, appVersion)
+	// No arguments: if launched from Downloads/bin/uninstalled setup exe on Windows, run the installer wizard.
+	// When launched from installed Desktop shortcut (or Unix desktop), open the Desktop Software directly.
+	if platformShouldAutoRunInstallerOnLaunch() {
+		platformRunInstaller(db, embeddedBinaries, appVersion)
 		return
 	}
 
-	// Normal launch: run GUI (from Program Files install or desktop shortcut)
-	runGUI()
-}
-
-func isRunningFromSetupLocation() bool {
-	exe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	dir := filepath.Dir(exe)
-	base := filepath.Base(dir)
-	// Running from bin\, or from a non-install path (not Program Files\GitMultiverse)
-	return base == "bin" || strings.ToLower(base) != "gitmultiverse"
-}
-
-func isAlreadyInstalled() bool {
-	targetPath := `C:\Program Files\GitMultiverse\GitMultiverse.exe`
-	_, err := os.Stat(targetPath)
-	return err == nil
+	runGUI(!platformIsAlreadyInstalled())
 }
 
 func runCLI() {
@@ -109,27 +94,42 @@ func runCLI() {
 	}
 }
 
-func runGUI() {
-	if err := ui.RunApp(db, cfg); err != nil {
-		showFatalError(fmt.Sprintf("Failed to start: %v", err))
+func runGUI(showSetupBanner bool) {
+	app := NewApp(db, cfg, showSetupBanner)
+	err := wails.Run(&options.App{
+		Title:            "GitMultiverse",
+		Width:            1240,
+		Height:           800,
+		MinWidth:         960,
+		MinHeight:        640,
+		Frameless:        runtime.GOOS == "windows",
+		BackgroundColour: &options.RGBA{R: 13, G: 16, B: 23, A: 1},
+		AssetServer: &assetserver.Options{
+			Assets: frontendAssets,
+		},
+		OnStartup: app.startup,
+		Bind: []interface{}{
+			app,
+		},
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			Theme:                windows.Dark,
+		},
+		Mac: &mac.Options{
+			TitleBar: mac.TitleBarHiddenInset(),
+			About: &mac.AboutInfo{
+				Title:   "GitMultiverse",
+				Message: "Cross-Platform Multi-Account Git Identity & Transport Manager",
+			},
+		},
+		Linux: &linux.Options{
+			ProgramName:      "GitMultiverse",
+			WebviewGpuPolicy: linux.WebviewGpuPolicyOnDemand,
+		},
+	})
+	if err != nil {
+		platformShowFatalError(fmt.Sprintf("Failed to start GitMultiverse: %v", err))
 		os.Exit(1)
 	}
-}
-
-// showFatalError displays an error to the user (Windows GUI has no console).
-func showFatalError(msg string) {
-	log.Print(msg)
-	if runtime.GOOS == "windows" {
-		// Use MessageBox when built with windowsgui
-		showMessageBox(msg)
-	}
-}
-
-func showMessageBox(msg string) {
-	// Use syscall to show MessageBox - avoids importing walk (which might fail)
-	user32 := syscall.NewLazyDLL("user32.dll")
-	msgBox := user32.NewProc("MessageBoxW")
-	msgPtr, _ := syscall.UTF16PtrFromString(msg)
-	titlePtr, _ := syscall.UTF16PtrFromString("GitMultiverse Error")
-	msgBox.Call(0, uintptr(unsafe.Pointer(msgPtr)), uintptr(unsafe.Pointer(titlePtr)), 0x10) // MB_OK | MB_ICONERROR
 }

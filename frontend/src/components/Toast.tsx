@@ -1,4 +1,5 @@
 import { useEffect, useState, createContext, useContext, useCallback } from 'react';
+import { CheckCircle2, XCircle, AlertTriangle, Info, X } from 'lucide-react';
 
 interface ToastItem {
   id: number;
@@ -23,7 +24,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const toast = useCallback((message: string, type: ToastItem['type'] = 'info') => {
     const id = nextId++;
-    setToasts((prev) => [...prev, { id, message, type }]);
+    setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
   }, []);
 
   const remove = useCallback((id: number) => {
@@ -33,7 +34,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 pointer-events-none">
+      <div className="fixed bottom-10 right-5 z-[100] flex flex-col gap-2 pointer-events-none max-w-sm">
         {toasts.map((t) => (
           <ToastNotification key={t.id} item={t} onDone={() => remove(t.id)} />
         ))}
@@ -47,38 +48,40 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
 
   useEffect(() => {
     const timer = setTimeout(() => setLeaving(true), 3500);
-    const removeTimer = setTimeout(onDone, 4000);
+    const removeTimer = setTimeout(onDone, 3850);
     return () => {
       clearTimeout(timer);
       clearTimeout(removeTimer);
     };
   }, [onDone]);
 
-  const colors = {
-    success: 'border-brand-success bg-brand-success/10 text-brand-success',
-    error: 'border-brand-error bg-brand-error/10 text-brand-error',
-    warning: 'border-brand-warning bg-brand-warning/10 text-brand-warning',
-    info: 'border-brand-info bg-brand-info/10 text-brand-info',
+  const styles = {
+    success: 'border-emerald-500/30 bg-[#101816] text-emerald-300',
+    error: 'border-red-500/30 bg-[#191114] text-red-300',
+    warning: 'border-amber-500/30 bg-[#181510] text-amber-300',
+    info: 'border-indigo-500/30 bg-[#111520] text-indigo-200',
   };
 
-  const icons = {
-    success: 'M9 12l2 2 4-4',
-    error: 'M18 6L6 18M6 6l12 12',
-    warning: 'M12 9v4m0 4h.01',
-    info: 'M12 16v-4m0-4h.01',
-  };
+  const Icon =
+    item.type === 'success'
+      ? CheckCircle2
+      : item.type === 'error'
+      ? XCircle
+      : item.type === 'warning'
+      ? AlertTriangle
+      : Info;
 
   return (
     <div
-      className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg border
-        ${colors[item.type]}
-        ${leaving ? 'opacity-0 translate-x-4' : 'opacity-100 translate-x-0'}
-        transition-all duration-300 slide-right shadow-lg min-w-[280px]`}
+      className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-2xl transition-all duration-200 ${
+        styles[item.type]
+      } ${leaving ? 'opacity-0 translate-y-2' : 'opacity-100 translate-y-0'}`}
     >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-        <path d={icons[item.type]} />
-      </svg>
-      <span className="text-sm font-medium">{item.message}</span>
+      <Icon className="w-4 h-4 shrink-0 mt-0.5" />
+      <span className="text-xs leading-relaxed text-app-text flex-1">{item.message}</span>
+      <button onClick={onDone} className="text-app-dim hover:text-app-text ml-1">
+        <X className="w-3.5 h-3.5" />
+      </button>
     </div>
   );
 }

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -84,7 +85,16 @@ Examples:
 			fmt.Print(account.Name)
 			return nil
 		case "json":
-			fmt.Printf(`{"account":"%s","email":"%s","name":"%s"}`+"\n", account.Name, account.Email, account.Name)
+			b, _ := json.Marshal(struct {
+				Account string `json:"account"`
+				Email   string `json:"email"`
+				Name    string `json:"name"`
+			}{
+				Account: account.Name,
+				Email:   account.Email,
+				Name:    account.AuthorName(),
+			})
+			fmt.Println(string(b))
 			return nil
 		}
 

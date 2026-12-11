@@ -2,12 +2,15 @@ export interface Account {
   id: string;
   user_id: string;
   name: string;
+  display_name: string;
   email: string;
   username: string;
   provider: string;
   account_type: string;
   ssh_key_id: string | null;
   gpg_key_id: string;
+  has_token: boolean;
+  is_active: boolean;
   is_default: boolean;
   settings: Record<string, unknown>;
   last_used: string | null;
@@ -17,6 +20,7 @@ export interface Account {
 
 export interface CreateAccountInput {
   name: string;
+  display_name?: string;
   email: string;
   username: string;
   provider: string;
@@ -29,10 +33,12 @@ export interface CreateAccountInput {
 
 export interface UpdateAccountInput {
   name?: string;
+  display_name?: string;
   email?: string;
   username?: string;
   provider?: string;
   account_type?: string;
+  gpg_key_id?: string;
   is_default?: boolean;
 }
 
@@ -76,7 +82,10 @@ export interface DashboardStats {
   gitVersion: string;
   cliAvailable: boolean;
   isInstalled: boolean;
+  credentialHelperActive: boolean;
+  globalHookInstalled: boolean;
   activeAccount: string;
+  activeEmail: string;
   recentClones: CloneEntry[];
   accountsByType: Record<string, number>;
 }
@@ -87,6 +96,7 @@ export interface CloneEntry {
   repositoryName: string;
   provider: string;
   accountName: string;
+  localPath?: string;
   confidence: number;
   createdAt: string;
 }
@@ -103,13 +113,117 @@ export interface RepoScanResult {
   userName: string;
   userEmail: string;
   accountName: string;
+  namespace?: string;
   status: string;
   hasIssue: boolean;
+  issueReason?: string;
+}
+
+export interface ConfigScopeEntry {
+  key: string;
+  value: string;
+  scope: 'local' | 'includeIf' | 'global' | 'system' | 'worktree' | string;
+  origin: string;
+  overriddenBy?: string;
+}
+
+export interface RemoteAnalysis {
+  name: string;
+  url: string;
+  protocol: string;
+  host: string;
+  owner: string;
+  repo: string;
+  expectedAccount?: string;
+  expectedEmail?: string;
+  authMechanism: string;
+  conflictingRule?: string;
+}
+
+export interface WrongFolderWarning {
+  detected: boolean;
+  currentRepoRoot?: string;
+  suggestedParent?: string;
+  reason?: string;
+}
+
+export interface RescueDiagnosis {
+  id: string;
+  severity: 'critical' | 'warning' | 'info' | string;
+  title: string;
+  rootCause: string;
+  explanation: string;
+  fixId: string;
+  fixLabel: string;
+  fixCommand: string;
+  params?: Record<string, string>;
+}
+
+export interface RepoConfigInspection {
+  repoPath: string;
+  isGitRepo: boolean;
+  wrongFolder: WrongFolderWarning;
+  effectiveName: string;
+  effectiveEmail: string;
+  effectiveNamespace: string;
+  effectiveCredUsername: string;
+  activeAccount: string;
+  matchedAccount: string;
+  waterfall: ConfigScopeEntry[];
+  remotes: RemoteAnalysis[];
+  credentialHelpers: string[];
+  useHttpPath: boolean;
+  osCachedCredentials: string[];
+  hooksInstalled: boolean;
+  globalHookInstalled: boolean;
+  issues: RescueDiagnosis[];
+}
+
+export interface RescueFixResult {
+  fixId: string;
+  success: boolean;
+  summary: string;
+  actionsTaken: string[];
+  updatedInspection?: RepoConfigInspection;
+}
+
+export interface RepoStatusOverview {
+  name: string;
+  email: string;
+  account: string;
+  namespace: string;
+  credentialHelperActive: boolean;
+  useHttpPath: boolean;
+  globalHookInstalled: boolean;
+  rulesCount: number;
+  accountsCount: number;
+  inspection?: RepoConfigInspection;
+}
+
+export interface CredentialStatusInfo {
+  accountId: string;
+  hasToken: boolean;
+  masked: string;
+}
+
+export interface HookStatusResult {
+  repoInstalled: boolean;
+  globalInstalled: boolean;
+  repoPath: string;
+}
+
+export interface BackupActionResult {
+  path: string;
+  accountsCount: number;
+  patternsCount: number;
+  rulesCount: number;
+  sshKeysCount: number;
+  encrypted: boolean;
 }
 
 export interface DiagnosticResult {
   name: string;
-  status: string;
+  status: 'pass' | 'warn' | 'fail' | 'info' | string;
   message: string;
   severity: string;
   canAutoFix: boolean;
@@ -168,11 +282,16 @@ export interface DirectoryRule {
 
 export interface SwitchResult {
   account: string;
+  displayName: string;
   email: string;
   scope: string;
   sshKey: string;
+  sshHostAlias?: string;
   gpgKey: string;
   directory: string;
+  credentialHelperConfigured: boolean;
+  hasStoredToken: boolean;
+  warnings?: string[];
 }
 
 export interface MismatchedCommit {
@@ -185,12 +304,12 @@ export interface MismatchedCommit {
   expectedEmail: string;
 }
 
-export interface BackupData {
-  version: string;
-  createdAt: string;
-  accounts: { name: string; email: string; provider: string }[];
-  patterns: { accountName: string; patternType: string; pattern: string }[];
-  rules: DirectoryRule[];
+export interface DeviceCodeResponse {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
 }
 
 export interface OAuthImportResult {
@@ -199,17 +318,6 @@ export interface OAuthImportResult {
   orgsImported: string[];
   emails: string[];
   sshKeysFound: number;
-}
-
-export interface StatusInfo {
-  identity: string;
-  email: string;
-  scope: string;
-  sshKeysLoaded: number;
-  gpgKey: string;
-  rulesCount: number;
-  accountsCount: number;
-  gitVersion: string;
 }
 
 export interface CommitInfo {
@@ -231,24 +339,28 @@ export interface ReauthorResult {
   forcePushHint: boolean;
 }
 
-export const PROVIDERS = [
-  { value: 'github', label: 'GitHub', icon: 'GH' },
-  { value: 'gitlab', label: 'GitLab', icon: 'GL' },
-  { value: 'bitbucket', label: 'Bitbucket', icon: 'BB' },
-  { value: 'gitea', label: 'Gitea', icon: 'GT' },
-  { value: 'custom', label: 'Custom', icon: 'CU' },
-] as const;
+export type WorkbenchTabKind =
+  | 'welcome'
+  | 'repo'
+  | 'accounts'
+  | 'commits'
+  | 'rules'
+  | 'clone'
+  | 'hooks'
+  | 'settings';
 
-export const ACCOUNT_TYPES = [
-  { value: 'personal', label: 'Personal' },
-  { value: 'work', label: 'Work' },
-  { value: 'shared', label: 'Shared' },
-] as const;
+export interface WorkbenchTab {
+  id: string;
+  kind: WorkbenchTabKind;
+  title: string;
+  subtitle?: string;
+  repoPath?: string;
+}
 
-export const PATTERN_TYPES = [
-  { value: 'domain', label: 'Domain' },
-  { value: 'org', label: 'Organization' },
-  { value: 'path', label: 'Path' },
-  { value: 'regex', label: 'Regex' },
-  { value: 'email', label: 'Email' },
-] as const;
+export interface OutputLogEntry {
+  id: string;
+  ts: string;
+  level: 'info' | 'ok' | 'warn' | 'err';
+  source: string;
+  message: string;
+}

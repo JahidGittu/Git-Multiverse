@@ -1,0 +1,895 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// ConfigScopeEntry represents a single effective entry in the Git configuration precedence waterfall.
+type ConfigScopeEntry struct {
+	Key          string `json:"key"`
+	Value        string `json:"value"`
+	Scope        string `json:"scope"`
+	Origin       string `json:"origin"`
+	OverriddenBy string `json:"overriddenBy,omitempty"`
+}
+
+// RemoteAnalysis summarizes remote protocol, owner/repo, and auth routing health.
+type RemoteAnalysis struct {
+	Name            string `json:"name"`
+	URL             string `json:"url"`
+	Protocol        string `json:"protocol"`
+	Host            string `json:"host"`
+	Owner           string `json:"owner"`
+	Repo            string `json:"repo"`
+	ExpectedAccount string `json:"expectedAccount,omitempty"`
+	ExpectedEmail   string `json:"expectedEmail,omitempty"`
+	AuthMechanism   string `json:"authMechanism"`
+	ConflictingRule string `json:"conflictingRule,omitempty"`
+}
+
+// WrongFolderWarning flags git init run inside an asset/child subfolder rather than parent project.
+type WrongFolderWarning struct {
+	Detected        bool   `json:"detected"`
+	CurrentRepoRoot string `json:"currentRepoRoot,omitempty"`
+	SuggestedParent string `json:"suggestedParent,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+// RescueDiagnosis describes a detected issue and provides an automated fix action.
+type RescueDiagnosis struct {
+	ID          string            `json:"id"`
+	Severity    string            `json:"severity"` // critical, warning, info
+	Title       string            `json:"title"`
+	RootCause   string            `json:"rootCause"`
+	Explanation string            `json:"explanation"`
+	FixID       string            `json:"fixId"`
+	FixLabel    string            `json:"fixLabel"`
+	FixCommand  string            `json:"fixCommand"`
+	Params      map[string]string `json:"params,omitempty"`
+}
+
+// RepoConfigInspection captures the full Precedence Waterfall and Transport Auth Matrix for a repo.
+type RepoConfigInspection struct {
+	RepoPath              string              `json:"repoPath"`
+	IsGitRepo             bool                `json:"isGitRepo"`
+	WrongFolder           WrongFolderWarning  `json:"wrongFolder"`
+	EffectiveName         string              `json:"effectiveName"`
+	EffectiveEmail        string              `json:"effectiveEmail"`
+	EffectiveNamespace    string              `json:"effectiveNamespace"`
+	EffectiveCredUsername string              `json:"effectiveCredUsername"`
+	ActiveAccount         string              `json:"activeAccount"`
+	MatchedAccount        string              `json:"matchedAccount"`
+	Waterfall             []ConfigScopeEntry  `json:"waterfall"`
+	Remotes               []RemoteAnalysis    `json:"remotes"`
+	CredentialHelpers     []string            `json:"credentialHelpers"`
+	UseHttpPath           bool                `json:"useHttpPath"`
+	OSCachedCredentials   []string            `json:"osCachedCredentials"`
+	HooksInstalled        bool                `json:"hooksInstalled"`
+	GlobalHookInstalled   bool                `json:"globalHookInstalled"`
+	Issues                []RescueDiagnosis   `json:"issues"`
+}
+
+// RescueFixResult describes actions taken when applying an automated rescue fix.
+type RescueFixResult struct {
+	FixID             string                `json:"fixId"`
+	Success           bool                  `json:"success"`
+	Summary           string                `json:"summary"`
+	ActionsTaken      []string              `json:"actionsTaken"`
+	UpdatedInspection *RepoConfigInspection `json:"updatedInspection,omitempty"`
+}
+
+var (
+	reDenied403 = regexp.MustCompile(`(?i)Permission to\s+([^\s]+)\s+denied to\s+([^\s\.]+)`)
+	reErr403    = regexp.MustCompile(`(?i)(?:error:\s*403|403\s+Forbidden|unable to access)`)
+)
+
+// InspectRepoConfig runs Git config provenance inspection and transport auth diagnostics.
+func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath string) (*RepoConfigInspection, error) {
+	if repoPath == "" {
+		if wd, err := os.Getwd(); err == nil {
+			repoPath = wd
+		}
+	}
+	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		absPath = repoPath
+	}
+
+	out := &RepoConfigInspection{
+		RepoPath:            absPath,
+		GlobalHookInstalled: IsGlobalHookInstalled(),
+		Waterfall:           []ConfigScopeEntry{},
+		Remotes:             []RemoteAnalysis{},
+		CredentialHelpers:   []string{},
+		OSCachedCredentials: []string{},
+		Issues:              []RescueDiagnosis{},
+	}
+
+	// Resolve git repository root if inside a repo
+	topCmd := HiddenCmd("git", "-C", absPath, "rev-parse", "--show-toplevel")
+	if topOut, err := topCmd.Output(); err == nil {
+		out.IsGitRepo = true
+		out.RepoPath = filepath.Clean(strings.TrimSpace(string(topOut)))
+		out.HooksInstalled = IsRepoHookInstalled(out.RepoPath)
+	}
+
+	// Load accounts for pattern and identity matching
+	var accounts []models.Account
+	if db != nil {
+		var resolvedUID = userID
+		if resolvedUID == uuid.Nil {
+			userRepo := repository.NewUserRepository(db)
+			if u, err := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User"); err == nil && u != nil {
+				resolvedUID = u.ID
+			}
+		}
+		if resolvedUID != uuid.Nil {
+			_ = db.WithContext(ctx).Preload("Patterns").Preload("SSHKey").Where("user_id = ?", resolvedUID).Find(&accounts).Error
+		}
+	}
+
+	var accountIDs []uuid.UUID
+	for _, a := range accounts {
+		accountIDs = append(accountIDs, a.ID)
+	}
+	hasPATMap := HasPATMap(db, ctx, accountIDs)
+
+	// Parse full config waterfall via git config --show-origin --show-scope --list
+	cfgArgs := []string{"config", "--show-origin", "--show-scope", "--list"}
+	if out.IsGitRepo {
+		cfgArgs = append([]string{"-C", out.RepoPath}, cfgArgs...)
+	}
+	if rawCfg, err := HiddenCmd("git", cfgArgs...).Output(); err == nil {
+		parseConfigWaterfall(string(rawCfg), out)
+	}
+
+	dirForQuery := ""
+	if out.IsGitRepo {
+		dirForQuery = out.RepoPath
+	}
+	out.EffectiveName = readGitConfigValue(dirForQuery, "user.name")
+	out.EffectiveEmail = readGitConfigValue(dirForQuery, "user.email")
+	out.EffectiveNamespace = readGitConfigValue(dirForQuery, "credential.namespace")
+	out.EffectiveCredUsername = readGitConfigValue(dirForQuery, "credential.username")
+	out.UseHttpPath = strings.EqualFold(readGitConfigValue(dirForQuery, "credential.useHttpPath"), "true")
+
+	// Resolve ActiveAccount
+	nsName := strings.TrimPrefix(out.EffectiveNamespace, "gitmultiverse:")
+	acctHint := readGitConfigValue(dirForQuery, "gitmultiverse.account")
+	if acctHint != "" {
+		nsName = acctHint
+	}
+	for i := range accounts {
+		a := &accounts[i]
+		if (nsName != "" && strings.EqualFold(a.Name, nsName)) ||
+			(out.EffectiveEmail != "" && strings.EqualFold(a.Email, out.EffectiveEmail)) {
+			out.ActiveAccount = a.Name
+			break
+		}
+	}
+
+	// Detect wrong-folder git init
+	if out.IsGitRepo {
+		out.WrongFolder = detectWrongFolderInit(out.RepoPath)
+		if out.WrongFolder.Detected {
+			out.Issues = append(out.Issues, RescueDiagnosis{
+				ID:          "wrong-folder-init",
+				Severity:    "warning",
+				Title:       "Git initialized inside a subfolder (" + filepath.Base(out.RepoPath) + ")",
+				RootCause:   out.WrongFolder.Reason,
+				Explanation: "Only files inside " + filepath.Base(out.RepoPath) + " are tracked; parent project files like index.html/src will be left out.",
+				FixID:       "move-repo-up",
+				FixLabel:    "Move .git up to parent folder (" + filepath.Base(out.WrongFolder.SuggestedParent) + ")",
+				FixCommand:  fmt.Sprintf("gitm repo move-up --path \"%s\"", out.RepoPath),
+			})
+		}
+	}
+
+	// Check local override vs global/includeIf
+	detectWaterfallOverrides(out, accounts)
+
+	// Probe OS cached credentials (names only, no secret output)
+	out.OSCachedCredentials = probeOSCredentialTargets()
+
+	// Analyze remotes + insteadOf rules + transport auth compatibility
+	analyzeRemotes(out, accounts, hasPATMap)
+
+	// Check credential helper health for HTTPS push
+	detectCredentialHelperRisks(out, accounts, hasPATMap)
+
+	return out, nil
+}
+
+func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var insteadOfRules []string
+
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		// Format: <scope>\t<origin>\t<key>=<value>
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		scope := strings.TrimSpace(parts[0])
+		origin := strings.TrimPrefix(strings.TrimSpace(parts[1]), "file:")
+		kv := strings.SplitN(parts[2], "=", 2)
+		key := kv[0]
+		val := ""
+		if len(kv) == 2 {
+			val = kv[1]
+		}
+
+		// Distinguish includeIf profile files inside global scope
+		effectiveScope := scope
+		if scope == "global" && strings.Contains(strings.ToLower(origin), "gitmultiverse") {
+			effectiveScope = "includeIf"
+		}
+
+		lowerKey := strings.ToLower(key)
+		switch {
+		case lowerKey == "user.name" || lowerKey == "user.email" ||
+			lowerKey == "credential.username" || lowerKey == "credential.namespace" ||
+			lowerKey == "credential.usehttppath" || lowerKey == "credential.helper" ||
+			lowerKey == "gitmultiverse.account" || strings.HasPrefix(lowerKey, "remote.origin.url") ||
+			strings.HasPrefix(lowerKey, "includeif.") || strings.Contains(lowerKey, ".insteadof"):
+			out.Waterfall = append(out.Waterfall, ConfigScopeEntry{
+				Key:    key,
+				Value:  val,
+				Scope:  effectiveScope,
+				Origin: origin,
+			})
+		}
+
+		if lowerKey == "credential.helper" && val != "" {
+			out.CredentialHelpers = append(out.CredentialHelpers, val)
+		}
+		if strings.HasPrefix(lowerKey, "url.") && strings.HasSuffix(lowerKey, ".insteadof") {
+			insteadOfRules = append(insteadOfRules, fmt.Sprintf("%s -> %s", val, strings.TrimSuffix(strings.TrimPrefix(key, "url."), ".insteadof")))
+		}
+	}
+
+	// Mark overridden entries when both local and global/includeIf set the same user.* key
+	localKeys := make(map[string]string)
+	for _, entry := range out.Waterfall {
+		if entry.Scope == "local" {
+			localKeys[strings.ToLower(entry.Key)] = entry.Value
+		}
+	}
+	for i := range out.Waterfall {
+		e := &out.Waterfall[i]
+		if e.Scope != "local" {
+			if lv, ok := localKeys[strings.ToLower(e.Key)]; ok {
+				e.OverriddenBy = fmt.Sprintf("local (%s)", lv)
+			}
+		}
+	}
+
+	_ = insteadOfRules
+}
+
+func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Account) {
+	var localEmail, localName, globalEmail, includeIfEmail string
+	for _, e := range out.Waterfall {
+		switch strings.ToLower(e.Key) {
+		case "user.email":
+			switch e.Scope {
+			case "local":
+				localEmail = e.Value
+			case "includeIf":
+				includeIfEmail = e.Value
+			case "global":
+				globalEmail = e.Value
+			}
+		case "user.name":
+			if e.Scope == "local" {
+				localName = e.Value
+			}
+		}
+	}
+
+	isPlaceholder := strings.Contains(strings.ToLower(localName), "your name") ||
+		strings.Contains(strings.ToLower(localEmail), "your.email@") ||
+		strings.Contains(strings.ToLower(localEmail), "example.com")
+
+	if isPlaceholder {
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "local-placeholder-override",
+			Severity:    "critical",
+			Title:       fmt.Sprintf("Local placeholder identity ('%s <%s>') overrides global profile", localName, localEmail),
+			RootCause:   "Placeholder git config values in .git/config override your ~/.gitconfig and includeIf rules.",
+			Explanation: "Unsetting local user.name and user.email lets your global or directory-matched profile take effect immediately.",
+			FixID:       "unset-local-identity",
+			FixLabel:    "Unset local placeholder overrides",
+			FixCommand:  "git config --unset user.name && git config --unset user.email",
+		})
+	} else if localEmail != "" && (includeIfEmail != "" && !strings.EqualFold(localEmail, includeIfEmail)) {
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "local-shadows-includeif",
+			Severity:    "warning",
+			Title:       fmt.Sprintf("Local config (%s) overrides directory rule (%s)", localEmail, includeIfEmail),
+			RootCause:   "Repository .git/config sits at highest precedence above includeIf.",
+			Explanation: "If you want your directory rule (" + includeIfEmail + ") to govern this folder automatically, unset the local keys.",
+			FixID:       "unset-local-identity",
+			FixLabel:    "Remove local override so includeIf takes effect",
+			FixCommand:  "git config --unset user.name && git config --unset user.email",
+		})
+	} else if out.EffectiveEmail == "" {
+		suggested := ""
+		if len(accounts) > 0 {
+			suggested = accounts[0].Name
+			for _, a := range accounts {
+				if a.IsDefault {
+					suggested = a.Name
+					break
+				}
+			}
+		}
+		if suggested != "" {
+			out.Issues = append(out.Issues, RescueDiagnosis{
+				ID:          "missing-identity",
+				Severity:    "critical",
+				Title:       "No Git author identity configured for this repository",
+				RootCause:   "Neither local nor global user.email is set.",
+				Explanation: "Commits will fail with 'Author identity unknown' until an identity is bound.",
+				FixID:       "bind-account-https",
+				FixLabel:    "Bind account '" + suggested + "' to this repo",
+				FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested),
+				Params:      map[string]string{"account": suggested},
+			})
+		}
+	}
+	_ = globalEmail
+}
+
+func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
+	base := strings.ToLower(filepath.Base(repoRoot))
+	assetDirs := map[string]bool{
+		"images": true, "img": true, "assets": true, "css": true, "styles": true,
+		"js": true, "scripts": true, "fonts": true, "media": true, "icons": true,
+		"static": true, "public": true, "resources": true,
+	}
+	parent := filepath.Dir(repoRoot)
+	if parent == "" || parent == repoRoot {
+		return WrongFolderWarning{}
+	}
+	// Parent already has .git -> intentional submodule/nested repo? Do not flag.
+	if _, err := os.Stat(filepath.Join(parent, ".git")); err == nil {
+		return WrongFolderWarning{}
+	}
+
+	parentMarkers := []string{"index.html", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "style.css", "README.md"}
+	parentHasProjectFiles := false
+	for _, m := range parentMarkers {
+		if _, err := os.Stat(filepath.Join(parent, m)); err == nil {
+			parentHasProjectFiles = true
+			break
+		}
+	}
+
+	if assetDirs[base] && parentHasProjectFiles {
+		return WrongFolderWarning{
+			Detected:        true,
+			CurrentRepoRoot: repoRoot,
+			SuggestedParent: parent,
+			Reason:          fmt.Sprintf("Repository was initialized inside asset folder '%s/', while parent '%s/' contains project files and has no .git.", filepath.Base(repoRoot), filepath.Base(parent)),
+		}
+	}
+	if assetDirs[base] {
+		return WrongFolderWarning{
+			Detected:        true,
+			CurrentRepoRoot: repoRoot,
+			SuggestedParent: parent,
+			Reason:          fmt.Sprintf("Repository .git lives inside '%s/' instead of parent folder '%s/'.", filepath.Base(repoRoot), filepath.Base(parent)),
+		}
+	}
+	return WrongFolderWarning{}
+}
+
+func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool) {
+	if !out.IsGitRepo {
+		return
+	}
+	rawRemotes, err := runGitInDir(out.RepoPath, "remote", "-v")
+	if err != nil {
+		return
+	}
+
+	var allPatterns []models.Pattern
+	for _, a := range accounts {
+		allPatterns = append(allPatterns, a.Patterns...)
+	}
+	det := detection.NewDetector(allPatterns, accounts)
+
+	// Extract configured insteadOf rules from waterfall
+	type insteadOf struct {
+		prefix string
+		target string
+	}
+	var insteadRules []insteadOf
+	for _, e := range out.Waterfall {
+		lk := strings.ToLower(e.Key)
+		if strings.HasPrefix(lk, "url.") && strings.HasSuffix(lk, ".insteadof") && e.Value != "" {
+			insteadRules = append(insteadRules, insteadOf{
+				prefix: e.Value,
+				target: strings.TrimSuffix(strings.TrimPrefix(e.Key, "url."), ".insteadof"),
+			})
+		}
+	}
+
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(rawRemotes, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name, rawURL := fields[0], fields[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+
+		parsed := pkgGit.ParseURL(rawURL)
+		ra := RemoteAnalysis{
+			Name:     name,
+			URL:      rawURL,
+			Protocol: parsed.Protocol,
+			Host:     parsed.Host,
+			Owner:    parsed.Owner,
+			Repo:     parsed.Repo,
+		}
+
+		// Check if any global insteadOf rule misses an org URL like PTTABD when another owner is rewritten
+		for _, r := range insteadRules {
+			if strings.HasPrefix(rawURL, r.prefix) {
+				ra.ConflictingRule = fmt.Sprintf("Matched global rewrite: %s -> %s", r.prefix, r.target)
+				break
+			}
+			if ra.Protocol == "https" && strings.Contains(strings.ToLower(r.prefix), "github.com/") && !strings.HasPrefix(rawURL, r.prefix) {
+				ra.ConflictingRule = fmt.Sprintf("Global rule '%s' -> '%s' does not match '%s/%s', falling back to cached HTTPS credentials", r.prefix, r.target, ra.Owner, ra.Repo)
+			}
+		}
+
+		if res := det.Detect(rawURL); res != nil && res.Account != nil {
+			ra.ExpectedAccount = res.Account.Name
+			ra.ExpectedEmail = res.Account.Email
+			if out.MatchedAccount == "" {
+				out.MatchedAccount = res.Account.Name
+			}
+		}
+
+		switch ra.Protocol {
+		case "ssh":
+			if strings.Contains(ra.Host, "-") {
+				ra.AuthMechanism = "ssh-identities-only"
+			} else {
+				ra.AuthMechanism = "ssh-default"
+			}
+		case "https", "http":
+			joinedHelpers := strings.Join(out.CredentialHelpers, ",")
+			if strings.Contains(joinedHelpers, "gitm credential") {
+				ra.AuthMechanism = "gitm-credential"
+			} else if strings.Contains(strings.ToLower(joinedHelpers), "manager") || len(out.OSCachedCredentials) > 0 {
+				ra.AuthMechanism = "windows-gcm"
+			} else {
+				ra.AuthMechanism = "none"
+			}
+		default:
+			ra.AuthMechanism = "unknown"
+		}
+
+		out.Remotes = append(out.Remotes, ra)
+	}
+}
+
+func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool) {
+	hasHTTPSRemote := false
+	for _, r := range out.Remotes {
+		if r.Protocol == "https" || r.Protocol == "http" {
+			hasHTTPSRemote = true
+			if r.ConflictingRule != "" && strings.Contains(r.ConflictingRule, "falling back to cached HTTPS credentials") {
+				out.Issues = append(out.Issues, RescueDiagnosis{
+					ID:          "insteadof-bypass-" + r.Name,
+					Severity:    "warning",
+					Title:       "Org URL bypasses personal insteadOf SSH rewrite",
+					RootCause:   r.ConflictingRule,
+					Explanation: fmt.Sprintf("Because remote '%s' points to org '%s', Git falls back to cached HTTPS credentials (which may be signed in to a different GitHub user!).", r.Name, r.Owner),
+					FixID:       "enable-gitm-credential",
+					FixLabel:    "Route HTTPS auth through GitMultiverse + enable useHttpPath",
+					FixCommand:  "git config --global --replace-all credential.helper \"!gitm credential\" && git config --global credential.useHttpPath true",
+				})
+			}
+		}
+	}
+
+	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
+	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && len(accounts) > 1 {
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "multi-account-https-risk",
+			Severity:    "warning",
+			Title:       "HTTPS push lacks multi-account isolation (403 risk)",
+			RootCause:   "You have multiple accounts configured, but Git credential.helper is not using GitMultiverse's scoped credential helper.",
+			Explanation: "OS credential managers cache one global login for github.com; pushing to an org or secondary account will return 403 Permission Denied.",
+			FixID:       "enable-gitm-credential",
+			FixLabel:    "Enable !gitm credential helper & useHttpPath=true",
+			FixCommand:  "git config --global --replace-all credential.helper \"!gitm credential\" && git config --global credential.useHttpPath true",
+		})
+	} else if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") && !out.UseHttpPath {
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "usehttppath-disabled",
+			Severity:    "warning",
+			Title:       "credential.useHttpPath is disabled",
+			RootCause:   "Without credential.useHttpPath=true, Git omits repository owner/path when asking the credential helper.",
+			Explanation: "Org repos (e.g. PTTABD vs personal) cannot be distinguished cleanly until useHttpPath=true is set.",
+			FixID:       "enable-gitm-credential",
+			FixLabel:    "Enable credential.useHttpPath=true",
+			FixCommand:  "git config --global credential.useHttpPath true",
+		})
+	}
+
+	// Warn if HTTPS remote uses gitm credential helper but matched/active account lacks a stored token
+	if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") {
+		targetName := out.ActiveAccount
+		if targetName == "" {
+			targetName = out.MatchedAccount
+		}
+		for _, a := range accounts {
+			if targetName != "" && strings.EqualFold(a.Name, targetName) && !hasPAT[a.ID] {
+				out.Issues = append(out.Issues, RescueDiagnosis{
+					ID:          "missing-pat-for-https",
+					Severity:    "warning",
+					Title:       fmt.Sprintf("Account '%s' has no stored PAT/OAuth token for HTTPS push", a.Name),
+					RootCause:   "gitm credential helper is enabled, but no token is stored in the local credential vault for this account.",
+					Explanation: "Store a Personal Access Token or authenticate via Device Flow OAuth so HTTPS pushes succeed automatically.",
+					FixID:       "switch-remote-ssh",
+					FixLabel:    "Or switch remote URL to SSH",
+					FixCommand:  fmt.Sprintf("gitm account credential set %s  (or switch remote to SSH)", a.Name),
+					Params:      map[string]string{"account": a.Name},
+				})
+				break
+			}
+		}
+	}
+
+	if hasHTTPSRemote && len(out.OSCachedCredentials) > 0 && !strings.Contains(joinedHelpers, "gitm credential") {
+		target := out.OSCachedCredentials[0]
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "os-cached-credential",
+			Severity:    "info",
+			Title:       "Cached OS GitHub credential detected: " + target,
+			RootCause:   "A cached OS credential entry overrides account switching unless GitMultiverse credential helper or SSH alias is active.",
+			Explanation: "Clearing this cached entry or enabling !gitm credential stops Git from authenticating as the wrong GitHub user.",
+			FixID:       "clear-os-credential",
+			FixLabel:    "Clear cached credential (" + target + ")",
+			FixCommand:  "cmdkey /delete:" + target,
+			Params:      map[string]string{"target": target},
+		})
+	}
+}
+
+func probeOSCredentialTargets() []string {
+	var targets []string
+	if runtime.GOOS == "windows" {
+		out, err := HiddenCmd("cmdkey", "/list").Output()
+		if err != nil {
+			return targets
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			lower := strings.ToLower(line)
+			if strings.Contains(lower, "target:") &&
+				(strings.Contains(lower, "github.com") || strings.Contains(lower, "gitlab.com") || strings.Contains(lower, "bitbucket.org")) {
+				idx := strings.IndexByte(line, ':')
+				if idx >= 0 {
+					t := strings.TrimSpace(line[idx+1:])
+					// Trim Windows cmdkey label prefix like "LegacyGeneric:target=git:https://github.com"
+					if eq := strings.Index(strings.ToLower(t), "target="); eq >= 0 {
+						t = strings.TrimSpace(t[eq+7:])
+					}
+					if t != "" {
+						targets = append(targets, t)
+					}
+				}
+			}
+		}
+	}
+	return targets
+}
+
+// AnalyzeAndDiagnoseError combines live repo inspection with pasted terminal Git error output (403, publickey, typo, etc.).
+func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath, errText string) (*RepoConfigInspection, error) {
+	insp, err := InspectRepoConfig(db, ctx, userID, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(errText)
+	if trimmed == "" {
+		return insp, nil
+	}
+
+	if m := reDenied403.FindStringSubmatch(trimmed); len(m) == 3 {
+		deniedRepo, deniedUser := m[1], m[2]
+		var targetAccount string
+		var targetHasSSH bool
+
+		// Load accounts to recommend the right target account
+		if db != nil {
+			var accounts []models.Account
+			q := db.WithContext(ctx).Preload("SSHKey")
+			if userID != uuid.Nil {
+				q = q.Where("user_id = ?", userID)
+			}
+			_ = q.Find(&accounts).Error
+			for _, a := range accounts {
+				if !strings.EqualFold(a.Username, deniedUser) && !strings.EqualFold(a.Name, deniedUser) {
+					targetAccount = a.Name
+					targetHasSSH = a.SSHKey != nil
+					break
+				}
+			}
+		}
+
+		rootCause := fmt.Sprintf("Git authenticated HTTPS push to '%s' as cached user '%s' instead of an account with write permission.", deniedRepo, deniedUser)
+		fixID := "enable-gitm-credential"
+		fixLabel := "Switch push transport to GitMultiverse credential isolation"
+		fixCmd := "gitm credential isolation + switch account"
+		params := map[string]string{"clearCached": "true"}
+		if targetAccount != "" {
+			params["account"] = targetAccount
+			if targetHasSSH {
+				fixID = "switch-remote-ssh"
+				fixLabel = fmt.Sprintf("Switch origin to isolated SSH alias & bind '%s'", targetAccount)
+				fixCmd = fmt.Sprintf("gitm switch \"%s\" && rewrite remote to SSH", targetAccount)
+			} else {
+				fixID = "bind-account-https"
+				fixLabel = fmt.Sprintf("Bind repo to '%s', enable !gitm credential & clear cached %s login", targetAccount, deniedUser)
+				fixCmd = fmt.Sprintf("gitm switch \"%s\" --scope local", targetAccount)
+			}
+		}
+
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-403-wrong-transport-user",
+			Severity:    "critical",
+			Title:       fmt.Sprintf("HTTP 403 Push Denied: Authenticated as '%s' on '%s'", deniedUser, deniedRepo),
+			RootCause:   rootCause,
+			Explanation: "Setting user.name/user.email only changes commit metadata — NOT HTTP push auth. Clear or isolate cached credentials and bind a token or SSH key for the authorized account.",
+			FixID:       fixID,
+			FixLabel:    fixLabel,
+			FixCommand:  fixCmd,
+			Params:      params,
+		}}, insp.Issues...)
+	} else if reErr403.MatchString(trimmed) {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-403-generic",
+			Severity:    "critical",
+			Title:       "HTTP 403 Authentication / Permission Error",
+			RootCause:   "Remote rejected push credentials or token lacks repo/org write scope (or SSO authorization).",
+			Explanation: "Verify the account bound to this repository has a stored token or isolated SSH key, and has collaborator/write access on the remote repository.",
+			FixID:       "enable-gitm-credential",
+			FixLabel:    "Enable GitMultiverse credential helper & clear stale cache",
+			FixCommand:  "gitm switch <authorized-account>",
+			Params:      map[string]string{"clearCached": "true"},
+		}}, insp.Issues...)
+	}
+
+	if strings.Contains(trimmed, "Author identity unknown") || strings.Contains(trimmed, "Please tell me who you are") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-missing-author",
+			Severity:    "critical",
+			Title:       "Git refused commit: Author identity unknown",
+			RootCause:   "user.name and user.email are unset in the effective Git config.",
+			Explanation: "Bind a GitMultiverse account locally or globally before committing.",
+			FixID:       "bind-account-https",
+			FixLabel:    "Bind default account identity",
+			FixCommand:  "gitm switch <account>",
+		}}, insp.Issues...)
+	}
+
+	if strings.Contains(trimmed, "Permission denied (publickey)") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-ssh-publickey",
+			Severity:    "critical",
+			Title:       "SSH Permission denied (publickey)",
+			RootCause:   "OpenSSH offered either no key or the wrong account's SSH key (without IdentitiesOnly yes).",
+			Explanation: "Bind your account's SSH key with an isolated SSH Host alias and ensure the public key is uploaded to your Git provider.",
+			FixID:       "switch-remote-ssh",
+			FixLabel:    "Configure isolated SSH Host alias (IdentitiesOnly yes)",
+			FixCommand:  "gitm ssh add && update ~/.ssh/config",
+		}}, insp.Issues...)
+	}
+
+	return insp, nil
+}
+
+// ApplyRescueFix applies a specific automated fix and re-inspects the repository.
+func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath, fixID string, params map[string]string) (*RescueFixResult, error) {
+	if repoPath == "" {
+		if wd, err := os.Getwd(); err == nil {
+			repoPath = wd
+		}
+	}
+	absPath, _ := filepath.Abs(repoPath)
+	res := &RescueFixResult{
+		FixID:        fixID,
+		ActionsTaken: []string{},
+	}
+
+	switch fixID {
+	case "unset-local-identity":
+		_, _ = runGitCombinedInDir(absPath, "config", "--local", "--unset-all", "user.name")
+		_, _ = runGitCombinedInDir(absPath, "config", "--local", "--unset-all", "user.email")
+		res.ActionsTaken = append(res.ActionsTaken, "Unset local user.name and user.email overrides in "+absPath)
+		res.Summary = "Removed local overrides so global / includeIf rules apply."
+
+	case "enable-gitm-credential":
+		if err := fixGitCredentialHelper(); err != nil {
+			return nil, err
+		}
+		res.ActionsTaken = append(res.ActionsTaken, "Configured global credential.helper = !gitm credential and credential.useHttpPath = true")
+		if params != nil && params["clearCached"] == "true" {
+			clearWindowsCredentials("", "", "github")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached global github.com Windows credential")
+		}
+		res.Summary = "Enabled scoped GitMultiverse credential isolation."
+
+	case "clear-os-credential":
+		target := ""
+		if params != nil {
+			target = params["target"]
+		}
+		if runtime.GOOS == "windows" && target != "" {
+			if out, err := HiddenCmd("cmdkey", "/delete:"+target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("cmdkey delete %s failed: %s (%w)", target, strings.TrimSpace(string(out)), err)
+			}
+			res.ActionsTaken = append(res.ActionsTaken, "Deleted Windows credential "+target)
+		} else {
+			clearGitCredentialsForAccount("", "", "github")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached OS credentials for GitHub")
+		}
+		res.Summary = "Cleared cached OS credentials."
+
+	case "bind-account-https":
+		accountName := ""
+		if params != nil {
+			accountName = params["account"]
+		}
+		if accountName == "" && db != nil {
+			var acc models.Account
+			if db.WithContext(ctx).Where("user_id = ?", userID).Order("is_default DESC").First(&acc).Error == nil {
+				accountName = acc.Name
+			}
+		}
+		if accountName == "" {
+			return nil, fmt.Errorf("no account specified and no default account exists")
+		}
+		if _, err := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath); err != nil {
+			return nil, err
+		}
+		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Bound account '%s' locally (user.name/email + credential.namespace)", accountName))
+		if err := fixGitCredentialHelper(); err == nil {
+			res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + credential.useHttpPath=true")
+		}
+		if params != nil && params["clearCached"] == "true" {
+			clearWindowsCredentials("", "", "github")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global github.com credential")
+		}
+		res.Summary = "Bound repo transport & author identity to " + accountName
+
+	case "switch-remote-ssh":
+		accountName := ""
+		if params != nil {
+			accountName = params["account"]
+		}
+		remoteName := "origin"
+		if params != nil && params["remote"] != "" {
+			remoteName = params["remote"]
+		}
+		currentURL := readGitConfigValue(absPath, "remote."+remoteName+".url")
+		if currentURL == "" {
+			return nil, fmt.Errorf("no remote '%s' configured in %s", remoteName, absPath)
+		}
+		sshAlias := ""
+		if accountName != "" && db != nil {
+			if sr, err := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath); err == nil {
+				sshAlias = sr.SSHHostAlias
+				res.ActionsTaken = append(res.ActionsTaken, "Switched profile to "+accountName)
+			}
+		}
+		newURL, err := RewriteRemoteToSSH(currentURL, sshAlias)
+		if err != nil {
+			return nil, err
+		}
+		if out, err := runGitCombinedInDir(absPath, "remote", "set-url", remoteName, newURL); err != nil {
+			return nil, fmt.Errorf("failed to update remote URL: %s (%w)", out, err)
+		}
+		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Rewrote remote '%s' to %s", remoteName, newURL))
+		res.Summary = "Switched push remote to isolated SSH transport."
+
+	case "move-repo-up":
+		newRoot, err := MoveRepoRootUp(absPath)
+		if err != nil {
+			return nil, err
+		}
+		absPath = newRoot
+		res.ActionsTaken = append(res.ActionsTaken, "Moved .git repository root up to "+newRoot)
+		res.Summary = "Moved repository root up to " + filepath.Base(newRoot)
+
+	case "install-hook":
+		if err := InstallRepoPreCommitHook(absPath); err != nil {
+			return nil, err
+		}
+		res.ActionsTaken = append(res.ActionsTaken, "Installed GitMultiverse pre-commit hook")
+		res.Summary = "Installed pre-commit identity guard."
+
+	default:
+		return nil, fmt.Errorf("unknown rescue fix ID: %s", fixID)
+	}
+
+	res.Success = true
+	if updated, err := InspectRepoConfig(db, ctx, userID, absPath); err == nil {
+		res.UpdatedInspection = updated
+	}
+	return res, nil
+}
+
+// UnsetRepoConfig removes a specific key from local or global git config.
+func UnsetRepoConfig(repoPath, scope, key string) error {
+	if key == "" {
+		return fmt.Errorf("config key is required")
+	}
+	if scope == "global" {
+		if out, err := HiddenCmd("git", "config", "--global", "--unset-all", key).CombinedOutput(); err != nil {
+			return fmt.Errorf("unset global %s: %s (%w)", key, strings.TrimSpace(string(out)), err)
+		}
+		return nil
+	}
+	if repoPath == "" {
+		repoPath = "."
+	}
+	if out, err := runGitCombinedInDir(repoPath, "config", "--local", "--unset-all", key); err != nil {
+		return fmt.Errorf("unset local %s: %s (%w)", key, out, err)
+	}
+	return nil
+}
+
+// MoveRepoRootUp safely relocates <repoPath>/.git into its parent folder without deleting any files.
+func MoveRepoRootUp(repoPath string) (string, error) {
+	if repoPath == "" {
+		return "", fmt.Errorf("repository path is required")
+	}
+	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", err
+	}
+	srcGit := filepath.Join(absPath, ".git")
+	st, err := os.Stat(srcGit)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("no .git directory found inside %s", absPath)
+	}
+	parent := filepath.Dir(absPath)
+	if parent == "" || parent == absPath {
+		return "", fmt.Errorf("repository %s is already at filesystem root", absPath)
+	}
+	dstGit := filepath.Join(parent, ".git")
+	if _, err := os.Stat(dstGit); err == nil {
+		return "", fmt.Errorf("parent directory %s already contains a .git directory", parent)
+	}
+	if err := os.Rename(srcGit, dstGit); err != nil {
+		return "", fmt.Errorf("move .git up to %s: %w", parent, err)
+	}
+	return parent, nil
+}

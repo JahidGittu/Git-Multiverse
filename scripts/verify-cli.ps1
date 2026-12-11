@@ -55,7 +55,7 @@ Test-Step "gitm account add (test-e2e)" {
     & $gitm account add --name test-e2e --email "e2e@test.local" --username e2euser --provider github 2>&1 | Out-Null
 }
 Test-Step "gitm account list (contains test-e2e)" {
-    $out = & $gitm account list 2>&1
+    $out = (& $gitm account list 2>&1) | Out-String
     if ($out -notmatch "test-e2e") { throw "test-e2e account not found in list" }
 }
 
@@ -77,7 +77,7 @@ Test-Step "gitm rule add" {
     & $gitm rule add --dir $testDir --account test-e2e 2>&1 | Out-Null
 }
 Test-Step "gitm rule list" {
-    $out = & $gitm rule list 2>&1
+    $out = (& $gitm rule list 2>&1) | Out-String
     if ($out -notmatch "gitmultiverse-e2e-rule|test-e2e") { throw "rule not found in list" }
 }
 Test-Step "gitm rule remove" {
@@ -92,15 +92,21 @@ Test-Step "gitm backup" {
     if (!(Test-Path $backupFile)) { throw "backup file not created" }
 }
 Test-Step "gitm restore" {
-    & $gitm restore --input $backupFile 2>&1 | Out-Null
+    & $gitm restore --input $backupFile --force 2>&1 | Out-Null
 }
+
+# --- Rescue & Whoami & Credential ---
+Test-Step "gitm rescue --help" { & $gitm rescue --help 2>&1 | Out-Null }
+Test-Step "gitm whoami" { & $gitm whoami 2>&1 | Out-Null }
+Test-Step "gitm repo --help" { & $gitm repo --help 2>&1 | Out-Null }
+Test-Step "gitm credential --help" { & $gitm credential --help 2>&1 | Out-Null }
 
 # --- Prompt ---
 Test-Step "gitm prompt" { & $gitm prompt 2>&1 | Out-Null }
 Test-Step "gitm prompt --install bash" { & $gitm prompt --install bash 2>&1 | Out-Null }
 
 # --- SSH Key ---
-Test-Step "gitm sshkey --help" { & $gitm sshkey --help 2>&1 | Out-Null }
+Test-Step "gitm ssh-key --help" { & $gitm ssh-key --help 2>&1 | Out-Null }
 
 # --- Scan ---
 Test-Step "gitm scan --help" { & $gitm scan --help 2>&1 | Out-Null }
@@ -127,8 +133,8 @@ Test-Step "gitm install --help" { & $gitm install --help 2>&1 | Out-Null }
 Test-Step "gitm remove-user --help" { & $gitm remove-user --help 2>&1 | Out-Null }
 
 # --- Cleanup e2e data ---
-Test-Step "gitm account remove (test-e2e)" {
-    & $gitm account remove --name test-e2e 2>&1 | Out-Null
+Test-Step "gitm account delete (test-e2e)" {
+    & $gitm account delete test-e2e --force 2>&1 | Out-Null
 }
 Remove-Item -Force -ErrorAction SilentlyContinue $backupFile
 $testDir = Join-Path $env:TEMP "gitmultiverse-e2e-rule"

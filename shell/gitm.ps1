@@ -26,8 +26,9 @@ Register-ArgumentCompleter -CommandName gitm -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
     $commands = @(
-        'account', 'use', 'rule', 'fix', 'backup', 'restore',
-        'prompt', 'auth', 'doctor', 'detect', 'scan', 'hook', 'status'
+        'account', 'use', 'switch', 'rescue', 'whoami', 'repo', 'credential',
+        'rule', 'fix', 'backup', 'restore', 'prompt', 'auth', 'doctor',
+        'detect', 'scan', 'hook', 'status', 'ssh-key', 'init', 'clone'
     )
 
     $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

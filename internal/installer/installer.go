@@ -10,16 +10,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"embed"
+	"syscall"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/lxn/walk"
 	"github.com/lxn/walk/declarative"
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"gorm.io/gorm"
 )
@@ -46,9 +47,7 @@ By clicking "I Agree", you accept the terms of this license agreement.`
 
 // runNoWindow runs a command without showing a console/PowerShell window.
 func runNoWindow(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	return cmd.Run()
+	return services.HiddenCmd(name, args...).Run()
 }
 
 // Wizard size: all install/uninstall steps use the same dimensions.
@@ -70,9 +69,38 @@ func centerFormOnScreen(form walk.Form) {
 	form.SetBoundsPixels(walk.Rectangle{X: x, Y: y, Width: bounds.Width, Height: bounds.Height})
 }
 
+// DefaultInstallDir chooses Program Files when running with write access,
+// otherwise user-space %LOCALAPPDATA%\GitMultiverse (no UAC elevation needed).
+func DefaultInstallDir() string {
+	pfDir := `C:\Program Files\GitMultiverse`
+	if testDirWritable(pfDir) {
+		return pfDir
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		return filepath.Join(localApp, "GitMultiverse")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "AppData", "Local", "GitMultiverse")
+}
+
+func testDirWritable(dir string) bool {
+	probeDir := dir
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		probeDir = filepath.Dir(dir)
+	}
+	tmp, err := os.CreateTemp(probeDir, ".gmv-perm-*")
+	if err != nil {
+		return false
+	}
+	name := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(name)
+	return true
+}
+
 // RunInstaller runs the installation wizard (standalone or first-run).
 func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
-	targetDir := `C:\Program Files\GitMultiverse`
+	targetDir := DefaultInstallDir()
 
 	// Step 1: Welcome
 	if showWelcomeDialog() != 1 {
@@ -114,14 +142,21 @@ func getInstallDirFromExe() string {
 	return ""
 }
 
-// registerAddRemovePrograms adds GitMultiverse to Control Panel (Settings > Apps) for easy uninstall.
-// Requires admin when installing to Program Files (HKLM write).
-func registerAddRemovePrograms(installDir, exePath, version string) {
+// RegisterAddRemovePrograms adds GitMultiverse to Control Panel (Settings > Apps) for easy uninstall.
+// Writes HKCU for user-space installs and HKLM when elevated.
+func RegisterAddRemovePrograms(installDir, exePath, version string) {
 	if version == "" {
-		version = "1.0.0"
+		version = "2.0.0"
 	}
 	keyPath := `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`
-	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, keyPath, registry.WRITE)
+	rootKey := registry.CURRENT_USER
+	if strings.HasPrefix(strings.ToLower(installDir), `c:\program files`) {
+		rootKey = registry.LOCAL_MACHINE
+	}
+	k, _, err := registry.CreateKey(rootKey, keyPath, registry.WRITE)
+	if err != nil && rootKey == registry.LOCAL_MACHINE {
+		k, _, err = registry.CreateKey(registry.CURRENT_USER, keyPath, registry.WRITE)
+	}
 	if err != nil {
 		return
 	}
@@ -134,14 +169,15 @@ func registerAddRemovePrograms(installDir, exePath, version string) {
 	_ = k.SetStringValue("DisplayIcon", exePath)
 	_ = k.SetDWordValue("NoModify", 1)
 	_ = k.SetDWordValue("NoRepair", 1)
-	// Optional: EstimatedSize (KB) for Control Panel listing - ~80MB typical
-	_ = k.SetDWordValue("EstimatedSize", 81920)
+	_ = k.SetDWordValue("EstimatedSize", 45000)
 	_ = k.SetStringValue("InstallDate", time.Now().Format("20060102"))
 }
 
-// removeAddRemoveProgramsEntry removes the Control Panel entry (standalone install only).
+// removeAddRemoveProgramsEntry removes the Control Panel entry (HKCU, HKLM, WOW6432Node).
 func removeAddRemoveProgramsEntry() {
+	_ = registry.DeleteKey(registry.CURRENT_USER, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`)
 	_ = registry.DeleteKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`)
+	_ = registry.DeleteKey(registry.LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`)
 }
 
 // launchInstalledApp starts the installed app with correct working directory.
@@ -326,10 +362,18 @@ func showImportDialog(db *gorm.DB) int {
 						Text:    "Next >",
 						MinSize: declarative.Size{Width: 120, Height: 40},
 						OnClicked: func() {
-							// Persist discovered accounts
+							// Persist discovered accounts (deduplicated by email)
 							accRepo := repository.NewAccountRepository(db)
+							existingList, _ := accRepo.FindByUserID(context.Background(), userID)
+							existingEmails := make(map[string]bool)
+							for _, ex := range existingList {
+								existingEmails[strings.ToLower(ex.Email)] = true
+							}
 							accounts, _ := services.ImportGitAccounts(userID)
 							for _, acc := range accounts {
+								if acc.Email != "" && existingEmails[strings.ToLower(acc.Email)] {
+									continue
+								}
 								_ = accRepo.Create(context.Background(), &acc)
 							}
 							result = 1
@@ -363,6 +407,18 @@ func showImportDialog(db *gorm.DB) int {
 	}
 
 	return result
+}
+
+// CleanupStaleGitShim removes legacy GitMultiverse git.exe wrapper shims from binDir
+// and legacy install directories (when writable) so system git.exe is never shadowed.
+func CleanupStaleGitShim(binDir string) {
+	if binDir != "" {
+		_ = os.Remove(filepath.Join(binDir, "git.exe"))
+	}
+	legacyExe := `C:\Program Files\GitMultiverse\bin\git.exe`
+	if info, err := os.Stat(legacyExe); err == nil && !info.IsDir() {
+		_ = os.Remove(legacyExe)
+	}
 }
 
 func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version string) {
@@ -418,17 +474,20 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 		appPath := filepath.Join(targetDir, "GitMultiverse.exe")
 		cliPath := filepath.Join(binDir, "gitm.exe")
 		serverPath := filepath.Join(binDir, "gitmultiverse-server.exe")
-		interceptorPath := filepath.Join(binDir, "git.exe")
+		interceptorPath := filepath.Join(binDir, "git-interceptor.exe")
 
-		// Extract all binaries from embedded FS
-		restoreBinary(embeddedBinaries, "bin/gitm.exe", cliPath)
-		restoreBinary(embeddedBinaries, "bin/gitmultiverse-server.exe", serverPath)
-		restoreBinary(embeddedBinaries, "bin/git-interceptor.exe", interceptorPath)
+		// Extract all binaries from embedded FS (do NOT hijack git.exe by default)
+		CleanupStaleGitShim(binDir)
+		_ = restoreBinary(embeddedBinaries, "bin/gitm.exe", cliPath)
+		_ = restoreBinary(embeddedBinaries, "bin/gitmultiverse-server.exe", serverPath)
+		_ = restoreBinary(embeddedBinaries, "bin/git-interceptor.exe", interceptorPath)
 
 		// Copy current executable
-		self, _ := os.Executable()
-		selfData, _ := os.ReadFile(self)
-		os.WriteFile(appPath, selfData, 0755)
+		if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
+			if selfData, err := os.ReadFile(self); err == nil {
+				_ = os.WriteFile(appPath, selfData, 0755)
+			}
+		}
 
 		time.Sleep(800 * time.Millisecond)
 
@@ -438,7 +497,7 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 		update("Adding to PATH and creating shortcuts...", 80)
 		addToSystemPATH(binDir)
 		createShortcuts(appPath)
-		registerAddRemovePrograms(targetDir, appPath, version)
+		RegisterAddRemovePrograms(targetDir, appPath, version)
 		time.Sleep(800 * time.Millisecond)
 
 		update("Installation complete!", 100)
@@ -519,33 +578,78 @@ func addToSystemPATH(dir string) {
 }
 
 func removeFromSystemPATH(dir string) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
-	if err != nil {
+	removeDirsFromRegistryPATH([]string{dir})
+}
+
+func removeDirsFromRegistryPATH(dirs []string) {
+	targets := make(map[string]bool)
+	for _, d := range dirs {
+		c := strings.ToLower(strings.TrimSpace(filepath.Clean(d)))
+		if c != "" && c != "." {
+			targets[c] = true
+		}
+	}
+	if len(targets) == 0 {
 		return
 	}
-	defer k.Close()
 
-	path, _, err := k.GetStringValue("Path")
-	if err != nil {
-		return
+	changed := false
+	cleanKey := func(root registry.Key, subKey string) {
+		k, err := registry.OpenKey(root, subKey, registry.QUERY_VALUE|registry.SET_VALUE)
+		if err != nil {
+			return
+		}
+		defer k.Close()
+
+		pathVal, valType, err := k.GetStringValue("Path")
+		if err != nil {
+			return
+		}
+		parts := strings.Split(pathVal, ";")
+		var kept []string
+		removedAny := false
+		for _, p := range parts {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			pNorm := strings.ToLower(filepath.Clean(trimmed))
+			match := targets[pNorm] || strings.Contains(pNorm, `\gitmultiverse`) || strings.HasSuffix(pNorm, `\gitmultiverse`)
+			if !match {
+				for t := range targets {
+					if strings.HasPrefix(pNorm, t+`\`) {
+						match = true
+						break
+					}
+				}
+			}
+			if match {
+				removedAny = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removedAny {
+			return
+		}
+		newVal := strings.Join(kept, ";")
+		if valType == registry.EXPAND_SZ {
+			if err := k.SetExpandStringValue("Path", newVal); err == nil {
+				changed = true
+			}
+		} else {
+			if err := k.SetStringValue("Path", newVal); err == nil {
+				changed = true
+			}
+		}
 	}
 
-	dirNorm := strings.ToLower(strings.TrimSpace(filepath.Clean(dir)))
-	parts := strings.Split(path, ";")
-	var kept []string
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed == "" {
-			continue
-		}
-		pNorm := strings.ToLower(filepath.Clean(trimmed))
-		if pNorm == dirNorm || strings.HasPrefix(pNorm, dirNorm+`\`) {
-			continue // remove this entry
-		}
-		kept = append(kept, p)
+	cleanKey(registry.CURRENT_USER, `Environment`)
+	cleanKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`)
+
+	if changed {
+		broadcastEnvironmentUpdate()
 	}
-	k.SetStringValue("Path", strings.Join(kept, ";"))
-	broadcastEnvironmentUpdate()
 }
 
 func broadcastEnvironmentUpdate() {
@@ -580,23 +684,131 @@ func restoreBinary(fs embed.FS, src, dest string) error {
 	return os.WriteFile(dest, data, 0755)
 }
 
-// RunUninstaller runs the uninstall wizard. Removes app, database, PATH, shortcuts, PowerShell integration.
-// Does NOT touch Git global config (user.name, user.email).
+// RunUninstaller runs the full cleanup uninstaller. Removes app binaries, legacy git shims,
+// database/vault, PATH, shortcuts, shell integration, GitMultiverse git hooks/credential helpers, and SSH host aliases.
+// Preserves personal Git user.name, user.email, and local repositories.
 func RunUninstaller() {
-	installDir := getInstallDirForUninstall()
-	binDir := filepath.Join(installDir, "bin")
-
-	if showUninstallConfirmDialog() != 1 {
-		return
+	elevatedPass := false
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(arg, "--elevated") {
+			elevatedPass = true
+			break
+		}
 	}
 
-	showUninstallingDialog(binDir, installDir, false)
+	candidateDirs := collectCandidateInstallDirs(getInstallDirForUninstall())
+
+	if !elevatedPass {
+		if showUninstallConfirmDialog() != 1 {
+			return
+		}
+		if needsAdminElevation(candidateDirs) && relaunchElevatedUninstall() {
+			return
+		}
+	}
+
+	remainingPaths, selfCleanupDirs := showUninstallingDialog(candidateDirs)
+	showUninstallCompleteDialog(remainingPaths)
+	schedulePostExitDirRemoval(selfCleanupDirs)
+}
+
+func collectCandidateInstallDirs(primaryInstallDir string) []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		c := filepath.Clean(d)
+		k := strings.ToLower(c)
+		if !seen[k] {
+			seen[k] = true
+			dirs = append(dirs, c)
+		}
+	}
+	add(primaryInstallDir)
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		add(filepath.Join(localApp, "GitMultiverse"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		add(filepath.Join(home, "AppData", "Local", "GitMultiverse"))
+	}
+	add(`C:\Program Files\GitMultiverse`)
+	add(`C:\Program Files (x86)\GitMultiverse`)
+	return dirs
+}
+
+func needsAdminElevation(candidateDirs []string) bool {
+	for _, d := range candidateDirs {
+		if _, err := os.Stat(d); err == nil {
+			if !testDirWritable(d) {
+				return true
+			}
+			binSub := filepath.Join(d, "bin")
+			if _, bErr := os.Stat(binSub); bErr == nil && !testDirWritable(binSub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func relaunchElevatedUninstall() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	file, _ := windows.UTF16PtrFromString(exe)
+	params, _ := windows.UTF16PtrFromString("--uninstall --elevated")
+	dir, _ := windows.UTF16PtrFromString(os.TempDir())
+	if err := windows.ShellExecute(0, verb, file, params, dir, windows.SW_SHOWNORMAL); err == nil {
+		return true
+	}
+	return false
+}
+
+func stopOtherGitMultiverseProcesses() {
+	selfPID := os.Getpid()
+	script := fmt.Sprintf(
+		`Get-Process GitMultiverse,gitmultiverse-server,gitm,git-interceptor -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne %d } | Stop-Process -Force -ErrorAction SilentlyContinue`,
+		selfPID,
+	)
+	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+}
+
+func isPathInsideDir(targetPath, dir string) bool {
+	p := strings.ToLower(filepath.Clean(targetPath))
+	d := strings.ToLower(filepath.Clean(dir))
+	return p == d || strings.HasPrefix(p, d+`\`)
+}
+
+func schedulePostExitDirRemoval(dirs []string) {
+	if len(dirs) == 0 {
+		return
+	}
+	var ops []string
+	for _, d := range dirs {
+		clean := filepath.Clean(d)
+		ops = append(ops, fmt.Sprintf(`if exist "%s" rmdir /S /Q "%s"`, clean, clean))
+	}
+	cmdLine := fmt.Sprintf(`ping 127.0.0.1 -n 3 >nul & %s`, strings.Join(ops, " & "))
+	cmd := exec.Command("cmd.exe", "/C", cmdLine)
+	cmd.Dir = os.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	_ = cmd.Start()
 }
 
 // getInstallDirForUninstall returns install dir (from exe location when installed, else default).
 func getInstallDirForUninstall() string {
 	if dir := getInstallDirFromExe(); dir != "" {
 		return dir
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		p := filepath.Join(localApp, "GitMultiverse")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
 	return `C:\Program Files\GitMultiverse`
 }
@@ -607,59 +819,30 @@ func removeShortcuts() {
 		_ = os.Remove(filepath.Join(home, "Desktop", name))
 		_ = os.Remove(filepath.Join(home, "OneDrive", "Desktop", name))
 	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		sm := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
+		_ = os.Remove(filepath.Join(sm, "GitMultiverse.lnk"))
+		_ = os.RemoveAll(filepath.Join(sm, "GitMultiverse"))
+	}
+	if progData := os.Getenv("ProgramData"); progData != "" {
+		commonSm := filepath.Join(progData, "Microsoft", "Windows", "Start Menu", "Programs")
+		_ = os.Remove(filepath.Join(commonSm, "GitMultiverse.lnk"))
+		_ = os.RemoveAll(filepath.Join(commonSm, "GitMultiverse"))
+	}
 }
 
 func removePowerShellPromptIntegration(_ string) {
-	marker := "# GitMultiverse prompt"
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
-		profilePath := filepath.Join(home, "Documents", subDir, "Microsoft.PowerShell_profile.ps1")
-		data, err := os.ReadFile(profilePath)
-		if err != nil {
-			continue
-		}
-		content := string(data)
-		if !strings.Contains(content, marker) {
-			continue
-		}
-		lines := strings.Split(content, "\n")
-		var out []string
-		inBlock := false
-		for _, line := range lines {
-			if strings.Contains(line, marker) {
-				inBlock = true
-				continue
-			}
-			if inBlock {
-				if strings.TrimSpace(line) == "" || strings.Contains(line, "gitm") || strings.Contains(line, "env:PATH") {
-					continue
-				}
-				inBlock = false
-			}
-			out = append(out, line)
-		}
-		newContent := strings.TrimSuffix(strings.Join(out, "\n"), "\n")
-		if newContent != "" {
-			newContent += "\n"
-		}
-		os.WriteFile(profilePath, []byte(newContent), 0644)
-	}
+	_ = services.CleanShellProfileIntegrations()
 }
 
 func removeDatabase() {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
+	for _, dir := range services.AppConfigCandidateDirs() {
+		_ = os.RemoveAll(dir)
 	}
-	dbDir := filepath.Join(home, ".config", "gitmultiverse")
-	os.RemoveAll(dbDir)
 }
 
-func removeInstallDir(installDir string) {
-	os.RemoveAll(installDir)
+func removeInstallDir(installDir string) error {
+	return os.RemoveAll(installDir)
 }
 
 func showUninstallConfirmDialog() int {
@@ -680,12 +863,12 @@ func showUninstallConfirmDialog() int {
 			},
 			declarative.VSpacer{Size: 20},
 			declarative.Label{
-				Text: "This will remove GitMultiverse from your computer:\n\n" +
-					"• Application and CLI (gitm)\n" +
-					"• Database and settings\n" +
-					"• PATH and shortcut entries\n" +
-					"• PowerShell prompt integration\n\n" +
-					"Your Git global config (user.name, user.email) will NOT be changed.",
+				Text: "This will completely remove GitMultiverse from your computer:\n\n" +
+					"• Application, CLI (gitm), server & legacy git shims\n" +
+					"• Vault database, profiles & encrypted credentials (~/.config/gitmultiverse)\n" +
+					"• PATH entries, shortcuts & Start Menu entries\n" +
+					"• PowerShell/Bash prompts, GitMultiverse hooks & credential helper\n\n" +
+					"Your personal Git repositories and user identity will NOT be deleted.",
 				TextColor: walk.RGB(64, 64, 64),
 			},
 			declarative.VSpacer{},
@@ -716,10 +899,12 @@ func showUninstallConfirmDialog() int {
 	return dlg.Run()
 }
 
-func showUninstallingDialog(binDir, installDir string, msiInstalled bool) {
+func showUninstallingDialog(candidateDirs []string) ([]string, []string) {
 	var dlg *walk.Dialog
 	var progress *walk.ProgressBar
 	var status *walk.Label
+	var remainingPaths []string
+	var selfCleanupDirs []string
 
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
@@ -742,12 +927,12 @@ func showUninstallingDialog(binDir, installDir string, msiInstalled bool) {
 			declarative.VSpacer{Size: 15},
 			declarative.Label{
 				AssignTo:  &status,
-				Text:     "Initializing...",
+				Text:      "Initializing...",
 				TextColor: walk.RGB(80, 80, 80),
 			},
 		},
 	}.Create(nil)); err != nil {
-		return
+		return nil, nil
 	}
 	centerFormOnScreen(dlg)
 	dlg.Show()
@@ -758,47 +943,73 @@ func showUninstallingDialog(binDir, installDir string, msiInstalled bool) {
 				status.SetText(msg)
 				progress.SetValue(pct)
 			})
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond)
 		}
-		step("Removing from system PATH...", 15)
-		removeFromSystemPATH(binDir)
 
-		step("Removing PowerShell integration...", 30)
-		removePowerShellPromptIntegration(binDir)
+		// Ensure the uninstaller process does not hold a CWD handle inside an install folder.
+		_ = os.Chdir(os.TempDir())
 
-		step("Removing shortcuts...", 45)
+		step("Stopping running GitMultiverse processes...", 12)
+		stopOtherGitMultiverseProcesses()
+
+		step("Removing PATH entries and shortcuts...", 28)
+		var pathDirs []string
+		for _, d := range candidateDirs {
+			pathDirs = append(pathDirs, d, filepath.Join(d, "bin"))
+		}
+		for _, cfgDir := range services.AppConfigCandidateDirs() {
+			pathDirs = append(pathDirs, filepath.Join(cfgDir, "bin"))
+		}
+		removeDirsFromRegistryPATH(pathDirs)
 		removeShortcuts()
 
-		step("Removing database and settings...", 60)
-		removeDatabase()
+		step("Cleaning hooks, Git helpers, SSH aliases & database...", 55)
+		cleanupRes := services.CleanupGitMultiverseArtifacts()
+		remainingPaths = append(remainingPaths, cleanupRes.RemainingPaths...)
 
-		if msiInstalled {
-			step("Completing uninstall...", 85)
-			// MSI will remove files via msiexec /x (run after dialog closes)
-		} else {
-			step("Removing from Control Panel...", 80)
-			removeAddRemoveProgramsEntry()
-			step("Removing application files...", 85)
-			removeInstallDir(installDir)
+		step("Removing Control Panel entry & program folders...", 82)
+		removeAddRemoveProgramsEntry()
+		selfExe, _ := os.Executable()
+		for _, dir := range candidateDirs {
+			if _, statErr := os.Stat(dir); statErr != nil {
+				continue
+			}
+			CleanupStaleGitShim(filepath.Join(dir, "bin"))
+			_ = removeInstallDir(dir)
+			if _, stillErr := os.Stat(dir); stillErr == nil {
+				if selfExe != "" && isPathInsideDir(selfExe, dir) {
+					selfCleanupDirs = append(selfCleanupDirs, dir)
+				} else {
+					remainingPaths = append(remainingPaths, dir)
+				}
+			}
 		}
 
 		dlg.Synchronize(func() {
 			status.SetText("Uninstall complete!")
 			progress.SetValue(100)
 		})
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(400 * time.Millisecond)
 		dlg.Synchronize(func() {
 			dlg.Close(1)
 		})
 	}()
 
 	dlg.Run()
-
-	showUninstallCompleteDialog()
+	return remainingPaths, selfCleanupDirs
 }
 
-func showUninstallCompleteDialog() {
+func showUninstallCompleteDialog(remainingPaths []string) {
 	var dlg *walk.Dialog
+
+	headerText := "GitMultiverse has been completely removed from your computer."
+	headerColor := walk.RGB(0, 100, 0)
+	detailText := "Removed: binaries, vault/database, PATH entries, shortcuts, Start Menu, shell prompts, hooks, credential helpers & GitMultiverse SSH aliases.\nYour personal Git repositories and identity remain intact."
+	if len(remainingPaths) > 0 {
+		headerText = "GitMultiverse was mostly removed, with manual/admin items remaining:"
+		headerColor = walk.RGB(180, 90, 0)
+		detailText = "Remaining paths (close any open handles or remove as Administrator):\n• " + strings.Join(remainingPaths, "\n• ")
+	}
 
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
@@ -809,13 +1020,13 @@ func showUninstallCompleteDialog() {
 		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 40, Right: 40, Top: 40, Bottom: 30}},
 		Children: []declarative.Widget{
 			declarative.Label{
-				Text:      "GitMultiverse has been removed from your computer.",
-				Font:      declarative.Font{PointSize: 14, Bold: true},
-				TextColor: walk.RGB(0, 100, 0),
+				Text:      headerText,
+				Font:      declarative.Font{PointSize: 13, Bold: true},
+				TextColor: headerColor,
 			},
 			declarative.VSpacer{Size: 15},
 			declarative.Label{
-				Text:      "Your Git config (user.name, user.email) was not modified.",
+				Text:      detailText,
 				TextColor: walk.RGB(80, 80, 80),
 			},
 			declarative.VSpacer{},

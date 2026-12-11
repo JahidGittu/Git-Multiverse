@@ -3,12 +3,12 @@ package services
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
 	"gorm.io/gorm"
 )
 
@@ -19,12 +19,14 @@ type RepoScanResult struct {
 	UserName    string `json:"userName"`
 	UserEmail   string `json:"userEmail"`
 	AccountName string `json:"accountName"`
+	Namespace   string `json:"namespace,omitempty"`
 	Status      string `json:"status"`
 	HasIssue    bool   `json:"hasIssue"`
+	IssueReason string `json:"issueReason,omitempty"`
 }
 
-// ScanRepositories walks a directory tree, finds all git repos,
-// checks their identity configuration, and cross-references with known accounts.
+// ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files),
+// checks their effective identity configuration (respecting includeIf rules), and cross-references accounts.
 func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]RepoScanResult, error) {
 	if rootPath == "" {
 		home, err := os.UserHomeDir()
@@ -37,13 +39,14 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 	var results []RepoScanResult
 	maxDepth := 4
 
-	userRepo := repository.NewUserRepository(db)
-	user, _ := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
-
 	var accounts []models.Account
-	if user != nil {
-		accountRepo := repository.NewAccountRepository(db)
-		accounts, _ = accountRepo.FindByUserID(ctx, user.ID)
+	if db != nil {
+		userRepo := repository.NewUserRepository(db)
+		user, _ := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+		if user != nil {
+			accountRepo := repository.NewAccountRepository(db)
+			accounts, _ = accountRepo.FindByUserID(ctx, user.ID)
+		}
 	}
 
 	_ = filepath.WalkDir(rootPath, func(path string, d os.DirEntry, err error) error {
@@ -51,27 +54,31 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 			return nil
 		}
 
-		// Skip hidden dirs and common non-repo dirs
 		if d.IsDir() {
 			name := d.Name()
 			if name == "node_modules" || name == ".cache" || name == "AppData" ||
-				name == "Library" || name == ".local" || name == "vendor" || name == "__pycache__" {
+				name == "Library" || name == ".local" || name == "vendor" || name == "__pycache__" ||
+				name == "$Recycle.Bin" || name == "System Volume Information" {
 				return filepath.SkipDir
 			}
-			// Depth check
-			rel, _ := filepath.Rel(rootPath, path)
-			depth := len(strings.Split(rel, string(filepath.Separator)))
-			if depth > maxDepth {
-				return filepath.SkipDir
+			if name != ".git" {
+				rel, err := filepath.Rel(rootPath, path)
+				if err == nil && rel != "." {
+					depth := len(strings.Split(rel, string(filepath.Separator)))
+					if depth > maxDepth {
+						return filepath.SkipDir
+					}
+				}
 			}
 		}
 
-		// Only look for .git directories
-		if d.IsDir() && d.Name() == ".git" {
+		if d.Name() == ".git" {
 			repoPath := filepath.Dir(path)
 			result := scanSingleRepo(repoPath, accounts)
 			results = append(results, result)
-			return filepath.SkipDir
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 		}
 
 		return nil
@@ -86,48 +93,81 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		Status: "ok",
 	}
 
-	// Get remote URL
-	if out, err := runGitInDir(repoPath, "config", "--get", "remote.origin.url"); err == nil {
-		result.RemoteURL = strings.TrimSpace(out)
-	}
-
-	// Get configured user.name
-	if out, err := runGitInDir(repoPath, "config", "--local", "user.name"); err == nil {
-		result.UserName = strings.TrimSpace(out)
+	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.origin\.url|user\.name|user\.email|credential\.namespace)$`); err == nil {
+		for _, rec := range strings.Split(out, "\x00") {
+			if rec == "" {
+				continue
+			}
+			parts := strings.SplitN(rec, "\n", 2)
+			key := strings.ToLower(strings.TrimSpace(parts[0]))
+			val := ""
+			if len(parts) > 1 {
+				val = strings.TrimSpace(parts[1])
+			}
+			switch key {
+			case "remote.origin.url":
+				result.RemoteURL = val
+			case "user.name":
+				result.UserName = val
+			case "user.email":
+				result.UserEmail = val
+			case "credential.namespace":
+				result.Namespace = val
+			}
+		}
 	} else {
-		// Fall back to global
-		if out, err := exec.Command("git", "config", "--global", "user.name").Output(); err == nil {
-			result.UserName = strings.TrimSpace(string(out))
+		if out, err := runGitInDir(repoPath, "config", "--get", "remote.origin.url"); err == nil {
+			result.RemoteURL = strings.TrimSpace(out)
+		}
+
+		// Query effective configuration without --local/--global so includeIf rules are honored.
+		if out, err := runGitInDir(repoPath, "config", "--get", "user.name"); err == nil {
+			result.UserName = strings.TrimSpace(out)
+		}
+		if out, err := runGitInDir(repoPath, "config", "--get", "user.email"); err == nil {
+			result.UserEmail = strings.TrimSpace(out)
+		}
+		if out, err := runGitInDir(repoPath, "config", "--get", "credential.namespace"); err == nil {
+			result.Namespace = strings.TrimSpace(out)
 		}
 	}
 
-	// Get configured user.email
-	if out, err := runGitInDir(repoPath, "config", "--local", "user.email"); err == nil {
-		result.UserEmail = strings.TrimSpace(out)
-	} else {
-		if out, err := exec.Command("git", "config", "--global", "user.email").Output(); err == nil {
-			result.UserEmail = strings.TrimSpace(string(out))
-		}
-	}
-
-	// Match against known accounts
-	matched := false
-	for _, acc := range accounts {
-		if strings.EqualFold(acc.Email, result.UserEmail) {
-			result.AccountName = acc.Name
-			matched = true
+	var matchedAccount *models.Account
+	for i := range accounts {
+		if strings.EqualFold(accounts[i].Email, result.UserEmail) && result.UserEmail != "" {
+			matchedAccount = &accounts[i]
+			result.AccountName = accounts[i].Name
 			break
 		}
 	}
 
-	// Determine status
-	if result.UserEmail == "" {
+	// Cross-check pattern detection against remote URL when present
+	var patternExpected *models.Account
+	if result.RemoteURL != "" && len(accounts) > 0 {
+		var allPatterns []models.Pattern
+		for _, a := range accounts {
+			allPatterns = append(allPatterns, a.Patterns...)
+		}
+		det := detection.NewDetector(allPatterns, accounts)
+		if res := det.Detect(result.RemoteURL); res != nil {
+			patternExpected = res.Account
+		}
+	}
+
+	switch {
+	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
-	} else if !matched {
+		result.IssueReason = "No effective user.email configured"
+	case matchedAccount == nil:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
-	} else {
+		result.IssueReason = "Active user.email does not match any saved GitMultiverse account"
+	case patternExpected != nil && patternExpected.ID != matchedAccount.ID:
+		result.Status = "remote-mismatch"
+		result.HasIssue = true
+		result.IssueReason = "Active email matches " + matchedAccount.Name + ", but remote URL pattern expects " + patternExpected.Name
+	default:
 		result.Status = "ok"
 	}
 
@@ -135,7 +175,7 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 }
 
 func runGitInDir(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := HiddenCmd("git", args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

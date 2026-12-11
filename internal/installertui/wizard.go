@@ -299,9 +299,10 @@ func RunUninstaller() error {
 		msg string
 		pct int
 	}{
-		{"Removing from system PATH...", 15},
-		{"Removing database and settings...", 60},
-		{"Removing application files...", 85},
+		{"Removing PATH & shell integrations...", 20},
+		{"Cleaning hooks, Git helpers & SSH aliases...", 45},
+		{"Removing database, vault & shortcuts...", 70},
+		{"Removing application files...", 90},
 		{"Uninstall complete!", 100},
 	}
 
@@ -317,8 +318,10 @@ func RunUninstaller() error {
 	}
 
 	removeFromPath(binDir)
-	removeDatabase()
+	_ = services.CleanupGitMultiverseArtifacts()
+	removeUnixDesktopEntries()
 	os.RemoveAll(installDir)
+	removeGlobalSystemLinks()
 
 	clearAndTitle("Uninstall Complete")
 	fmt.Println("┌" + strings.Repeat("─", boxWidth) + "┐")
@@ -369,7 +372,6 @@ func addToPath(binPath string) {
 			fh.WriteString(pathLine)
 			fh.Close()
 		}
-		break
 	}
 }
 
@@ -393,11 +395,24 @@ func removeFromPath(binDir string) {
 			out = append(out, line)
 		}
 		os.WriteFile(profile, []byte(strings.TrimSuffix(strings.Join(out, "\n"), "\n")+"\n"), 0644)
-		break
 	}
 }
 
 func removeDatabase() {
 	home, _ := os.UserHomeDir()
 	os.RemoveAll(filepath.Join(home, ".config", "gitmultiverse"))
+}
+
+func removeUnixDesktopEntries() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(home, ".local", "share", "applications", "gitmultiverse.desktop"))
+}
+
+func removeGlobalSystemLinks() {
+	for _, binName := range []string{"gitm", "gitmultiverse-server", "git-interceptor", "GitMultiverse"} {
+		_ = os.Remove(filepath.Join("/usr/local/bin", binName))
+	}
 }

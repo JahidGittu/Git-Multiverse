@@ -4,11 +4,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // SSHKey represents an SSH key stored in GitMultiverse
 type SSHKey struct {
-	ID                   uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	ID                  uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey"`
 	UserID               uuid.UUID  `json:"user_id" gorm:"type:uuid;not null"`
 	Name                 string     `json:"name" gorm:"size:255;not null"`
 	PublicKey            string     `json:"public_key" gorm:"type:text;not null"`
@@ -25,6 +26,14 @@ type SSHKey struct {
 
 func (SSHKey) TableName() string {
 	return "ssh_keys"
+}
+
+// BeforeCreate ensures a UUID is always assigned for SQLite compatibility.
+func (s *SSHKey) BeforeCreate(_ *gorm.DB) error {
+	if s.ID == uuid.Nil {
+		s.ID = uuid.New()
+	}
+	return nil
 }
 
 // KeyType constants

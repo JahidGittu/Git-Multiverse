@@ -20,19 +20,27 @@ RPROMPT='$(__gitm_prompt)'
 _gitm() {
   local -a commands
   commands=(
-    'account:Manage Git accounts'
+    'account:Manage Git accounts and credential vault'
     'use:Switch active Git identity'
-    'rule:Manage directory-based identity rules'
+    'switch:Alias for use'
+    'rescue:Diagnose and fix Git 403 and identity conflicts'
+    'whoami:Show effective commit author and transport auth'
+    'repo:Repository recovery helpers (fix-identity, move-up)'
+    'credential:Scoped Git credential helper'
+    'ssh-key:Manage SSH keys'
+    'rule:Manage directory-based includeIf identity rules'
     'fix:Detect and fix wrong-identity commits'
     'backup:Export all accounts and settings'
     'restore:Import accounts from a backup'
     'prompt:Output current identity for shell prompt'
-    'auth:Login with OAuth and import accounts'
+    'auth:Login with OAuth / Device Flow / PAT'
     'doctor:Check and repair Git configuration'
-    'detect:Detect Git accounts on this machine'
+    'detect:Detect Git account for a remote URL'
     'scan:Scan repositories for identity issues'
     'hook:Manage Git hooks'
     'status:Show current identity status'
+    'init:Initialize repo with bound identity'
+    'clone:Smart clone with auto-detected account'
   )
   _describe 'command' commands
 }

@@ -4,11 +4,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // AuditLog represents an audit log entry
 type AuditLog struct {
-	ID            uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	ID            uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey"`
 	UserID        *uuid.UUID `json:"user_id" gorm:"type:uuid"`
 	TeamID        *uuid.UUID `json:"team_id" gorm:"type:uuid"`
 	Action        string     `json:"action" gorm:"size:100;not null"`
@@ -28,6 +29,14 @@ type AuditLog struct {
 
 func (AuditLog) TableName() string {
 	return "audit_logs"
+}
+
+// BeforeCreate ensures a UUID is always assigned for SQLite compatibility.
+func (a *AuditLog) BeforeCreate(_ *gorm.DB) error {
+	if a.ID == uuid.Nil {
+		a.ID = uuid.New()
+	}
+	return nil
 }
 
 // AuditAction constants
@@ -64,24 +73,33 @@ const (
 
 // CloneHistory represents a clone operation history
 type CloneHistory struct {
-	ID                  uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
-	UserID              uuid.UUID  `json:"user_id" gorm:"type:uuid;not null"`
-	AccountID           *uuid.UUID `json:"account_id" gorm:"type:uuid"`
-	URL                 string     `json:"url" gorm:"type:text;not null"`
-	RepositoryName      *string    `json:"repository_name" gorm:"size:255"`
-	Provider            *string    `json:"provider" gorm:"size:50"`
-	DetectedPatternID   *uuid.UUID `json:"detected_pattern_id" gorm:"type:uuid"`
-	ConfidenceScore     *float64   `json:"confidence_score"`
-	CreatedAt           time.Time  `json:"created_at" gorm:"autoCreateTime"`
+	ID                uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey"`
+	UserID            uuid.UUID  `json:"user_id" gorm:"type:uuid;not null"`
+	AccountID         *uuid.UUID `json:"account_id" gorm:"type:uuid"`
+	URL               string     `json:"url" gorm:"type:text;not null"`
+	RepositoryName    *string    `json:"repository_name" gorm:"size:255"`
+	Provider          *string    `json:"provider" gorm:"size:50"`
+	DetectedPatternID *uuid.UUID `json:"detected_pattern_id" gorm:"type:uuid"`
+	ConfidenceScore   *float64   `json:"confidence_score"`
+	LocalPath         *string    `json:"local_path" gorm:"type:text"`
+	CreatedAt         time.Time  `json:"created_at" gorm:"autoCreateTime"`
 
 	// Relations
-	User     User     `json:"user,omitempty" gorm:"foreignKey:UserID"`
-	Account  *Account `json:"account,omitempty" gorm:"foreignKey:AccountID"`
-	Pattern  *Pattern `json:"pattern,omitempty" gorm:"foreignKey:DetectedPatternID"`
+	User    User     `json:"user,omitempty" gorm:"foreignKey:UserID"`
+	Account *Account `json:"account,omitempty" gorm:"foreignKey:AccountID"`
+	Pattern *Pattern `json:"pattern,omitempty" gorm:"foreignKey:DetectedPatternID"`
 }
 
 func (CloneHistory) TableName() string {
 	return "clone_history"
+}
+
+// BeforeCreate ensures a UUID is always assigned for SQLite compatibility.
+func (c *CloneHistory) BeforeCreate(_ *gorm.DB) error {
+	if c.ID == uuid.Nil {
+		c.ID = uuid.New()
+	}
+	return nil
 }
 
 // CreateAuditLogInput represents input for creating an audit log

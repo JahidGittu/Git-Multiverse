@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,31 +14,37 @@ import (
 )
 
 // RemoveAccountCompletely removes a single Git account from the device.
-// Cleans: DB records, SSH key files from ~/.ssh/, git credential for this account.
+// Cleans: DB records (including stored credentials), SSH key files from ~/.ssh/, git credential for this account.
 // NEVER touches: repositories, project files.
 func RemoveAccountCompletely(db *gorm.DB, ctx context.Context, accountID uuid.UUID) error {
 	var account models.Account
-	if err := db.Preload("Patterns").Preload("SSHKey").First(&account, "id = ?", accountID).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Patterns").Preload("SSHKey").First(&account, "id = ?", accountID).Error; err != nil {
 		return fmt.Errorf("account not found: %w", err)
 	}
 
-	return db.Transaction(func(tx *gorm.DB) error {
+	var exclusiveSSHKeyName string
+
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("account_id = ?", accountID).Delete(&models.Pattern{}).Error; err != nil {
 			return fmt.Errorf("failed to delete patterns: %w", err)
+		}
+
+		if err := tx.Where("account_id = ?", accountID).Delete(&models.AccountCredential{}).Error; err != nil {
+			return fmt.Errorf("failed to delete credentials: %w", err)
 		}
 
 		if err := tx.Model(&models.CloneHistory{}).Where("account_id = ?", accountID).Update("account_id", nil).Error; err != nil {
 			return fmt.Errorf("failed to update clone history: %w", err)
 		}
 
-		// Remove SSH key from DB and filesystem if exclusively owned
+		// Remove SSH key from DB if exclusively owned
 		if account.SSHKeyID != nil {
 			var sshKey models.SSHKey
 			if tx.First(&sshKey, "id = ?", account.SSHKeyID).Error == nil {
 				var otherAccounts int64
 				tx.Model(&models.Account{}).Where("ssh_key_id = ? AND id != ?", account.SSHKeyID, accountID).Count(&otherAccounts)
 				if otherAccounts == 0 {
-					go removeSSHKeyFiles(sshKey.Name)
+					exclusiveSSHKeyName = sshKey.Name
 					if err := tx.Delete(&models.SSHKey{}, "id = ?", account.SSHKeyID).Error; err != nil {
 						return fmt.Errorf("failed to delete SSH key: %w", err)
 					}
@@ -51,12 +56,6 @@ func RemoveAccountCompletely(db *gorm.DB, ctx context.Context, accountID uuid.UU
 			return fmt.Errorf("failed to delete account: %w", err)
 		}
 
-		// Clean git credentials and global config for this account
-		go func() {
-			cleanGlobalGitConfigForEmail(account.Email, account.Name)
-			clearGitCredentialsForAccount(account.Email, account.Username, account.Provider)
-		}()
-
 		tx.Create(&models.AuditLog{
 			UserID:       &account.UserID,
 			Action:       models.ActionAccountDeleted,
@@ -67,30 +66,26 @@ func RemoveAccountCompletely(db *gorm.DB, ctx context.Context, accountID uuid.UU
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	// Synchronous filesystem & credential cleanup AFTER transaction commits
+	if exclusiveSSHKeyName != "" {
+		removeSSHKeyFiles(exclusiveSSHKeyName)
+	}
+	cleanGlobalGitConfigForEmail(account.Email, account.AuthorName(), account.Name)
+	clearGitCredentialsForAccount(account.Email, account.Username, account.Provider)
+	return nil
 }
 
-// RemoveUserCompletely removes the entire GitMultiverse user from the device.
-//
-// REMOVES (everything related to this Git identity):
-//   - All account identity profiles from DB
-//   - All detection patterns, clone history, audit logs
-//   - All SSH keys from DB AND from ~/.ssh/ filesystem
-//   - All sessions, team memberships
-//   - Global .gitconfig user.name / user.email entries
-//   - Windows Credential Manager entries for GitHub/GitLab/Bitbucket
-//   - ~/.config/gitmultiverse/ directory (our app config + SQLite DB)
-//
-// NEVER REMOVES:
-//   - Git repositories or project files anywhere on disk
-//   - Repository-level .git/config files
-//   - Any code, commits, branches, or working trees
+// RemoveUserCompletely removes the entire GitMultiverse user from the device cleanly and synchronously.
 func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) error {
 	var user models.User
-	if err := db.Preload("Accounts.Patterns").Preload("SSHKeys").First(&user, "id = ?", userID).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Accounts.Patterns").Preload("SSHKeys").First(&user, "id = ?", userID).Error; err != nil {
 		return fmt.Errorf("user not found: %w", err)
 	}
 
-	// Collect data needed for filesystem cleanup before deleting DB records
 	var sshKeyNames []string
 	for _, key := range user.SSHKeys {
 		sshKeyNames = append(sshKeyNames, key.Name)
@@ -102,16 +97,20 @@ func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) er
 	var accountProviders []string
 	for _, acc := range user.Accounts {
 		accountEmails = append(accountEmails, acc.Email)
-		accountNames = append(accountNames, acc.Name)
+		accountNames = append(accountNames, acc.AuthorName(), acc.Name)
 		accountUsernames = append(accountUsernames, acc.Username)
 		accountProviders = append(accountProviders, acc.Provider)
 	}
 
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, acc := range user.Accounts {
 			if err := tx.Where("account_id = ?", acc.ID).Delete(&models.Pattern{}).Error; err != nil {
 				return fmt.Errorf("failed to delete patterns for account %s: %w", acc.Name, err)
 			}
+		}
+
+		if err := tx.Where("user_id = ?", userID).Delete(&models.AccountCredential{}).Error; err != nil {
+			return fmt.Errorf("failed to delete credentials: %w", err)
 		}
 
 		if err := tx.Where("user_id = ?", userID).Delete(&models.CloneHistory{}).Error; err != nil {
@@ -148,22 +147,17 @@ func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) er
 		return err
 	}
 
-	// Filesystem cleanup runs after DB transaction succeeds
-	go performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
-
+	performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
 	return nil
 }
 
 func performFilesystemCleanup(sshKeyNames, emails, names, usernames, providers []string) {
-	// 1. Remove SSH key files from ~/.ssh/
 	for _, name := range sshKeyNames {
 		removeSSHKeyFiles(name)
 	}
 
-	// 2. Clean global .gitconfig
 	cleanGlobalGitConfig(emails, names)
 
-	// 3. Clear Windows Credential Manager / macOS Keychain / Linux credential store
 	for i := range emails {
 		provider := ""
 		username := ""
@@ -176,11 +170,9 @@ func performFilesystemCleanup(sshKeyNames, emails, names, usernames, providers [
 		clearGitCredentialsForAccount(emails[i], username, provider)
 	}
 
-	// 4. Remove GitMultiverse app config directory
 	removeAppConfigDirectory()
 }
 
-// removeSSHKeyFiles removes private and public key files from ~/.ssh/
 func removeSSHKeyFiles(keyName string) {
 	if keyName == "" {
 		return
@@ -194,14 +186,13 @@ func removeSSHKeyFiles(keyName string) {
 	privPath := filepath.Join(sshDir, keyName)
 	pubPath := privPath + ".pub"
 
-	os.Remove(privPath)
-	os.Remove(pubPath)
+	_ = os.Remove(privPath)
+	_ = os.Remove(pubPath)
 
-	// Also remove from SSH config if there's a Host entry for this key
 	removeSSHConfigEntry(sshDir, keyName)
 }
 
-// removeSSHConfigEntry removes Host blocks from ~/.ssh/config that reference a key
+// removeSSHConfigEntry removes only Host blocks whose IdentityFile explicitly references keyName.
 func removeSSHConfigEntry(sshDir, keyName string) {
 	configPath := filepath.Join(sshDir, "config")
 	data, err := os.ReadFile(configPath)
@@ -209,81 +200,86 @@ func removeSSHConfigEntry(sshDir, keyName string) {
 		return
 	}
 
-	lines := strings.Split(string(data), "\n")
-	var result []string
-	skip := false
+	type hostBlock struct {
+		lines []string
+		match bool
+	}
+	var blocks []hostBlock
+	current := hostBlock{}
 
-	for _, line := range lines {
+	for _, line := range strings.Split(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)
-
-		if strings.HasPrefix(trimmed, "Host ") {
-			skip = false
-		}
-
-		if skip {
-			continue
-		}
-
-		if strings.Contains(trimmed, keyName) {
-			// This line references our key -- mark the whole Host block for removal
-			// Walk back to remove the Host line we already added
-			for len(result) > 0 {
-				prev := strings.TrimSpace(result[len(result)-1])
-				if strings.HasPrefix(prev, "Host ") {
-					result = result[:len(result)-1]
-					break
-				}
-				if prev == "" {
-					result = result[:len(result)-1]
-					continue
-				}
-				break
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "host ") {
+			if len(current.lines) > 0 {
+				blocks = append(blocks, current)
 			}
-			skip = true
+			current = hostBlock{lines: []string{line}}
 			continue
 		}
+		current.lines = append(current.lines, line)
 
-		result = append(result, line)
+		if strings.HasPrefix(lower, "identityfile ") {
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 2 {
+				idFile := strings.Trim(fields[1], `"'`)
+				if filepath.Base(filepath.FromSlash(idFile)) == keyName {
+					current.match = true
+				}
+			}
+		}
+	}
+	if len(current.lines) > 0 {
+		blocks = append(blocks, current)
 	}
 
-	cleaned := strings.TrimRight(strings.Join(result, "\n"), "\n") + "\n"
+	var kept []string
+	for _, b := range blocks {
+		if b.match {
+			continue
+		}
+		kept = append(kept, b.lines...)
+	}
+
+	cleaned := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\n"
 	_ = os.WriteFile(configPath, []byte(cleaned), 0600)
 }
 
-// cleanGlobalGitConfigForEmail removes a specific email/name from global .gitconfig
-func cleanGlobalGitConfigForEmail(email, name string) {
-	currentEmail, _ := exec.Command("git", "config", "--global", "user.email").Output()
-	if strings.TrimSpace(string(currentEmail)) == email {
-		_ = exec.Command("git", "config", "--global", "--unset", "user.email").Run()
+func cleanGlobalGitConfigForEmail(email string, names ...string) {
+	currentEmail, _ := HiddenCmd("git", "config", "--global", "user.email").Output()
+	if strings.EqualFold(strings.TrimSpace(string(currentEmail)), email) && email != "" {
+		_ = HiddenCmd("git", "config", "--global", "--unset", "user.email").Run()
 	}
-	currentName, _ := exec.Command("git", "config", "--global", "user.name").Output()
-	if strings.TrimSpace(string(currentName)) == name {
-		_ = exec.Command("git", "config", "--global", "--unset", "user.name").Run()
+	currentName, _ := HiddenCmd("git", "config", "--global", "user.name").Output()
+	trimmedName := strings.TrimSpace(string(currentName))
+	for _, n := range names {
+		if n != "" && trimmedName == n {
+			_ = HiddenCmd("git", "config", "--global", "--unset", "user.name").Run()
+			break
+		}
 	}
 }
 
-// cleanGlobalGitConfig removes matching email/name from global .gitconfig
 func cleanGlobalGitConfig(emails, names []string) {
-	currentEmail, _ := exec.Command("git", "config", "--global", "user.email").Output()
+	currentEmail, _ := HiddenCmd("git", "config", "--global", "user.email").Output()
 	trimmedEmail := strings.TrimSpace(string(currentEmail))
 	for _, email := range emails {
-		if trimmedEmail == email {
-			_ = exec.Command("git", "config", "--global", "--unset", "user.email").Run()
+		if email != "" && strings.EqualFold(trimmedEmail, email) {
+			_ = HiddenCmd("git", "config", "--global", "--unset", "user.email").Run()
 			break
 		}
 	}
 
-	currentName, _ := exec.Command("git", "config", "--global", "user.name").Output()
+	currentName, _ := HiddenCmd("git", "config", "--global", "user.name").Output()
 	trimmedName := strings.TrimSpace(string(currentName))
 	for _, name := range names {
-		if trimmedName == name {
-			_ = exec.Command("git", "config", "--global", "--unset", "user.name").Run()
+		if name != "" && trimmedName == name {
+			_ = HiddenCmd("git", "config", "--global", "--unset", "user.name").Run()
 			break
 		}
 	}
 }
 
-// clearGitCredentialsForAccount removes stored credentials from the OS credential store
 func clearGitCredentialsForAccount(email, username, provider string) {
 	if runtime.GOOS == "windows" {
 		clearWindowsCredentials(email, username, provider)
@@ -294,7 +290,6 @@ func clearGitCredentialsForAccount(email, username, provider string) {
 	}
 }
 
-// clearWindowsCredentials removes Git credentials from Windows Credential Manager
 func clearWindowsCredentials(email, username, provider string) {
 	targets := []string{
 		"git:https://github.com",
@@ -303,7 +298,6 @@ func clearWindowsCredentials(email, username, provider string) {
 		"git:https://dev.azure.com",
 	}
 
-	// Provider-specific targeting
 	switch provider {
 	case "github":
 		targets = []string{"git:https://github.com"}
@@ -316,26 +310,21 @@ func clearWindowsCredentials(email, username, provider string) {
 	}
 
 	for _, target := range targets {
-		_ = exec.Command("cmdkey", "/delete:"+target).Run()
+		_ = HiddenCmd("cmdkey", "/delete:"+target).Run()
 	}
-
 	if provider == "github" || provider == "" {
-		_ = exec.Command("cmdkey", "/delete:github.com").Run()
-		_ = exec.Command("cmdkey", "/delete:git:https://github.com").Run()
+		_ = HiddenCmd("cmdkey", "/delete:github.com").Run()
 	}
 }
 
-// clearMacOSCredentials removes Git credentials from macOS Keychain
 func clearMacOSCredentials(provider string) {
 	hosts := providerToHosts(provider)
 	for _, host := range hosts {
-		_ = exec.Command("security", "delete-internet-password", "-s", host).Run()
+		_ = HiddenCmd("security", "delete-internet-password", "-s", host).Run()
 	}
 }
 
-// clearLinuxCredentials clears stored credentials from common Linux credential stores
 func clearLinuxCredentials(provider string) {
-	// Clear from git-credential-store (~/.git-credentials)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -387,5 +376,5 @@ func removeAppConfigDirectory() {
 		return
 	}
 	configDir := filepath.Join(home, ".config", "gitmultiverse")
-	os.RemoveAll(configDir)
+	_ = os.RemoveAll(configDir)
 }

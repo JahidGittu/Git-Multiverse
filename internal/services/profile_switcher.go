@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -22,50 +22,110 @@ const (
 )
 
 type SwitchResult struct {
-	Account   string
-	Email     string
-	Scope     string
-	SSHKey    string
-	GPGKey    string
-	Directory string
+	Account          string   `json:"account"`
+	DisplayName      string   `json:"displayName"`
+	Email            string   `json:"email"`
+	Scope            string   `json:"scope"`
+	SSHKey           string   `json:"sshKey"`
+	SSHHostAlias     string   `json:"sshHostAlias,omitempty"`
+	GPGKey           string   `json:"gpgKey"`
+	Directory        string   `json:"directory"`
+	CredentialHelper bool     `json:"credentialHelperConfigured"`
+	HasStoredToken   bool     `json:"hasStoredToken"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
-// SwitchProfile activates a Git identity by account name.
-// Sets git config user.name/email, loads SSH key into agent, configures GPG signing.
+// SwitchProfile activates a Git identity by account name, username, or email.
+// Sets git config user.name/email, binds credential.namespace/username & gitm credential
+// helper, loads/isolates SSH keys, and configures GPG/SSH commit signing.
 func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountName string, scope SwitchScope, directory string) (*SwitchResult, error) {
 	var account models.Account
-	err := db.Preload("SSHKey").
-		Where("user_id = ? AND (name = ? OR email = ?)", userID, accountName, accountName).
+	err := db.WithContext(ctx).Preload("SSHKey").
+		Where("user_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?))", userID, accountName, accountName, accountName).
 		First(&account).Error
 	if err != nil {
 		return nil, fmt.Errorf("account '%s' not found. Run 'gitm account list' to see available accounts", accountName)
 	}
 
-	result := &SwitchResult{
-		Account: account.Name,
-		Email:   account.Email,
-		Scope:   string(scope),
+	authorName := account.AuthorName()
+	safeName := strings.ReplaceAll(strings.TrimSpace(account.Name), " ", "_")
+	if safeName == "" {
+		safeName = "default"
 	}
+
+	result := &SwitchResult{
+		Account:        account.Name,
+		DisplayName:    authorName,
+		Email:          account.Email,
+		Scope:          string(scope),
+		HasStoredToken: HasPAT(db, ctx, account.ID),
+	}
+
+	targetDir := directory
+	if targetDir == "" {
+		targetDir = "."
+	}
+	absDir, _ := filepath.Abs(targetDir)
 
 	switch scope {
 	case ScopeGlobal:
-		_ = exec.Command("git", "config", "--global", "user.name", account.Name).Run()
-		_ = exec.Command("git", "config", "--global", "user.email", account.Email).Run()
-	case ScopeDir:
-		if directory == "" {
-			directory = "."
+		if out, err := HiddenCmd("git", "config", "--global", "user.name", authorName).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("set global user.name: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
-		absDir, _ := filepath.Abs(directory)
+		if out, err := HiddenCmd("git", "config", "--global", "user.email", account.Email).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("set global user.email: %s (%w)", strings.TrimSpace(string(out)), err)
+		}
+		if account.Username != "" {
+			_ = HiddenCmd("git", "config", "--global", "credential.username", account.Username).Run()
+		}
+		_ = HiddenCmd("git", "config", "--global", "credential.namespace", "gitmultiverse:"+safeName).Run()
+		_ = HiddenCmd("git", "config", "--global", "gitmultiverse.account", account.Name).Run()
+	case ScopeDir:
 		result.Directory = absDir
-		applyDirConfig(absDir, account)
+		if err := AddDirectoryRuleForAccount(absDir, &account); err != nil {
+			return nil, err
+		}
+		// Warn if an explicit local override inside absDir shadows includeIf
+		if hasLocalUserConfig(absDir) {
+			result.Warnings = append(result.Warnings,
+				fmt.Sprintf("Repository '%s' has local user.name/user.email overrides that take precedence over directory includeIf rules. Run 'gitm rescue' or unset local overrides if needed.", absDir))
+		}
 	default:
-		_ = exec.Command("git", "config", "user.name", account.Name).Run()
-		_ = exec.Command("git", "config", "user.email", account.Email).Run()
+		result.Scope = string(ScopeLocal)
+		if _, err := runGitInDir(absDir, "rev-parse", "--git-dir"); err != nil {
+			return nil, fmt.Errorf("directory '%s' is not a git repository (use --scope dir or --scope global instead)", absDir)
+		}
+		result.Directory = absDir
+		if out, err := runGitCombinedInDir(absDir, "config", "--local", "user.name", authorName); err != nil {
+			return nil, fmt.Errorf("set local user.name: %s (%w)", out, err)
+		}
+		if out, err := runGitCombinedInDir(absDir, "config", "--local", "user.email", account.Email); err != nil {
+			return nil, fmt.Errorf("set local user.email: %s (%w)", out, err)
+		}
+		if account.Username != "" {
+			_, _ = runGitCombinedInDir(absDir, "config", "--local", "credential.username", account.Username)
+		}
+		_, _ = runGitCombinedInDir(absDir, "config", "--local", "credential.namespace", "gitmultiverse:"+safeName)
+		_, _ = runGitCombinedInDir(absDir, "config", "--local", "gitmultiverse.account", account.Name)
+	}
+
+	// Ensure gitm credential helper is registered if a stored PAT exists for this account.
+	if result.HasStoredToken {
+		if err := fixGitCredentialHelper(); err == nil {
+			result.CredentialHelper = true
+		} else {
+			result.Warnings = append(result.Warnings, "Could not register global credential.helper (!gitm credential): "+err.Error())
+		}
 	}
 
 	if account.SSHKey != nil {
 		result.SSHKey = account.SSHKey.Name
+		ensureSSHKeyMaterialOnDisk(account.SSHKey)
 		addSSHKeyToAgent(account.SSHKey.Name)
+		host := providerDefaultHost(account.Provider)
+		if alias, err := EnsureSSHHostBlock(host, safeName, account.SSHKey.Name); err == nil {
+			result.SSHHostAlias = alias
+		}
 	}
 
 	gpgKey := account.GPGKeyID
@@ -74,25 +134,58 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 	}
 	if gpgKey != "" {
 		result.GPGKey = gpgKey
-		configureGPGSigning(gpgKey, scope)
+		configureGPGSigning(gpgKey, scope, absDir)
+	} else if account.SSHKey != nil && account.SSHKey.PublicKey != "" && scope == ScopeLocal {
+		_, _ = runGitCombinedInDir(absDir, "config", "--local", "gpg.format", "ssh")
+		_, _ = runGitCombinedInDir(absDir, "config", "--local", "user.signingkey", account.SSHKey.PublicKey)
 	}
 
 	now := ctx.Value("now")
 	if now == nil {
-		db.Model(&account).Update("last_used", gorm.Expr("CURRENT_TIMESTAMP"))
+		db.WithContext(ctx).Model(&account).Update("last_used", gorm.Expr("CURRENT_TIMESTAMP"))
 	}
 
 	return result, nil
 }
 
-func applyDirConfig(dir string, account models.Account) {
-	gitDir := filepath.Join(dir, ".git")
-	if _, err := os.Stat(gitDir); err == nil {
-		_ = exec.Command("git", "-C", dir, "config", "user.name", account.Name).Run()
-		_ = exec.Command("git", "-C", dir, "config", "user.email", account.Email).Run()
-	} else {
-		_ = exec.Command("git", "config", "--global", "user.name", account.Name).Run()
-		_ = exec.Command("git", "config", "--global", "user.email", account.Email).Run()
+func runGitCombinedInDir(dir string, args ...string) (string, error) {
+	cmd := HiddenCmd("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func hasLocalUserConfig(dir string) bool {
+	if _, err := runGitInDir(dir, "rev-parse", "--git-dir"); err != nil {
+		return false
+	}
+	_, errEmail := runGitInDir(dir, "config", "--local", "user.email")
+	_, errName := runGitInDir(dir, "config", "--local", "user.name")
+	return errEmail == nil || errName == nil
+}
+
+func ensureSSHKeyMaterialOnDisk(sshKey *models.SSHKey) {
+	if sshKey == nil || sshKey.Name == "" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	keyPath := filepath.Join(home, ".ssh", sshKey.Name)
+	if _, err := os.Stat(keyPath); err == nil {
+		return
+	}
+	if sshKey.EncryptedPrivateKey == "" {
+		return
+	}
+	// Best-effort restore using device master key if encrypted with it
+	if mk, err := getOrCreateDeviceMasterKey(); err == nil {
+		if enc, err := NewEncryptionService(mk); err == nil {
+			if plain, err := enc.Decrypt(sshKey.EncryptedPrivateKey); err == nil {
+				_, _ = WriteSSHKeyToDisk(sshKey.Name, plain, sshKey.PublicKey)
+			}
+		}
 	}
 }
 
@@ -105,7 +198,62 @@ func addSSHKeyToAgent(keyName string) {
 	if _, err := os.Stat(keyPath); err != nil {
 		return
 	}
-	_ = exec.Command("ssh-add", keyPath).Run()
+	_ = HiddenCmd("ssh-add", keyPath).Run()
+}
+
+// EnsureSSHHostBlock writes or updates an isolated Host alias in ~/.ssh/config
+// with IdentitiesOnly yes so SSH never offers wrong keys for another account.
+func EnsureSSHHostBlock(hostName, profileSlug, keyName string) (string, error) {
+	if hostName == "" || keyName == "" {
+		return "", fmt.Errorf("host and key name are required")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		return "", err
+	}
+	keyPath := filepath.Join(sshDir, keyName)
+	if _, err := os.Stat(keyPath); err != nil {
+		return "", fmt.Errorf("private key %s missing on disk", keyPath)
+	}
+
+	alias := fmt.Sprintf("%s-%s", hostName, strings.ToLower(profileSlug))
+	configPath := filepath.Join(sshDir, "config")
+	existing := ""
+	if data, err := os.ReadFile(configPath); err == nil {
+		existing = string(data)
+	}
+
+	marker := fmt.Sprintf("# GitMultiverse: %s", alias)
+	block := fmt.Sprintf("\n%s\nHost %s\n  HostName %s\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n",
+		marker, alias, hostName, filepath.ToSlash(keyPath))
+
+	if strings.Contains(existing, "Host "+alias) {
+		return alias, nil
+	}
+	f, err := os.OpenFile(configPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(block); err != nil {
+		return "", err
+	}
+	return alias, nil
+}
+
+func providerDefaultHost(provider string) string {
+	switch strings.ToLower(provider) {
+	case models.ProviderGitLab:
+		return "gitlab.com"
+	case models.ProviderBitbucket:
+		return "bitbucket.org"
+	default:
+		return "github.com"
+	}
 }
 
 func getAccountGPGKey(account models.Account) string {
@@ -118,20 +266,44 @@ func getAccountGPGKey(account models.Account) string {
 	return ""
 }
 
-func configureGPGSigning(keyID string, scope SwitchScope) {
-	flag := "--local"
+func configureGPGSigning(keyID string, scope SwitchScope, dir string) {
 	if scope == ScopeGlobal {
-		flag = "--global"
+		_ = HiddenCmd("git", "config", "--global", "user.signingkey", keyID).Run()
+		_ = HiddenCmd("git", "config", "--global", "commit.gpgsign", "true").Run()
+		return
 	}
-	_ = exec.Command("git", "config", flag, "user.signingkey", keyID).Run()
-	_ = exec.Command("git", "config", flag, "commit.gpgsign", "true").Run()
+	if dir != "" {
+		_, _ = runGitCombinedInDir(dir, "config", "--local", "user.signingkey", keyID)
+		_, _ = runGitCombinedInDir(dir, "config", "--local", "commit.gpgsign", "true")
+	}
 }
 
-// GetCurrentIdentity returns the current git identity from config.
+// GetCurrentIdentity returns the effective git identity from the current working directory.
 func GetCurrentIdentity() (name, email, account string) {
-	nameOut, _ := exec.Command("git", "config", "user.name").Output()
-	emailOut, _ := exec.Command("git", "config", "user.email").Output()
-	name = strings.TrimSpace(string(nameOut))
-	email = strings.TrimSpace(string(emailOut))
-	return name, email, ""
+	return GetCurrentIdentityInDir("")
+}
+
+// GetCurrentIdentityInDir returns the effective git identity for dir (or cwd if empty).
+func GetCurrentIdentityInDir(dir string) (name, email, account string) {
+	name = readGitConfigValue(dir, "user.name")
+	email = readGitConfigValue(dir, "user.email")
+	account = readGitConfigValue(dir, "gitmultiverse.account")
+	if account == "" {
+		ns := readGitConfigValue(dir, "credential.namespace")
+		account = strings.TrimPrefix(ns, "gitmultiverse:")
+	}
+	return name, email, account
+}
+
+// RewriteRemoteToSSH converts an HTTPS remote URL into an SSH URL using optional SSH Host alias.
+func RewriteRemoteToSSH(remoteURL, sshHostAlias string) (string, error) {
+	parsed := git.ParseURL(remoteURL)
+	if !parsed.IsValid || parsed.Owner == "" || parsed.Repo == "" {
+		return "", fmt.Errorf("cannot parse remote URL '%s'", remoteURL)
+	}
+	host := parsed.Host
+	if sshHostAlias != "" {
+		host = sshHostAlias
+	}
+	return fmt.Sprintf("git@%s:%s/%s.git", host, parsed.Owner, parsed.Repo), nil
 }

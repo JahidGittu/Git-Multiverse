@@ -57,20 +57,21 @@ rm -rf "$TMPDIR_RULE"
 # Backup / Restore
 BACKUP_FILE="$(mktemp)"
 test_step "gitm backup"  $GITM backup --output "$BACKUP_FILE"
-test_step "gitm restore" $GITM restore --input "$BACKUP_FILE"
+test_step "gitm restore" $GITM restore --input "$BACKUP_FILE" --force
 rm -f "$BACKUP_FILE"
 
 # Prompt
 test_step "gitm prompt"              $GITM prompt
 test_step "gitm prompt --install bash" $GITM prompt --install bash
 
-# Help-only commands
-for cmd in sshkey scan fix auth init use hook install remove-user; do
+# Help-only & new Workbench CLI commands
+for cmd in ssh-key scan fix auth init use hook install remove-user rescue whoami repo credential; do
   test_step "gitm $cmd --help" $GITM "$cmd" --help
 done
 
 # Cleanup
-test_step "gitm account remove" $GITM account remove --name test-e2e
+test_step "gitm account credential --help" $GITM account credential --help
+test_step "gitm account delete" $GITM account delete test-e2e --force
 
 # Summary
 echo ""

@@ -4,11 +4,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // Pattern represents an auto-detection pattern for accounts
 type Pattern struct {
-	ID          uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	ID          uuid.UUID `json:"id" gorm:"type:uuid;primaryKey"`
 	AccountID   uuid.UUID  `json:"account_id" gorm:"type:uuid;not null"`
 	PatternType string     `json:"pattern_type" gorm:"size:50;not null"`
 	Pattern     string     `json:"pattern" gorm:"size:500;not null"`
@@ -24,6 +25,14 @@ type Pattern struct {
 
 func (Pattern) TableName() string {
 	return "patterns"
+}
+
+// BeforeCreate ensures a UUID is always assigned for SQLite compatibility.
+func (p *Pattern) BeforeCreate(_ *gorm.DB) error {
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	}
+	return nil
 }
 
 // PatternType constants

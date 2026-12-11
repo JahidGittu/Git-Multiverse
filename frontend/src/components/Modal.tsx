@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 
 interface ModalProps {
   open: boolean;
@@ -24,23 +25,21 @@ export default function Modal({ open, onClose, title, children, width = 'max-w-l
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px]"
       onClick={(e) => e.target === overlayRef.current && onClose()}
     >
-      <div className={`${width} w-full bg-brand-card border border-brand-border rounded-xl shadow-2xl slide-up`}>
-        <div className="flex items-center justify-between px-6 py-4 border-b border-brand-border">
-          <h2 className="text-lg font-semibold text-brand-text-primary">{title}</h2>
+      <div className={`${width} w-full bg-app-surface border border-app-border-strong rounded-xl shadow-2xl mx-4`}>
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-app-border">
+          <h2 className="text-sm font-semibold text-app-text">{title}</h2>
           <button
             onClick={onClose}
-            className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white/5 text-brand-text-secondary hover:text-brand-text-primary transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-white/10 text-app-muted hover:text-app-text transition-colors"
+            title="Close (Esc)"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
+            <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="px-6 py-5">{children}</div>
+        <div className="p-5 max-h-[82vh] overflow-y-auto">{children}</div>
       </div>
     </div>
   );

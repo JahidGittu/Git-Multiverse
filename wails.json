@@ -13,9 +13,9 @@
   "info": {
     "companyName": "GitMultiverse",
     "productName": "GitMultiverse",
-    "productVersion": "1.4.0",
-    "copyright": "Copyright 2024 GitMultiverse Team",
-    "comments": "Multi-Account Git Identity Manager"
+    "productVersion": "2.0.0",
+    "copyright": "Copyright 2026 GitMultiverse Team",
+    "comments": "Multi-Account Git Identity & Transport Workbench"
   },
   "frontend:dir": "frontend",
   "wailsjsdir": "frontend/src/wailsjs"

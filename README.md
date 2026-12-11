@@ -8,13 +8,13 @@
 
 ## Software Overview
 
-**GitMultiverse** is a multi-account Git identity manager that lets you work with multiple Git accounts (work, personal, open source) without manual switching. It provides:
+**GitMultiverse** is an enterprise multi-account Git identity & transport authentication manager that handles both commit authorship (`user.name`/`user.email`) and transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules) without manual switching or HTTP `403` collisions. It provides:
 
-- **CLI** (`gitm`) — Full-featured command-line tool for power users and automation
-- **Desktop App** (`GitMultiverse.exe`) — Windows GUI with the same capabilities, ideal for interactive workflows
-- **Shared database** — CLI and Desktop use the same SQLite database; changes sync instantly
+- **CLI** (`gitm`) — Full-featured command-line tool including `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, and `gitm repo move-up`
+- **Workbench Desktop App** (`GitMultiverse.exe`) — Wails v2 + React + WebView2 IDE workbench featuring Config Precedence Waterfall, Transport Auth Matrix, `Ctrl+K` Command Palette, and collapsible Rescue / Doctor Panel
+- **Shared database** — CLI and Desktop share the same encrypted SQLite vault (`~/.config/gitmultiverse/`)
 
-Both interfaces support the complete feature set: account management, smart clone, directory rules, commit fixing, SSH keys, hooks, backup/restore, and diagnostics. Choose CLI for scripts and terminals, or Desktop for point-and-click workflows.
+Both interfaces support the complete feature set: account & PAT vault management, `403` push rescue, GitHub Device Flow OAuth, smart clone, guarded init, directory rules, commit fixing, SSH keys, hooks, PBKDF2-encrypted backup/restore, and diagnostics.
 
 ---
 
@@ -79,11 +79,14 @@ GitMultiverse fixes this:
 
 | Task | Manual Way | With GitMultiverse |
 |------|------------|--------------------|
-| Switch identity | Run several git config + ssh-add commands | `gitm use work` |
+| Fix 403 push denied | Clear Windows Credential Manager, rewrite remotes & hunt local overrides | `gitm rescue` (or 1 click in Workbench) |
+| Isolate HTTPS push logins | Global cached login breaks org & multi-account repos | `gitm switch work` + `!gitm credential` (`useHttpPath=true`) |
+| Fix wrong-folder `git init` | Delete `.git` manually and re-init | `gitm repo move-up` |
+| Switch identity | Run several git config + ssh-add commands | `gitm use work` / `gitm switch work` |
 | Clone a repo | Clone, then configure manually | `gitm clone url` — auto-configured |
 | Fix wrong commit | Manual rebase, easy to break | `gitm fix --apply` |
-| Check active identity | Dig through git config | `gitm status` |
-| Per-folder identity | Complex `includeIf` in .gitconfig | `gitm rule add --dir ~/work --account work` |
+| Check active identity & auth | Dig through `git config --show-origin` | `gitm whoami` / `gitm status` |
+| Per-folder identity | Complex `includeIf` in `.gitconfig` | `gitm rule add --dir ~/work --account work` |
 
 ---
 

@@ -4,24 +4,24 @@ export default {
   theme: {
     extend: {
       colors: {
-        brand: {
-          bg: '#0F172A',
-          sidebar: '#111827',
-          card: '#1F2937',
-          'card-hover': '#283548',
+        app: {
+          bg: '#0B0D12',
+          sidebar: '#0E1117',
+          surface: '#131722',
+          hover: '#181E2C',
+          input: '#0A0C10',
+          border: '#1E2433',
+          'border-strong': '#2B3347',
           accent: '#6366F1',
           'accent-hover': '#818CF8',
-          success: '#10B981',
-          error: '#EF4444',
-          warning: '#F59E0B',
-          info: '#3B82F6',
-          'text-primary': '#F9FAFB',
-          'text-secondary': '#9CA3AF',
-          border: '#374151',
+          text: '#ECEFF4',
+          muted: '#8F9AA8',
+          dim: '#5E6877',
         },
       },
       fontFamily: {
-        sans: ['"Segoe UI Variable"', '"Segoe UI"', 'system-ui', 'sans-serif'],
+        sans: ['"Segoe UI Variable Text"', '"Segoe UI"', '-apple-system', 'BlinkMacSystemFont', 'Inter', 'sans-serif'],
+        mono: ['"Cascadia Code"', '"SF Mono"', '"JetBrains Mono"', 'Consolas', 'monospace'],
       },
     },
   },

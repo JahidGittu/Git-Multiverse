@@ -46,18 +46,32 @@ try {
     $Failed++
 }
 
-# 4. Build Windows GUI (needs binaries in cmd/GitMultiverse/bin; requires Wails)
+# 4. Build Windows GUI (Wails v2 WebView2 Desktop App)
 Write-Host "[4/6] Build Windows desktop app..." -ForegroundColor Yellow
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 try {
+    Push-Location frontend
+    try {
+        if (!(Test-Path "node_modules")) { cmd /c "npm install >nul 2>&1" }
+        cmd /c "npm run build >nul 2>&1"
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+    } finally {
+        Pop-Location
+    }
+
     New-Item -ItemType Directory -Path cmd/GitMultiverse/bin -Force | Out-Null
     Copy-Item bin/gitm.exe cmd/GitMultiverse/bin/ -Force
     Copy-Item bin/gitmultiverse-server.exe cmd/GitMultiverse/bin/ -Force
     Copy-Item bin/git-interceptor.exe cmd/GitMultiverse/bin/ -Force
-    go build ./cmd/GitMultiverse 2>&1 | Out-Null
+    go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }
     Write-Host "  PASS" -ForegroundColor Green
 } catch {
-    Write-Host "  SKIP (install Wails: go install github.com/wailsapp/wails/v2/cmd/wails@latest)" -ForegroundColor Gray
+    Write-Host "  FAIL ($_)" -ForegroundColor Red
+    $Failed++
+} finally {
+    $ErrorActionPreference = $prevEAP
 }
 
 # 5. Lint (optional - needs golangci-lint)

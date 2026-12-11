@@ -1,80 +1,51 @@
-# GitMultiverse - Wails Build Script
-# Builds the complete application with Wails (Go + WebView2)
-
+# GitMultiverse - Wails v2 Workbench Build Script
 $ErrorActionPreference = "Stop"
 
-Write-Host "=== GitMultiverse Wails Build ===" -ForegroundColor Cyan
-Write-Host ""
+Write-Host "=== GitMultiverse Wails v2 Workbench Build ===" -ForegroundColor Cyan
 
-# Step 1: Generate app icon
-Write-Host "[1/6] Generating app icon..." -ForegroundColor Yellow
+# Step 1: Ensure app icon exists
+Write-Host "[1/6] Checking app icon..." -ForegroundColor Yellow
 if (!(Test-Path "cmd/GitMultiverse/icon.ico")) {
     Push-Location scripts
     go run gen_icon.go
     Pop-Location
-    Write-Host "  Assets generated." -ForegroundColor Green
-} else {
-    Write-Host "  Assets already exist, skipping." -ForegroundColor Gray
 }
 
-# Step 2: Build CLI tools
-Write-Host "[2/6] Building CLI (gitm.exe)..." -ForegroundColor Yellow
-go build -o bin/gitm.exe ./cmd/cli
-Write-Host "  gitm.exe built." -ForegroundColor Green
+# Step 2: Build Workbench UI into cmd/GitMultiverse/dist
+Write-Host "[2/6] Building Workbench React UI..." -ForegroundColor Yellow
+Push-Location frontend
+if (!(Test-Path "node_modules")) { npm install }
+npm run build
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Frontend build failed" }
+Pop-Location
 
-# Step 3: Build backend server
-Write-Host "[3/6] Building backend server..." -ForegroundColor Yellow
-go build -o bin/gitmultiverse-server.exe ./cmd/backend
-Write-Host "  gitmultiverse-server.exe built." -ForegroundColor Green
+# Step 3: Build CLI, Server, Interceptor
+Write-Host "[3/6] Building CLI, server & interceptor..." -ForegroundColor Yellow
+New-Item -ItemType Directory -Path bin -Force | Out-Null
+go build -ldflags "-s -w" -o bin/gitm.exe ./cmd/cli
+go build -ldflags "-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
+go build -ldflags "-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
 
-# Step 4: Build git interceptor
-Write-Host "[4/6] Building git interceptor..." -ForegroundColor Yellow
-go build -o bin/git-interceptor.exe ./cmd/git-interceptor
-Write-Host "  git-interceptor.exe built." -ForegroundColor Green
-
-# Step 5: Copy binaries for embedding
-Write-Host "[5/6] Preparing embedded binaries..." -ForegroundColor Yellow
+# Step 4: Stage embedded binaries
+Write-Host "[4/6] Staging embedded binaries..." -ForegroundColor Yellow
 $embedDir = "cmd/GitMultiverse/bin"
-if (!(Test-Path $embedDir)) { New-Item -ItemType Directory -Path $embedDir -Force | Out-Null }
+New-Item -ItemType Directory -Path $embedDir -Force | Out-Null
 Copy-Item "bin/gitm.exe" "$embedDir/gitm.exe" -Force
 Copy-Item "bin/gitmultiverse-server.exe" "$embedDir/gitmultiverse-server.exe" -Force
 Copy-Item "bin/git-interceptor.exe" "$embedDir/git-interceptor.exe" -Force
-Write-Host "  Binaries copied to embed directory." -ForegroundColor Green
 
-# Step 6: Build Wails app
-Write-Host "[6/6] Building Wails application..." -ForegroundColor Yellow
-
-# Check if wails is available
-$wailsPath = Get-Command wails -ErrorAction SilentlyContinue
-if ($wailsPath) {
-    wails build -platform windows/amd64
-    Write-Host "  GitMultiverse.exe built with Wails." -ForegroundColor Green
-} else {
-    Write-Host "  Wails not found. Install with: go install github.com/wailsapp/wails/v2/cmd/wails@latest" -ForegroundColor Yellow
-    Write-Host "  Building with standard Go build (lxn/walk fallback)..." -ForegroundColor Yellow
-
-    # Install frontend dependencies and build
-    Push-Location frontend
-    if (!(Test-Path "node_modules")) {
-        Write-Host "  Installing frontend dependencies..." -ForegroundColor Gray
-        npm install
-    }
-    npm run build
+# Step 5: Embed Windows resources
+Write-Host "[5/6] Embedding Windows manifest & icon..." -ForegroundColor Yellow
+$env:Path = "$env:USERPROFILE\go\bin;$env:Path"
+if (Get-Command rsrc -ErrorAction SilentlyContinue) {
+    Push-Location cmd/GitMultiverse
+    rsrc -manifest manifest.xml -ico icon.ico -o rsrc.syso
     Pop-Location
-
-    # Build Go binary with embedded frontend
-    go build -ldflags "-H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
-    Write-Host "  GitMultiverse.exe built (walk mode)." -ForegroundColor Green
 }
 
-Write-Host ""
-Write-Host "=== Build Complete ===" -ForegroundColor Green
-Write-Host ""
-Write-Host "Output files:" -ForegroundColor Cyan
-Write-Host "  bin/gitm.exe                    - CLI tool"
-Write-Host "  bin/gitmultiverse-server.exe     - Backend server"
-Write-Host "  bin/git-interceptor.exe          - Git wrapper"
-Write-Host "  bin/GitMultiverse.exe            - Main application"
-Write-Host ""
-Write-Host "To build installer:" -ForegroundColor Cyan
-Write-Host "  .\scripts\build.ps1"
+# Step 6: Build Wails v2 application natively via Go
+Write-Host "[6/6] Building Wails v2 desktop binary..." -ForegroundColor Yellow
+go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+if ($LASTEXITCODE -ne 0) { throw "Wails desktop build failed" }
+
+Write-Host "Build Complete: bin/GitMultiverse.exe" -ForegroundColor Green

@@ -2,7 +2,6 @@ package services
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,7 +35,7 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 	var currentName, currentEmail string
 
 	for _, gitExe := range gitExePaths() {
-		out, err := exec.Command(gitExe, "config", "--list").Output()
+		out, err := HiddenCmd(gitExe, "config", "--list").Output()
 		if err != nil {
 			continue
 		}

@@ -2,17 +2,27 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 )
+
+// DeviceCodeResponse holds the response from GitHub's OAuth device flow initiation.
+type DeviceCodeResponse struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"`
+	VerificationURI string `json:"verification_uri"`
+	ExpiresIn       int    `json:"expires_in"`
+	Interval        int    `json:"interval"`
+}
 
 type OAuthConfig struct {
 	Provider     string
@@ -61,14 +71,25 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 	port := listener.Addr().(*net.TCPAddr).Port
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
 
-	authURL := fmt.Sprintf("%s?client_id=%s&redirect_uri=%s&scope=%s&response_type=code&state=gitm",
-		cfg.AuthURL, cfg.ClientID, url.QueryEscape(redirectURI), url.QueryEscape(strings.Join(cfg.Scopes, " ")))
+	stateBytes := make([]byte, 16)
+	if _, err := rand.Read(stateBytes); err != nil {
+		return nil, fmt.Errorf("failed to generate state: %w", err)
+	}
+	expectedState := hex.EncodeToString(stateBytes)
+
+	authURL := fmt.Sprintf("%s?client_id=%s&redirect_uri=%s&scope=%s&response_type=code&state=%s",
+		cfg.AuthURL, cfg.ClientID, url.QueryEscape(redirectURI), url.QueryEscape(strings.Join(cfg.Scopes, " ")), expectedState)
 
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("state") != expectedState {
+			errCh <- fmt.Errorf("invalid OAuth state parameter")
+			http.Error(w, "Invalid state", http.StatusBadRequest)
+			return
+		}
 		code := r.URL.Query().Get("code")
 		if code == "" {
 			errCh <- fmt.Errorf("no authorization code received")
@@ -151,14 +172,103 @@ func exchangeCode(cfg OAuthConfig, code, redirectURI string) (*OAuthToken, error
 }
 
 func openBrowser(url string) error {
-	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		return HiddenCmd("rundll32", "url.dll,FileProtocolHandler", url).Start()
 	case "darwin":
-		cmd = exec.Command("open", url)
+		return HiddenCmd("open", url).Start()
 	default:
-		cmd = exec.Command("xdg-open", url)
+		return HiddenCmd("xdg-open", url).Start()
 	}
-	return cmd.Start()
+}
+
+// StartGitHubDeviceFlow initiates GitHub's OAuth 2.0 Device Authorization Grant (no client secret required).
+func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeResponse, error) {
+	if clientID == "" {
+		return nil, fmt.Errorf("GitHub OAuth client_id is required for device flow")
+	}
+	if len(scopes) == 0 {
+		scopes = []string{"repo", "read:user", "user:email", "read:org"}
+	}
+	data := url.Values{
+		"client_id": {clientID},
+		"scope":     {strings.Join(scopes, " ")},
+	}
+	req, err := http.NewRequest("POST", "https://github.com/login/device/code", strings.NewReader(data.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("device flow start failed (%d): %s", resp.StatusCode, string(body))
+	}
+	var res DeviceCodeResponse
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, err
+	}
+	if res.Interval <= 0 {
+		res.Interval = 5
+	}
+	_ = openBrowser(res.VerificationURI)
+	return &res, nil
+}
+
+// PollGitHubDeviceToken polls GitHub until the user completes device code verification or it expires.
+func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *DeviceCodeResponse) (*OAuthToken, error) {
+	interval := time.Duration(deviceResp.Interval) * time.Second
+	deadline := time.Now().Add(time.Duration(deviceResp.ExpiresIn) * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+		data := url.Values{
+			"client_id":   {clientID},
+			"device_code": {deviceResp.DeviceCode},
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", "https://github.com/login/oauth/access_token", strings.NewReader(data.Encode()))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var parsed struct {
+			AccessToken string `json:"access_token"`
+			TokenType   string `json:"token_type"`
+			Scope       string `json:"scope"`
+			Error       string `json:"error"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			continue
+		}
+		if parsed.AccessToken != "" {
+			return &OAuthToken{AccessToken: parsed.AccessToken, TokenType: parsed.TokenType, Scope: parsed.Scope}, nil
+		}
+		switch parsed.Error {
+		case "authorization_pending":
+			continue
+		case "slow_down":
+			interval += 5 * time.Second
+		case "expired_token", "access_denied":
+			return nil, fmt.Errorf("device authorization %s", parsed.Error)
+		}
+	}
+	return nil, fmt.Errorf("device authorization timed out")
 }

@@ -13,14 +13,20 @@ import type {
   AppSettings,
   SystemInfo,
   AuditLog,
-  CloneEntry,
   DirectoryRule,
   SwitchResult,
   MismatchedCommit,
   OAuthImportResult,
-  StatusInfo,
+  RepoStatusOverview,
+  RepoConfigInspection,
+  RescueFixResult,
+  CredentialStatusInfo,
+  HookStatusResult,
+  BackupActionResult,
+  DeviceCodeResponse,
   CommitInfo,
   ReauthorResult,
+  CloneEntry,
 } from './types';
 
 declare global {
@@ -33,99 +39,719 @@ declare global {
   }
 }
 
-function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
+export const isWailsRuntime = (): boolean => Boolean(window.go?.main?.App);
+
+// Browser preview state for UI verification when Wails WebView2 runtime is not attached.
+const previewState = (() => {
+  const now = new Date().toISOString();
+  const accounts: Account[] = [
+    {
+      id: 'acc-jahid',
+      user_id: 'user-guest',
+      name: 'JahidGittu',
+      display_name: 'Jahid Hossen',
+      email: 'jahid.hossen.me@gmail.com',
+      username: 'JahidGittu',
+      provider: 'github',
+      account_type: 'personal',
+      ssh_key_id: 'key-jahid',
+      gpg_key_id: '',
+      has_token: true,
+      is_active: true,
+      is_default: true,
+      settings: { displayName: 'Jahid Hossen' },
+      last_used: now,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'acc-pttabd',
+      user_id: 'user-guest',
+      name: 'github-PTTABD',
+      display_name: 'Jahid Hossen (PTTABD)',
+      email: 'jahid.hossen.me@gmail.com',
+      username: 'JahidGittu',
+      provider: 'github',
+      account_type: 'work',
+      ssh_key_id: 'key-jahid',
+      gpg_key_id: '',
+      has_token: true,
+      is_active: true,
+      is_default: false,
+      settings: { organization: 'PTTABD' },
+      last_used: now,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'acc-codegittu',
+      user_id: 'user-guest',
+      name: 'codegittu',
+      display_name: 'Code Gittu',
+      email: 'codegittu@users.noreply.github.com',
+      username: 'codegittu',
+      provider: 'github',
+      account_type: 'shared',
+      ssh_key_id: null,
+      gpg_key_id: '',
+      has_token: false,
+      is_active: true,
+      is_default: false,
+      settings: {},
+      last_used: null,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const sshKeys: SSHKey[] = [
+    {
+      id: 'key-jahid',
+      user_id: 'user-guest',
+      name: 'id_ed25519_jahid',
+      public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJahidMultiversePreviewKey jahid.hossen.me@gmail.com',
+      fingerprint: 'SHA256:JahidMultiversePreviewFingerprint01',
+      key_type: 'ed25519',
+      passphrase_encrypted: false,
+      last_used: now,
+      created_at: now,
+    },
+  ];
+
+  const patterns: Pattern[] = [
+    {
+      id: 'pat-pttabd',
+      account_id: 'acc-pttabd',
+      pattern_type: 'org',
+      pattern: 'pttabd',
+      priority: 9,
+      is_enabled: true,
+      is_system: false,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'pat-jahid',
+      account_id: 'acc-jahid',
+      pattern_type: 'org',
+      pattern: 'jahidgittu',
+      priority: 8,
+      is_enabled: true,
+      is_system: false,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const rules: DirectoryRule[] = [
+    {
+      directory: 'C:/Users/USAMA/Desktop/Learn Web Dev/',
+      accountName: 'JahidGittu',
+      email: 'jahid.hossen.me@gmail.com',
+      profilePath: 'C:/Users/USAMA/.gitconfig-jahid',
+    },
+  ];
+
+  const repos: RepoScanResult[] = [
+    {
+      path: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+      remoteUrl: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
+      userName: 'Your Name',
+      userEmail: 'your.email@example.com',
+      accountName: '',
+      status: 'unknown-identity',
+      hasIssue: true,
+      issueReason: 'Local placeholder overrides global profile; initialized in images/ subfolder',
+    },
+    {
+      path: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
+      remoteUrl: 'git@github.com-personal:JahidGittu/Git-Multiverse.git',
+      userName: 'JahidGittu',
+      userEmail: 'jahid.hossen.me@gmail.com',
+      accountName: 'JahidGittu',
+      namespace: 'gitmultiverse:JahidGittu',
+      status: 'ok',
+      hasIssue: false,
+    },
+  ];
+
+  const inspectionByRepo: Record<string, RepoConfigInspection> = {
+    'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images': {
+      repoPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+      isGitRepo: true,
+      wrongFolder: {
+        detected: true,
+        currentRepoRoot: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+        suggestedParent: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive',
+        reason: "Repository was initialized inside asset folder 'images/', while parent 'Responsive/' contains project files and has no .git.",
+      },
+      effectiveName: 'Your Name',
+      effectiveEmail: 'your.email@example.com',
+      effectiveNamespace: '',
+      effectiveCredUsername: '',
+      activeAccount: '',
+      matchedAccount: 'github-PTTABD',
+      waterfall: [
+        { key: 'user.name', value: 'Your Name', scope: 'local', origin: '.git/config' },
+        { key: 'user.email', value: 'your.email@example.com', scope: 'local', origin: '.git/config' },
+        { key: 'remote.origin.url', value: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git', scope: 'local', origin: '.git/config' },
+        { key: 'user.name', value: 'JahidGittu', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig', overriddenBy: 'local (Your Name)' },
+        { key: 'user.email', value: 'jahid.hossen.me@gmail.com', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig', overriddenBy: 'local (your.email@example.com)' },
+        { key: 'url.git@github.com-personal:JahidGittu/.insteadof', value: 'https://github.com/JahidGittu/', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig' },
+      ],
+      remotes: [
+        {
+          name: 'origin',
+          url: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
+          protocol: 'https',
+          host: 'github.com',
+          owner: 'PTTABD',
+          repo: 'Module-7-part---4-Grid-Responsive-Practice-Resources',
+          expectedAccount: 'github-PTTABD',
+          expectedEmail: 'jahid.hossen.me@gmail.com',
+          authMechanism: 'windows-gcm',
+          conflictingRule: "Global rule 'https://github.com/JahidGittu/' -> 'git@github.com-personal:JahidGittu/' does not match 'PTTABD/...', falling back to cached HTTPS credentials",
+        },
+      ],
+      credentialHelpers: ['manager'],
+      useHttpPath: false,
+      osCachedCredentials: ['git:https://github.com (codegittu)'],
+      hooksInstalled: false,
+      globalHookInstalled: false,
+      issues: [
+        {
+          id: 'local-placeholder-override',
+          severity: 'critical',
+          title: "Local placeholder identity ('Your Name <your.email@example.com>') overrides global profile",
+          rootCause: 'Placeholder git config values in .git/config override your ~/.gitconfig and includeIf rules.',
+          explanation: 'Unsetting local user.name and user.email lets your global or directory-matched profile take effect immediately.',
+          fixId: 'unset-local-identity',
+          fixLabel: 'Unset local placeholder overrides',
+          fixCommand: 'git config --unset user.name && git config --unset user.email',
+        },
+        {
+          id: 'insteadof-bypass-origin',
+          severity: 'warning',
+          title: 'Org URL bypasses personal insteadOf SSH rewrite',
+          rootCause: "Org repository 'PTTABD/...' misses your JahidGittu insteadOf rewrite and hits cached Windows Credential Manager (codegittu -> 403).",
+          explanation: 'Enable !gitm credential helper with useHttpPath=true so HTTPS pushes use github-PTTABD / JahidGittu tokens cleanly.',
+          fixId: 'bind-account-https',
+          fixLabel: 'Bind repo to JahidGittu & enable !gitm credential',
+          fixCommand: 'gitm switch JahidGittu && git config --global credential.helper "!gitm credential"',
+          params: { account: 'JahidGittu', clearCached: 'true' },
+        },
+        {
+          id: 'wrong-folder-init',
+          severity: 'warning',
+          title: 'Git initialized inside a subfolder (images)',
+          rootCause: "Repository initialized inside 'images/' while parent 'Responsive/' lacks .git.",
+          explanation: "Only files inside images/ are tracked; parent HTML/CSS files are excluded.",
+          fixId: 'move-repo-up',
+          fixLabel: 'Move .git up to parent folder (Responsive)',
+          fixCommand: 'gitm repo move-up --path "C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images"',
+        },
+      ],
+    },
+    'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse': {
+      repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
+      isGitRepo: true,
+      wrongFolder: { detected: false },
+      effectiveName: 'Jahid Hossen',
+      effectiveEmail: 'jahid.hossen.me@gmail.com',
+      effectiveNamespace: 'gitmultiverse:JahidGittu',
+      effectiveCredUsername: 'JahidGittu',
+      activeAccount: 'JahidGittu',
+      matchedAccount: 'JahidGittu',
+      waterfall: [
+        { key: 'user.name', value: 'Jahid Hossen', scope: 'local', origin: '.git/config' },
+        { key: 'user.email', value: 'jahid.hossen.me@gmail.com', scope: 'local', origin: '.git/config' },
+        { key: 'credential.namespace', value: 'gitmultiverse:JahidGittu', scope: 'local', origin: '.git/config' },
+        { key: 'credential.helper', value: '!gitm credential', scope: 'global', origin: '~/.gitconfig' },
+      ],
+      remotes: [
+        {
+          name: 'origin',
+          url: 'git@github.com-personal:JahidGittu/Git-Multiverse.git',
+          protocol: 'ssh',
+          host: 'github.com-personal',
+          owner: 'JahidGittu',
+          repo: 'Git-Multiverse',
+          expectedAccount: 'JahidGittu',
+          expectedEmail: 'jahid.hossen.me@gmail.com',
+          authMechanism: 'ssh-identities-only',
+        },
+      ],
+      credentialHelpers: ['!gitm credential'],
+      useHttpPath: true,
+      osCachedCredentials: [],
+      hooksInstalled: true,
+      globalHookInstalled: true,
+      issues: [],
+    },
+  };
+
+  return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo };
+})();
+
+async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
   if (window.go?.main?.App?.[method]) {
     return window.go.main.App[method](...args) as Promise<T>;
   }
-  return Promise.reject(new Error(`Wails binding not available: ${method}`));
+  return previewDispatch<T>(method, args);
 }
 
-// Dashboard
+async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
+  const defaultPath = 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images';
+  switch (method) {
+    case 'WindowMinimize':
+    case 'WindowToggleMaximize':
+    case 'WindowClose':
+      return undefined as T;
+    case 'WindowIsMaximized':
+      return false as T;
+    case 'SelectDirectory':
+      return 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive' as T;
+    case 'SelectFile':
+      return 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
+    case 'SaveFileDialog':
+      return 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
+    case 'OpenExternalURL':
+      window.open(String(args[0] || 'https://github.com'), '_blank', 'noopener');
+      return undefined as T;
+    case 'ShouldShowInstaller':
+      return false as T;
+    case 'GetDashboardStats':
+      return {
+        totalAccounts: previewState.accounts.length,
+        totalSSHKeys: previewState.sshKeys.length,
+        totalClones: 14,
+        totalPatterns: previewState.patterns.length,
+        gitVersion: 'git version 2.47.1.windows.1',
+        cliAvailable: true,
+        isInstalled: true,
+        credentialHelperActive: true,
+        globalHookInstalled: false,
+        activeAccount: previewState.accounts[0]?.name || 'None',
+        activeEmail: previewState.accounts[0]?.email || '',
+        recentClones: [
+          {
+            id: 'cl-1',
+            url: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
+            repositoryName: 'Module-7-part---4-Grid-Responsive-Practice-Resources',
+            provider: 'github',
+            accountName: 'github-PTTABD',
+            localPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive',
+            confidence: 0.94,
+            createdAt: new Date().toISOString(),
+          },
+        ] satisfies CloneEntry[],
+        accountsByType: { github: 3 },
+      } as T;
+    case 'GetStatus': {
+      const rp = String(args[0] || defaultPath);
+      const insp = await previewDispatch<RepoConfigInspection>('InspectRepoConfig', [rp]);
+      return {
+        name: insp.effectiveName,
+        email: insp.effectiveEmail,
+        account: insp.activeAccount || previewState.accounts[0]?.name || '',
+        namespace: insp.effectiveNamespace,
+        credentialHelperActive: insp.credentialHelpers.some((h) => h.includes('gitm credential')),
+        useHttpPath: insp.useHttpPath,
+        globalHookInstalled: insp.globalHookInstalled,
+        rulesCount: previewState.rules.length,
+        accountsCount: previewState.accounts.length,
+        inspection: insp,
+      } as T;
+    }
+    case 'InspectRepoConfig': {
+      const rp = String(args[0] || defaultPath);
+      const existing = previewState.inspectionByRepo[rp];
+      if (existing) return structuredClone(existing) as T;
+      return structuredClone(previewState.inspectionByRepo[defaultPath]) as T;
+    }
+    case 'AnalyzeError': {
+      const rp = String(args[0] || defaultPath);
+      const errText = String(args[1] || '');
+      const base = await previewDispatch<RepoConfigInspection>('InspectRepoConfig', [rp]);
+      if (errText.toLowerCase().includes('403') || errText.toLowerCase().includes('denied to')) {
+        base.issues = [
+          {
+            id: 'error-403-preview',
+            severity: 'critical',
+            title: 'HTTP 403 Push Denied: Authenticated as wrong cached account',
+            rootCause: 'Git used Windows Credential Manager (codegittu) instead of your bound GitMultiverse token.',
+            explanation: 'Commit author config does not control HTTP transport credentials. Bind JahidGittu and enable !gitm credential.',
+            fixId: 'bind-account-https',
+            fixLabel: 'Bind JahidGittu + enable !gitm credential + clear cached login',
+            fixCommand: 'gitm switch JahidGittu --scope local',
+            params: { account: 'JahidGittu', clearCached: 'true' },
+          },
+          ...base.issues.filter((i) => i.id !== 'error-403-preview'),
+        ];
+      }
+      return base as T;
+    }
+    case 'ApplyRescueFix': {
+      const rp = String(args[0] || defaultPath);
+      const fixID = String(args[1] || '');
+      const insp = previewState.inspectionByRepo[rp] || previewState.inspectionByRepo[defaultPath];
+      if (fixID === 'unset-local-identity') {
+        insp.effectiveName = 'JahidGittu';
+        insp.effectiveEmail = 'jahid.hossen.me@gmail.com';
+        insp.waterfall = insp.waterfall.filter((w) => !(w.scope === 'local' && (w.key === 'user.name' || w.key === 'user.email')));
+        insp.issues = insp.issues.filter((i) => i.id !== 'local-placeholder-override');
+      } else if (fixID === 'bind-account-https' || fixID === 'enable-gitm-credential') {
+        insp.credentialHelpers = ['!gitm credential'];
+        insp.useHttpPath = true;
+        insp.effectiveNamespace = 'gitmultiverse:JahidGittu';
+        insp.activeAccount = 'JahidGittu';
+        insp.osCachedCredentials = [];
+        insp.remotes.forEach((r) => {
+          if (r.protocol === 'https') {
+            r.authMechanism = 'gitm-credential';
+            r.conflictingRule = '';
+          }
+        });
+        insp.issues = insp.issues.filter((i) => !i.id.includes('403') && !i.id.includes('insteadof'));
+      } else if (fixID === 'switch-remote-ssh') {
+        insp.remotes.forEach((r) => {
+          r.protocol = 'ssh';
+          r.url = `git@github.com-jahidgittu:${r.owner}/${r.repo}.git`;
+          r.authMechanism = 'ssh-identities-only';
+          r.conflictingRule = '';
+        });
+        insp.issues = insp.issues.filter((i) => !i.id.includes('403') && !i.id.includes('insteadof'));
+      } else if (fixID === 'move-repo-up') {
+        const parent = insp.wrongFolder.suggestedParent || 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive';
+        insp.wrongFolder = { detected: false };
+        insp.repoPath = parent;
+        insp.issues = insp.issues.filter((i) => i.id !== 'wrong-folder-init');
+      }
+      return {
+        fixId: fixID,
+        success: true,
+        summary: `Applied ${fixID}`,
+        actionsTaken: [`Executed ${fixID} cleanly in workspace`],
+        updatedInspection: structuredClone(insp),
+      } as T;
+    }
+    case 'UnsetRepoConfig': {
+      const rp = String(args[0] || defaultPath);
+      const scope = String(args[1] || 'local');
+      const key = String(args[2] || '');
+      const insp = previewState.inspectionByRepo[rp] || previewState.inspectionByRepo[defaultPath];
+      insp.waterfall = insp.waterfall.filter((w) => !(w.scope === scope && w.key === key));
+      return structuredClone(insp) as T;
+    }
+    case 'SwitchProfile': {
+      const accountName = String(args[0] || '');
+      const scope = String(args[1] || 'local');
+      const dir = String(args[2] || '');
+      const found = previewState.accounts.find((a) => a.name.toLowerCase() === accountName.toLowerCase()) || previewState.accounts[0];
+      return {
+        account: found.name,
+        displayName: found.display_name || found.name,
+        email: found.email,
+        scope,
+        sshKey: found.ssh_key_id ? 'id_ed25519_jahid' : '',
+        sshHostAlias: found.ssh_key_id ? `github.com-${found.name.toLowerCase()}` : '',
+        gpgKey: found.gpg_key_id,
+        directory: dir,
+        credentialHelperConfigured: found.has_token,
+        hasStoredToken: found.has_token,
+      } as T;
+    }
+    case 'GetAccounts':
+      return [...previewState.accounts] as T;
+    case 'CreateAccount': {
+      const input = args[0] as CreateAccountInput;
+      const created: Account = {
+        id: 'acc-' + Math.random().toString(36).slice(2, 8),
+        user_id: 'user-guest',
+        name: input.name,
+        display_name: input.display_name || input.name,
+        email: input.email,
+        username: input.username,
+        provider: input.provider,
+        account_type: input.account_type || 'personal',
+        ssh_key_id: input.ssh_key_id || null,
+        gpg_key_id: input.gpg_key_id || '',
+        has_token: false,
+        is_active: true,
+        is_default: input.is_default,
+        settings: input.settings || {},
+        last_used: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      previewState.accounts.push(created);
+      return created as T;
+    }
+    case 'StoreAccountCredential': {
+      const id = String(args[0]);
+      const tok = String(args[1] || '');
+      const acc = previewState.accounts.find((a) => a.id === id);
+      if (acc) acc.has_token = true;
+      return (tok.length > 8 ? tok.slice(0, 4) + '••••' + tok.slice(-4) : '••••••••') as T;
+    }
+    case 'DeleteAccountCredential': {
+      const id = String(args[0]);
+      const acc = previewState.accounts.find((a) => a.id === id);
+      if (acc) acc.has_token = false;
+      return undefined as T;
+    }
+    case 'GetAccountCredentialStatus': {
+      const id = String(args[0]);
+      const acc = previewState.accounts.find((a) => a.id === id);
+      return { accountId: id, hasToken: Boolean(acc?.has_token), masked: acc?.has_token ? 'ghp_••••9x2z' : '' } as T;
+    }
+    case 'DeleteAccount':
+    case 'RemoveAccountCompletely': {
+      const id = String(args[0]);
+      const idx = previewState.accounts.findIndex((a) => a.id === id);
+      if (idx >= 0) previewState.accounts.splice(idx, 1);
+      return undefined as T;
+    }
+    case 'SetDefaultAccount': {
+      const id = String(args[0]);
+      previewState.accounts.forEach((a) => (a.is_default = a.id === id));
+      return undefined as T;
+    }
+    case 'GetSSHKeys':
+      return [...previewState.sshKeys] as T;
+    case 'GenerateSSHKey': {
+      const k: SSHKey = {
+        id: 'key-' + Math.random().toString(36).slice(2, 7),
+        user_id: 'user-guest',
+        name: String(args[0] || 'id_ed25519_custom'),
+        public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewPreviewKeyGenerated user@gitmultiverse',
+        fingerprint: 'SHA256:' + Math.random().toString(36).slice(2, 16),
+        key_type: String(args[1] || 'ed25519'),
+        passphrase_encrypted: false,
+        last_used: null,
+        created_at: new Date().toISOString(),
+      };
+      previewState.sshKeys.push(k);
+      return k as T;
+    }
+    case 'GetPatterns':
+      return [...previewState.patterns] as T;
+    case 'CreatePattern': {
+      const input = args[0] as CreatePatternInput;
+      const p: Pattern = {
+        id: 'pat-' + Math.random().toString(36).slice(2, 7),
+        account_id: input.account_id,
+        pattern_type: input.pattern_type,
+        pattern: input.pattern,
+        priority: input.priority,
+        is_enabled: true,
+        is_system: false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      previewState.patterns.push(p);
+      return p as T;
+    }
+    case 'DeletePattern': {
+      const id = String(args[0]);
+      const idx = previewState.patterns.findIndex((p) => p.id === id);
+      if (idx >= 0) previewState.patterns.splice(idx, 1);
+      return undefined as T;
+    }
+    case 'GetDirectoryRules':
+      return [...previewState.rules] as T;
+    case 'AddDirectoryRule': {
+      const dir = String(args[0]);
+      const accName = String(args[1]);
+      const acc = previewState.accounts.find((a) => a.name === accName) || previewState.accounts[0];
+      previewState.rules.push({
+        directory: dir,
+        accountName: acc.name,
+        email: acc.email,
+        profilePath: `C:/Users/USAMA/.config/gitmultiverse/profiles/${acc.name}.gitconfig`,
+      });
+      return undefined as T;
+    }
+    case 'RemoveDirectoryRule': {
+      const dir = String(args[0]);
+      const idx = previewState.rules.findIndex((r) => r.directory === dir);
+      if (idx >= 0) previewState.rules.splice(idx, 1);
+      return undefined as T;
+    }
+    case 'ScanRepositories':
+      return [...previewState.repos] as T;
+    case 'DetectAccount': {
+      const url = String(args[0] || '');
+      const matched = url.toLowerCase().includes('pttabd') ? previewState.accounts[1] : previewState.accounts[0];
+      return { account: matched, pattern: url.toLowerCase().includes('pttabd') ? 'org: pttabd' : 'org: jahidgittu', confidence: 0.94 } as T;
+    }
+    case 'RunDiagnostics':
+      return [
+        { name: 'git-installed', status: 'pass', message: 'Git 2.47.1 installed', severity: 'critical', canAutoFix: false },
+        { name: 'git-credential-helper', status: 'warn', message: 'External helper active without multi-account isolation', severity: 'warning', canAutoFix: true },
+        { name: 'global-pre-commit-hook', status: 'warn', message: 'Global pre-commit identity guard not active', severity: 'info', canAutoFix: true },
+        { name: 'cli-in-path', status: 'pass', message: 'gitm CLI available', severity: 'warning', canAutoFix: true },
+        { name: 'database-health', status: 'pass', message: 'SQLite vault database healthy', severity: 'critical', canAutoFix: false },
+      ] as T;
+    case 'ListCommits':
+      return [
+        {
+          hash: 'aa05ebe982a10044b2390e53d12c2f1091d85a12',
+          shortHash: 'aa05ebe',
+          authorName: 'Your Name',
+          authorEmail: 'your.email@example.com',
+          committerName: 'Your Name',
+          committerEmail: 'your.email@example.com',
+          subject: 'Grid Responsive Practice Resources',
+          date: new Date().toISOString(),
+          isPushed: false,
+        },
+      ] as T;
+    case 'FindMismatchedCommits':
+      return [
+        {
+          hash: 'aa05ebe982a10044b2390e53d12c2f1091d85a12',
+          authorName: 'Your Name',
+          authorEmail: 'your.email@example.com',
+          subject: 'Grid Responsive Practice Resources',
+          isPushed: false,
+          expectedName: 'Jahid Hossen',
+          expectedEmail: 'jahid.hossen.me@gmail.com',
+        },
+      ] as T;
+    case 'FixMismatchedCommits':
+      return 1 as T;
+    case 'GetHookStatus':
+      return { repoInstalled: false, globalInstalled: false, repoPath: String(args[0] || '') } as T;
+    case 'GetAuditLogs':
+      return [] as T;
+    case 'GetSystemInfo':
+      return {
+        os: 'windows',
+        arch: 'amd64',
+        goVersion: 'go1.26.0',
+        gitVersion: 'git version 2.47.1',
+        appVersion: '2.0.0',
+        installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
+        configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
+        databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
+      } as T;
+    case 'GetSettings':
+      return {
+        autoStart: false,
+        minimizeToTray: false,
+        theme: 'dark',
+        cliPath: 'gitm',
+        databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
+        autoDetect: true,
+      } as T;
+    default:
+      return undefined as T;
+  }
+}
+
+// Window & OS Dialogs
+export const windowMinimize = () => callGo<void>('WindowMinimize');
+export const windowToggleMaximize = () => callGo<void>('WindowToggleMaximize');
+export const windowClose = () => callGo<void>('WindowClose');
+export const windowIsMaximized = () => callGo<boolean>('WindowIsMaximized');
+export const selectDirectory = (title = 'Select Repository or Folder') => callGo<string>('SelectDirectory', title);
+export const selectFile = (title = 'Select File', pattern = '') => callGo<string>('SelectFile', title, pattern);
+export const saveFileDialog = (title = 'Save File', defaultFilename = 'gitmultiverse-backup.json') =>
+  callGo<string>('SaveFileDialog', title, defaultFilename);
+export const openExternalURL = (url: string) => callGo<void>('OpenExternalURL', url);
+
+// Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
 export const shouldShowInstaller = () => callGo<boolean>('ShouldShowInstaller');
+export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);
+export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
 
-// Accounts
+// 403 Rescue & Config Precedence Waterfall
+export const inspectRepoConfig = (repoPath = '') => callGo<RepoConfigInspection>('InspectRepoConfig', repoPath);
+export const analyzeError = (repoPath: string, errorText: string) =>
+  callGo<RepoConfigInspection>('AnalyzeError', repoPath, errorText);
+export const applyRescueFix = (repoPath: string, fixID: string, params: Record<string, string> = {}) =>
+  callGo<RescueFixResult>('ApplyRescueFix', repoPath, fixID, params);
+export const unsetRepoConfig = (repoPath: string, scope: string, key: string) =>
+  callGo<RepoConfigInspection>('UnsetRepoConfig', repoPath, scope, key);
+export const moveRepoRootUp = (repoPath: string) => callGo<string>('MoveRepoRootUp', repoPath);
+export const initRepository = (repoPath: string, accountName = '') =>
+  callGo<RepoStatusOverview>('InitRepository', repoPath, accountName);
+
+// Accounts & Credential Vault
 export const getAccounts = () => callGo<Account[]>('GetAccounts');
 export const createAccount = (input: CreateAccountInput) => callGo<Account>('CreateAccount', input);
 export const updateAccount = (id: string, input: UpdateAccountInput) => callGo<Account>('UpdateAccount', id, input);
 export const deleteAccount = (id: string) => callGo<void>('DeleteAccount', id);
 export const setDefaultAccount = (id: string) => callGo<void>('SetDefaultAccount', id);
+export const storeAccountCredential = (accountID: string, token: string, tokenType = 'pat') =>
+  callGo<string>('StoreAccountCredential', accountID, token, tokenType);
+export const deleteAccountCredential = (accountID: string) => callGo<void>('DeleteAccountCredential', accountID);
+export const getAccountCredentialStatus = (accountID: string) =>
+  callGo<CredentialStatusInfo>('GetAccountCredentialStatus', accountID);
 export const removeAccountCompletely = (id: string) => callGo<void>('RemoveAccountCompletely', id);
 export const removeUserCompletely = () => callGo<void>('RemoveUserCompletely');
 
+// OAuth / Device Flow
+export const startGitHubDeviceFlow = (clientID: string) => callGo<DeviceCodeResponse>('StartGitHubDeviceFlow', clientID);
+export const completeGitHubDeviceFlow = (clientID: string, deviceResp: DeviceCodeResponse) =>
+  callGo<OAuthImportResult>('CompleteGitHubDeviceFlow', clientID, deviceResp);
+export const authGitHub = (token: string, clientID = '', clientSecret = '') =>
+  callGo<OAuthImportResult>('AuthGitHub', clientID, clientSecret, token);
+export const authGitLab = (token: string, clientID = '', clientSecret = '') =>
+  callGo<OAuthImportResult>('AuthGitLab', clientID, clientSecret, token);
+
 // SSH Keys
 export const getSSHKeys = () => callGo<SSHKey[]>('GetSSHKeys');
-export const generateSSHKey = (name: string, keyType: string) => callGo<SSHKey>('GenerateSSHKey', name, keyType);
+export const generateSSHKey = (name: string, keyType = 'ed25519') => callGo<SSHKey>('GenerateSSHKey', name, keyType);
 export const deleteSSHKey = (id: string) => callGo<void>('DeleteSSHKey', id);
+export const discoverSSHKeys = () => callGo<SSHKey[]>('DiscoverSSHKeys');
+export const importGitAccounts = () => callGo<number>('ImportGitAccounts');
 
-// Patterns
+// Patterns & Rules & Hooks
 export const getPatterns = () => callGo<Pattern[]>('GetPatterns');
 export const createPattern = (input: CreatePatternInput) => callGo<Pattern>('CreatePattern', input);
 export const deletePattern = (id: string) => callGo<void>('DeletePattern', id);
-
-// Detection & Clone
-export const detectAccount = (url: string) => callGo<DetectResult>('DetectAccount', url);
-export const cloneRepository = (url: string, targetPath: string) => callGo<string>('CloneRepository', url, targetPath);
-
-// Scanner
-export const scanRepositories = (rootPath: string) => callGo<RepoScanResult[]>('ScanRepositories', rootPath);
-
-// Doctor
-export const runDiagnostics = () => callGo<DiagnosticResult[]>('RunDiagnostics');
-export const fixDiagnostic = (name: string) => callGo<void>('FixDiagnostic', name);
-
-// Audit
-export const getAuditLogs = () => callGo<AuditLog[]>('GetAuditLogs');
-
-// Clone History
-export const getCloneHistory = () => callGo<CloneEntry[]>('GetCloneHistory');
-
-// System
-export const getSystemInfo = () => callGo<SystemInfo>('GetSystemInfo');
-export const getSettings = () => callGo<AppSettings>('GetSettings');
-export const updateSettings = (settings: AppSettings) => callGo<void>('UpdateSettings', settings);
-
-// Install
-export const runInstallation = (targetDir: string) => callGo<void>('RunInstallation', targetDir);
-export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
-
-// Import
-export const importGitAccounts = () => callGo<number>('ImportGitAccounts');
-export const discoverSSHKeys = () => callGo<SSHKey[]>('DiscoverSSHKeys');
-
-// Profile Switcher
-export const switchProfile = (accountName: string, scope: string, dir?: string) =>
-  callGo<SwitchResult>('SwitchProfile', accountName, scope, dir || '');
-export const getStatus = () => callGo<StatusInfo>('GetStatus');
-
-// Directory Rules
 export const getDirectoryRules = () => callGo<DirectoryRule[]>('GetDirectoryRules');
 export const addDirectoryRule = (dir: string, accountName: string) =>
   callGo<void>('AddDirectoryRule', dir, accountName);
 export const removeDirectoryRule = (dir: string) => callGo<void>('RemoveDirectoryRule', dir);
+export const getHookStatus = (repoPath = '') => callGo<HookStatusResult>('GetHookStatus', repoPath);
+export const installHook = (scope: 'local' | 'global', repoPath = '') => callGo<void>('InstallHook', scope, repoPath);
+export const removeHook = (scope: 'local' | 'global', repoPath = '') => callGo<void>('RemoveHook', scope, repoPath);
 
-// Commit Fixer
-export const findMismatchedCommits = (repoPath: string, limit: number) =>
-  callGo<MismatchedCommit[]>('FindMismatchedCommits', repoPath, limit);
-export const fixMismatchedCommits = (repoPath: string, name: string, email: string, limit: number) =>
-  callGo<number>('FixMismatchedCommits', repoPath, name, email, limit);
+// Detection, Clone, Scanner
+export const detectAccount = (url: string) => callGo<DetectResult>('DetectAccount', url);
+export const cloneRepository = (url: string, targetPath = '', accountName = '') =>
+  callGo<string>('CloneRepository', url, targetPath, accountName);
+export const scanRepositories = (rootPath = '') => callGo<RepoScanResult[]>('ScanRepositories', rootPath);
+export const getCloneHistory = () => callGo<CloneEntry[]>('GetCloneHistory');
 
-// Backup & Restore
-export const createBackup = (outputPath: string, includeKeys: boolean, password: string) =>
-  callGo<string>('CreateBackup', outputPath, includeKeys, password);
-export const restoreBackup = (inputPath: string, password: string) =>
-  callGo<void>('RestoreBackup', inputPath, password);
+// Doctor & Status & Profile
+export const runDiagnostics = () => callGo<DiagnosticResult[]>('RunDiagnostics');
+export const fixDiagnostic = (name: string) => callGo<void>('FixDiagnostic', name);
+export const getAuditLogs = () => callGo<AuditLog[]>('GetAuditLogs');
+export const getSystemInfo = () => callGo<SystemInfo>('GetSystemInfo');
+export const getSettings = () => callGo<AppSettings>('GetSettings');
+export const updateSettings = (settings: AppSettings) => callGo<void>('UpdateSettings', settings);
+export const switchProfile = (accountName: string, scope: 'local' | 'global' | 'dir', dir = '') =>
+  callGo<SwitchResult>('SwitchProfile', accountName, scope, dir);
+export const getStatus = (repoPath = '') => callGo<RepoStatusOverview>('GetStatus', repoPath);
 
-// OAuth Import
-export const authGitHub = (token: string) => callGo<OAuthImportResult>('AuthGitHub', token);
-export const authGitLab = (token: string) => callGo<OAuthImportResult>('AuthGitLab', token);
-
-// Commit Management
-export const listCommits = (repoPath: string, limit: number) =>
-  callGo<CommitInfo[]>('ListCommits', repoPath, limit);
+// Commits & Backup
+export const listCommits = (repoPath: string, limit = 50) => callGo<CommitInfo[]>('ListCommits', repoPath, limit);
 export const rewordCommit = (repoPath: string, hash: string, message: string) =>
   callGo<void>('RewordCommit', repoPath, hash, message);
 export const reauthorCommit = (repoPath: string, hash: string, name: string, email: string) =>
   callGo<void>('ReauthorCommit', repoPath, hash, name, email);
 export const bulkReauthor = (repoPath: string, oldEmail: string, name: string, email: string, force: boolean) =>
   callGo<ReauthorResult>('BulkReauthor', repoPath, oldEmail, name, email, force);
+export const findMismatchedCommits = (repoPath: string, limit = 30) =>
+  callGo<MismatchedCommit[]>('FindMismatchedCommits', repoPath, limit);
+export const fixMismatchedCommits = (repoPath: string, name: string, email: string, limit = 30) =>
+  callGo<number>('FixMismatchedCommits', repoPath, name, email, limit);
+export const createBackup = (outputPath: string, password: string, includeKeys: boolean) =>
+  callGo<BackupActionResult>('CreateBackup', outputPath, password, includeKeys);
+export const restoreBackup = (inputPath: string, password: string) =>
+  callGo<BackupActionResult>('RestoreBackup', inputPath, password);

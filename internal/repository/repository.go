@@ -94,7 +94,7 @@ func (r *AccountRepository) FindByID(ctx context.Context, id uuid.UUID) (*models
 // FindByUserID finds all accounts for a user
 func (r *AccountRepository) FindByUserID(ctx context.Context, userID uuid.UUID) ([]models.Account, error) {
 	var accounts []models.Account
-	result := r.db.WithContext(ctx).Preload("Patterns").Where("user_id = ?", userID).Find(&accounts)
+	result := r.db.WithContext(ctx).Preload("Patterns").Preload("SSHKey").Where("user_id = ?", userID).Find(&accounts)
 	return accounts, result.Error
 }
 
@@ -175,6 +175,7 @@ func (r *UserRepository) FindOrCreateGuest(ctx context.Context, fullName string)
 	}
 
 	guest := &models.User{
+		ID:       uuid.New(),
 		FullName: fullName,
 		IsGuest:  true,
 		IsActive: true,

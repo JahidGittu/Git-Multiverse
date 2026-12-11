@@ -21,7 +21,7 @@ if (-not $Version) {
 
 Write-Host "Installing GitMultiverse CLI v$Version..."
 
-$Archive = "gitmultiverse_${Version}_windows_${Arch}.zip"
+$Archive = "GitMultiverse-Windows-${Arch}-${Version}.zip"
 $Url = "https://github.com/$Repo/releases/download/$Latest/$Archive"
 $TmpDir = Join-Path $env:TEMP "gitmultiverse-install"
 

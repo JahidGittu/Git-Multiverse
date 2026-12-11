@@ -153,11 +153,12 @@ func (d *Detector) matchPattern(pattern *models.Pattern, parsed *git.GitURL) (fl
 			score = 0.85
 			matched = append(matched, "path:"+pattern.Pattern)
 		}
-		
+
 	case models.PatternTypeEmail:
-		// Email matching would be done separately
-		score = 0.8
-		matched = append(matched, "email:"+pattern.Pattern)
+		if parsed.Owner != "" && strings.Contains(strings.ToLower(pattern.Pattern), strings.ToLower(parsed.Owner)) {
+			score = 0.75
+			matched = append(matched, "email:"+pattern.Pattern)
+		}
 	}
 	
 	return score, matched
@@ -233,14 +234,14 @@ func (d *Detector) matchOrg(pattern string, parsed *git.GitURL) bool {
 	return false
 }
 
-// matchPath checks if the local path matches
+// matchPath checks if the path or owner/repo prefix matches.
 func (d *Detector) matchPath(pattern string, parsed *git.GitURL) bool {
-	// This would match against local paths in future implementations
-	// For now, just check if the pattern appears in the path
-	path := strings.ToLower(parsed.Path)
-	pattern = strings.ToLower(pattern)
-	
-	return strings.Contains(path, pattern)
+	path := strings.ToLower(strings.TrimPrefix(parsed.Path, "/"))
+	pattern = strings.ToLower(strings.TrimPrefix(pattern, "/"))
+	if pattern == "" {
+		return false
+	}
+	return strings.HasPrefix(path, pattern) || strings.Contains(path, pattern)
 }
 
 // DetectProvider detects the provider from a URL

@@ -1,0 +1,292 @@
+package services
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// UninstallCleanupResult summarizes what GitMultiverse-managed state was cleaned
+// and whether any app config path could not be removed.
+type UninstallCleanupResult struct {
+	RemovedItems   []string
+	RemainingPaths []string
+}
+
+// CleanupGitMultiverseArtifacts removes all GitMultiverse-managed integrations and local data:
+// - Global pre-commit hook installed by GitMultiverse
+// - Global git credential.helper entries referencing `gitm credential`
+// - Global credential.namespace (`gitmultiverse:*`) and `gitmultiverse.account` keys
+// - Global includeIf rules pointing into ~/.config/gitmultiverse/profiles
+// - Managed `# GitMultiverse:` blocks in ~/.ssh/config
+// - Shell prompt integrations in PowerShell and bash/zsh/profile rc files
+// - App config/database directories (~/.config/gitmultiverse and $XDG_CONFIG_HOME/gitmultiverse)
+//
+// Personal user.name, user.email, repositories, and SSH key files are never deleted.
+func CleanupGitMultiverseArtifacts() UninstallCleanupResult {
+	res := UninstallCleanupResult{}
+
+	if err := RemoveGlobalPreCommitHook(); err == nil {
+		res.RemovedItems = append(res.RemovedItems, "Global pre-commit hook")
+		if hooksDir, hErr := GlobalHooksDir(); hErr == nil {
+			// Safe: os.Remove only removes the directory if it is completely empty.
+			_ = os.Remove(hooksDir)
+		}
+	}
+
+	if cleanGlobalGitMultiverseConfig() {
+		res.RemovedItems = append(res.RemovedItems, "GitMultiverse global git helpers & directory rules")
+	}
+
+	if cleanSSHConfigGitMultiverseBlocks() {
+		res.RemovedItems = append(res.RemovedItems, "GitMultiverse SSH host aliases (~/.ssh/config)")
+	}
+
+	if CleanShellProfileIntegrations() {
+		res.RemovedItems = append(res.RemovedItems, "Shell prompt integrations")
+	}
+
+	for _, dir := range AppConfigCandidateDirs() {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(dir); err == nil {
+			res.RemovedItems = append(res.RemovedItems, dir)
+		} else {
+			res.RemainingPaths = append(res.RemainingPaths, fmt.Sprintf("%s (%v)", dir, err))
+		}
+	}
+
+	return res
+}
+
+// AppConfigCandidateDirs returns all user config directories created by GitMultiverse.
+func AppConfigCandidateDirs() []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			dirs = append(dirs, clean)
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".config", "gitmultiverse"))
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		add(filepath.Join(xdg, "gitmultiverse"))
+	}
+	return dirs
+}
+
+func cleanGlobalGitMultiverseConfig() bool {
+	changed := false
+
+	// 1. Remove only credential.helper lines belonging to `gitm credential`
+	if out, err := HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output(); err == nil {
+		if strings.Contains(string(out), "gitm credential") {
+			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper", `gitm credential`).Run() == nil {
+				changed = true
+			}
+		}
+	}
+
+	// 2. Remove credential.namespace if it belongs to GitMultiverse
+	if out, err := HiddenCmd("git", "config", "--global", "--get", "credential.namespace").Output(); err == nil {
+		ns := strings.TrimSpace(string(out))
+		if strings.HasPrefix(strings.ToLower(ns), "gitmultiverse:") {
+			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.namespace").Run() == nil {
+				changed = true
+			}
+		}
+	}
+
+	// 3. Remove gitmultiverse.account global marker
+	if out, err := HiddenCmd("git", "config", "--global", "--get", "gitmultiverse.account").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		if HiddenCmd("git", "config", "--global", "--unset-all", "gitmultiverse.account").Run() == nil {
+			changed = true
+		}
+	}
+
+	// 4. Remove includeIf rules pointing to GitMultiverse managed profile files
+	if out, err := HiddenCmd("git", "config", "--global", "--list", "-z").Output(); err == nil {
+		for _, rec := range strings.Split(string(out), "\x00") {
+			if rec == "" {
+				continue
+			}
+			parts := strings.SplitN(rec, "\n", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			key := strings.TrimSpace(parts[0])
+			valSlash := strings.ToLower(filepath.ToSlash(strings.TrimSpace(parts[1])))
+			if strings.HasPrefix(strings.ToLower(key), "includeif.") &&
+				strings.HasSuffix(strings.ToLower(key), ".path") &&
+				strings.Contains(valSlash, "gitmultiverse/profiles/") {
+				if HiddenCmd("git", "config", "--global", "--unset-all", key).Run() == nil {
+					changed = true
+				}
+			}
+		}
+	}
+
+	return changed
+}
+
+func cleanSSHConfigGitMultiverseBlocks() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	configPath := filepath.Join(home, ".ssh", "config")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return false
+	}
+
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.Contains(content, "# GitMultiverse:") {
+		return false
+	}
+
+	lines := strings.Split(content, "\n")
+	var kept []string
+	skipManagedBlock := false
+	seenHostInBlock := false
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+
+		if strings.HasPrefix(trimmed, "# GitMultiverse:") {
+			skipManagedBlock = true
+			seenHostInBlock = false
+			continue
+		}
+
+		if skipManagedBlock {
+			if strings.HasPrefix(lower, "host ") {
+				if !seenHostInBlock {
+					seenHostInBlock = true
+					continue
+				}
+				skipManagedBlock = false
+			} else if trimmed == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+				continue
+			} else {
+				skipManagedBlock = false
+			}
+		}
+
+		kept = append(kept, line)
+	}
+
+	cleaned := strings.TrimSpace(strings.Join(kept, "\n"))
+	if cleaned == "" {
+		return os.Remove(configPath) == nil
+	}
+	return os.WriteFile(configPath, []byte(cleaned+"\n"), 0600) == nil
+}
+
+// CleanShellProfileIntegrations strips GitMultiverse PATH and prompt integration lines
+// from PowerShell profiles as well as bash/zsh/profile rc files.
+func CleanShellProfileIntegrations() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	changed := false
+
+	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
+		psPath := filepath.Join(home, "Documents", subDir, "Microsoft.PowerShell_profile.ps1")
+		if cleanPowerShellProfile(psPath) {
+			changed = true
+		}
+	}
+
+	for _, rc := range []string{".bashrc", ".zshrc", ".profile", ".bash_profile"} {
+		if cleanUnixStyleShellProfile(filepath.Join(home, rc)) {
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+func cleanPowerShellProfile(profilePath string) bool {
+	data, err := os.ReadFile(profilePath)
+	if err != nil {
+		return false
+	}
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.Contains(content, "GitMultiverse") && !strings.Contains(content, "gitm prompt") {
+		return false
+	}
+
+	lines := strings.Split(content, "\n")
+	var kept []string
+	inBlock := false
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.Contains(trimmed, "# GitMultiverse prompt") || strings.Contains(trimmed, "# GitMultiverse") {
+			inBlock = true
+			continue
+		}
+		if inBlock {
+			if trimmed == "" || strings.Contains(trimmed, "gitm prompt") || strings.Contains(strings.ToLower(trimmed), "gitmultiverse") {
+				if trimmed == "" {
+					inBlock = false
+				}
+				continue
+			}
+			inBlock = false
+		}
+		if strings.Contains(trimmed, "gitm prompt --install") || strings.Contains(strings.ToLower(trimmed), `gitmultiverse\bin`) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+
+	cleaned := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if cleaned != "" {
+		cleaned += "\n"
+	}
+	return os.WriteFile(profilePath, []byte(cleaned), 0644) == nil
+}
+
+func cleanUnixStyleShellProfile(profilePath string) bool {
+	data, err := os.ReadFile(profilePath)
+	if err != nil {
+		return false
+	}
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.Contains(content, "# GitMultiverse") && !strings.Contains(strings.ToLower(content), "gitmultiverse") {
+		return false
+	}
+
+	lines := strings.Split(content, "\n")
+	var kept []string
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		if strings.Contains(line, "# GitMultiverse") ||
+			strings.Contains(lower, "gitm prompt --install") ||
+			strings.Contains(lower, "gitmultiverse/bin") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+
+	cleaned := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if cleaned != "" {
+		cleaned += "\n"
+	}
+	return os.WriteFile(profilePath, []byte(cleaned), 0644) == nil
+}

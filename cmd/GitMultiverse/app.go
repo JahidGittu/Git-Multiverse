@@ -1,6 +1,3 @@
-//go:build windows
-// +build windows
-
 package main
 
 import (
@@ -11,16 +8,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/google/uuid"
-	"golang.org/x/sys/windows/registry"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"gorm.io/gorm"
 )
 
@@ -45,19 +40,88 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 }
 
-// --- Types ---
+// --- Window & Native Dialog Controls ---
+
+func (a *App) WindowMinimize() {
+	if a.ctx != nil {
+		wailsRuntime.WindowMinimise(a.ctx)
+	}
+}
+
+func (a *App) WindowToggleMaximize() {
+	if a.ctx != nil {
+		wailsRuntime.WindowToggleMaximise(a.ctx)
+	}
+}
+
+func (a *App) WindowClose() {
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
+func (a *App) WindowIsMaximized() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return wailsRuntime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) SelectDirectory(title string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("window context not ready")
+	}
+	if title == "" {
+		title = "Select Folder"
+	}
+	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: title,
+	})
+}
+
+func (a *App) SelectFile(title, pattern string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("window context not ready")
+	}
+	opts := wailsRuntime.OpenDialogOptions{Title: title}
+	if pattern != "" {
+		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
+	}
+	return wailsRuntime.OpenFileDialog(a.ctx, opts)
+}
+
+func (a *App) SaveFileDialog(title, defaultFilename string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("window context not ready")
+	}
+	return wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		Title:           title,
+		DefaultFilename: defaultFilename,
+	})
+}
+
+func (a *App) OpenExternalURL(url string) {
+	if a.ctx != nil && url != "" {
+		wailsRuntime.BrowserOpenURL(a.ctx, url)
+	}
+}
+
+// --- Shared Response Types ---
 
 type DashboardStats struct {
-	TotalAccounts   int            `json:"totalAccounts"`
-	TotalSSHKeys    int            `json:"totalSSHKeys"`
-	TotalClones     int            `json:"totalClones"`
-	TotalPatterns   int            `json:"totalPatterns"`
-	GitVersion      string         `json:"gitVersion"`
-	CLIAvailable    bool           `json:"cliAvailable"`
-	IsInstalled     bool           `json:"isInstalled"`
-	ActiveAccount   string         `json:"activeAccount"`
-	RecentClones    []CloneEntry   `json:"recentClones"`
-	AccountsByType  map[string]int `json:"accountsByType"`
+	TotalAccounts          int            `json:"totalAccounts"`
+	TotalSSHKeys           int            `json:"totalSSHKeys"`
+	TotalClones            int            `json:"totalClones"`
+	TotalPatterns          int            `json:"totalPatterns"`
+	GitVersion             string         `json:"gitVersion"`
+	CLIAvailable           bool           `json:"cliAvailable"`
+	IsInstalled            bool           `json:"isInstalled"`
+	CredentialHelperActive bool           `json:"credentialHelperActive"`
+	GlobalHookInstalled    bool           `json:"globalHookInstalled"`
+	ActiveAccount          string         `json:"activeAccount"`
+	ActiveEmail            string         `json:"activeEmail"`
+	RecentClones           []CloneEntry   `json:"recentClones"`
+	AccountsByType         map[string]int `json:"accountsByType"`
 }
 
 type CloneEntry struct {
@@ -66,6 +130,7 @@ type CloneEntry struct {
 	RepositoryName string  `json:"repositoryName"`
 	Provider       string  `json:"provider"`
 	AccountName    string  `json:"accountName"`
+	LocalPath      string  `json:"localPath,omitempty"`
 	Confidence     float64 `json:"confidence"`
 	CreatedAt      string  `json:"createdAt"`
 }
@@ -76,22 +141,38 @@ type DetectResult struct {
 	Confidence float64                `json:"confidence"`
 }
 
-type RepoScanResult struct {
-	Path        string `json:"path"`
-	RemoteURL   string `json:"remoteUrl"`
-	UserName    string `json:"userName"`
-	UserEmail   string `json:"userEmail"`
-	AccountName string `json:"accountName"`
-	Status      string `json:"status"`
-	HasIssue    bool   `json:"hasIssue"`
+type RepoStatusOverview struct {
+	Name                   string                         `json:"name"`
+	Email                  string                         `json:"email"`
+	Account                string                         `json:"account"`
+	Namespace              string                         `json:"namespace"`
+	CredentialHelperActive bool                           `json:"credentialHelperActive"`
+	UseHttpPath            bool                           `json:"useHttpPath"`
+	GlobalHookInstalled    bool                           `json:"globalHookInstalled"`
+	RulesCount             int                            `json:"rulesCount"`
+	AccountsCount          int                            `json:"accountsCount"`
+	Inspection             *services.RepoConfigInspection `json:"inspection,omitempty"`
 }
 
-type DiagnosticResult struct {
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Message     string `json:"message"`
-	Severity    string `json:"severity"`
-	CanAutoFix  bool   `json:"canAutoFix"`
+type CredentialStatusInfo struct {
+	AccountID string `json:"accountId"`
+	HasToken  bool   `json:"hasToken"`
+	Masked    string `json:"masked"`
+}
+
+type HookStatusResult struct {
+	RepoInstalled   bool   `json:"repoInstalled"`
+	GlobalInstalled bool   `json:"globalInstalled"`
+	RepoPath        string `json:"repoPath"`
+}
+
+type BackupActionResult struct {
+	Path          string `json:"path"`
+	AccountsCount int    `json:"accountsCount"`
+	PatternsCount int    `json:"patternsCount"`
+	RulesCount    int    `json:"rulesCount"`
+	SSHKeysCount  int    `json:"sshKeysCount"`
+	Encrypted     bool   `json:"encrypted"`
 }
 
 type InstallProgress struct {
@@ -126,42 +207,63 @@ type SystemInfo struct {
 // --- Helper ---
 
 func (a *App) getGuestUser() (*models.User, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	userRepo := repository.NewUserRepository(a.db)
-	return userRepo.FindOrCreateGuest(a.ctx, "GitMultiverse User")
+	return userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
 }
 
-// --- Dashboard ---
+func (a *App) safeCtx() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
+// --- Dashboard & Status ---
 
 func (a *App) GetDashboardStats() (*DashboardStats, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
 
-	accountRepo := repository.NewAccountRepository(a.db)
-	accounts, _ := accountRepo.FindByUserID(a.ctx, user.ID)
-
-	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-	sshKeys, _ := sshKeyRepo.FindByUserID(a.ctx, user.ID)
-
-	patternRepo := repository.NewPatternRepository(a.db)
-	patterns, _ := patternRepo.FindAllEnabled(a.ctx)
+	accounts, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
+	sshKeys, _ := repository.NewSSHKeyRepository(a.db).FindByUserID(ctx, user.ID)
+	patterns, _ := repository.NewPatternRepository(a.db).FindAllEnabled(ctx)
 
 	var cloneCount int64
 	a.db.Model(&models.CloneHistory{}).Where("user_id = ?", user.ID).Count(&cloneCount)
 
 	gitVer := "Not installed"
-	if out, err := exec.Command("git", "--version").Output(); err == nil {
+	if out, err := services.HiddenCmd("git", "--version").Output(); err == nil {
 		gitVer = strings.TrimSpace(string(out))
 	}
 
+	effName, effEmail, effAcc := services.GetCurrentIdentity()
 	activeAccount := "None"
-	for _, acc := range accounts {
-		if acc.IsDefault {
-			activeAccount = fmt.Sprintf("%s (%s)", acc.Name, acc.Email)
-			break
+	activeEmail := effEmail
+	if effAcc != "" || effEmail != "" {
+		if effAcc != "" {
+			activeAccount = effAcc
+		} else {
+			activeAccount = effName
+		}
+	} else {
+		for _, acc := range accounts {
+			if acc.IsDefault {
+				activeAccount = acc.Name
+				activeEmail = acc.Email
+				break
+			}
 		}
 	}
+
+	helperOut, _ := services.HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output()
+	credActive := strings.Contains(string(helperOut), "gitm credential")
 
 	accountsByType := map[string]int{}
 	for _, acc := range accounts {
@@ -170,7 +272,7 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 
 	var recentClones []CloneEntry
 	var cloneHistories []models.CloneHistory
-	a.db.Where("user_id = ?", user.ID).Order("created_at desc").Limit(5).Preload("Account").Find(&cloneHistories)
+	a.db.Where("user_id = ?", user.ID).Order("created_at desc").Limit(10).Preload("Account").Find(&cloneHistories)
 	for _, ch := range cloneHistories {
 		entry := CloneEntry{
 			ID:        ch.ID.String(),
@@ -186,6 +288,9 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 		if ch.Account != nil {
 			entry.AccountName = ch.Account.Name
 		}
+		if ch.LocalPath != nil {
+			entry.LocalPath = *ch.LocalPath
+		}
 		if ch.ConfidenceScore != nil {
 			entry.Confidence = *ch.ConfidenceScore
 		}
@@ -193,16 +298,54 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 	}
 
 	return &DashboardStats{
-		TotalAccounts:  len(accounts),
-		TotalSSHKeys:   len(sshKeys),
-		TotalClones:    int(cloneCount),
-		TotalPatterns:  len(patterns),
-		GitVersion:     gitVer,
-		CLIAvailable:   appCliAvailable(),
-		IsInstalled:    isAlreadyInstalled(),
-		ActiveAccount:  activeAccount,
-		RecentClones:   recentClones,
-		AccountsByType: accountsByType,
+		TotalAccounts:          len(accounts),
+		TotalSSHKeys:           len(sshKeys),
+		TotalClones:            int(cloneCount),
+		TotalPatterns:          len(patterns),
+		GitVersion:             gitVer,
+		CLIAvailable:           appCliAvailable(),
+		IsInstalled:            platformIsAlreadyInstalled(),
+		CredentialHelperActive: credActive,
+		GlobalHookInstalled:    services.IsGlobalHookInstalled(),
+		ActiveAccount:          activeAccount,
+		ActiveEmail:            activeEmail,
+		RecentClones:           recentClones,
+		AccountsByType:         accountsByType,
+	}, nil
+}
+
+func (a *App) GetStatus(repoPath string) (*RepoStatusOverview, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	insp, err := services.InspectRepoConfig(a.db, ctx, user.ID, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	rules, _ := services.ListDirectoryRules()
+	accounts, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
+
+	credActive := false
+	for _, h := range insp.CredentialHelpers {
+		if strings.Contains(h, "gitm credential") {
+			credActive = true
+			break
+		}
+	}
+
+	return &RepoStatusOverview{
+		Name:                   insp.EffectiveName,
+		Email:                  insp.EffectiveEmail,
+		Account:                insp.ActiveAccount,
+		Namespace:              insp.EffectiveNamespace,
+		CredentialHelperActive: credActive,
+		UseHttpPath:            insp.UseHttpPath,
+		GlobalHookInstalled:    insp.GlobalHookInstalled,
+		RulesCount:             len(rules),
+		AccountsCount:          len(accounts),
+		Inspection:             insp,
 	}, nil
 }
 
@@ -210,80 +353,178 @@ func (a *App) ShouldShowInstaller() bool {
 	return a.ShowInstaller
 }
 
-// --- Account CRUD ---
+// --- 403 Rescue & Config Precedence Waterfall ---
 
-func (a *App) GetAccounts() ([]models.AccountResponse, error) {
+func (a *App) InspectRepoConfig(repoPath string) (*services.RepoConfigInspection, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
-	accountRepo := repository.NewAccountRepository(a.db)
-	accounts, err := accountRepo.FindByUserID(a.ctx, user.ID)
+	return services.InspectRepoConfig(a.db, ctx, user.ID, repoPath)
+}
+
+func (a *App) AnalyzeError(repoPath, errText string) (*services.RepoConfigInspection, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
+	return services.AnalyzeAndDiagnoseError(a.db, ctx, user.ID, repoPath, errText)
+}
+
+func (a *App) ApplyRescueFix(repoPath, fixID string, params map[string]string) (*services.RescueFixResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ApplyRescueFix(a.db, ctx, user.ID, repoPath, fixID, params)
+}
+
+func (a *App) UnsetRepoConfig(repoPath, scope, key string) (*services.RepoConfigInspection, error) {
+	if err := services.UnsetRepoConfig(repoPath, scope, key); err != nil {
+		return nil, err
+	}
+	return a.InspectRepoConfig(repoPath)
+}
+
+func (a *App) MoveRepoRootUp(repoPath string) (string, error) {
+	return services.MoveRepoRootUp(repoPath)
+}
+
+func (a *App) SwitchProfile(accountName, scope, directory string) (*services.SwitchResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	swScope := services.ScopeLocal
+	switch strings.ToLower(scope) {
+	case "global":
+		swScope = services.ScopeGlobal
+	case "dir":
+		swScope = services.ScopeDir
+	}
+	return services.SwitchProfile(a.db, ctx, user.ID, accountName, swScope, directory)
+}
+
+func (a *App) InitRepository(repoPath, accountName string) (*RepoStatusOverview, error) {
+	if repoPath == "" {
+		return nil, fmt.Errorf("target folder is required")
+	}
+	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	if out, err := services.HiddenCmd("git", "init", absPath).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("git init failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	if accountName != "" {
+		if _, err := a.SwitchProfile(accountName, "local", absPath); err != nil {
+			return nil, err
+		}
+	}
+	return a.GetStatus(absPath)
+}
+
+// --- Account CRUD & Credential Vault ---
+
+func (a *App) GetAccounts() ([]models.AccountResponse, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, acc := range accounts {
+		ids = append(ids, acc.ID)
+	}
+	hasPAT := services.HasPATMap(a.db, ctx, ids)
+
 	responses := make([]models.AccountResponse, len(accounts))
 	for i, acc := range accounts {
-		responses[i] = acc.ToResponse()
+		resp := acc.ToResponse()
+		resp.HasToken = hasPAT[acc.ID]
+		responses[i] = resp
 	}
 	return responses, nil
 }
 
 func (a *App) CreateAccount(input models.CreateAccountInput) (*models.AccountResponse, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
+	displayName := input.DisplayName
+	if displayName == "" {
+		displayName = input.Name
+	}
+	settings := input.Settings
+	if settings == nil {
+		settings = models.MapJSON{}
+	}
+	settings["displayName"] = displayName
+
 	account := &models.Account{
 		UserID:      user.ID,
 		Name:        input.Name,
+		DisplayName: displayName,
 		Email:       input.Email,
 		Username:    input.Username,
 		Provider:    input.Provider,
 		AccountType: input.AccountType,
+		GPGKeyID:    input.GPGKeyID,
 		IsDefault:   input.IsDefault,
-		Settings:    input.Settings,
+		IsActive:    true,
+		Settings:    settings,
 	}
 	if input.SSHKeyID != nil {
-		id, err := uuid.Parse(*input.SSHKeyID)
-		if err == nil {
+		if id, err := uuid.Parse(*input.SSHKeyID); err == nil {
 			account.SSHKeyID = &id
 		}
 	}
-	accountRepo := repository.NewAccountRepository(a.db)
-	if err := accountRepo.Create(a.ctx, account); err != nil {
+	if err := repository.NewAccountRepository(a.db).Create(ctx, account); err != nil {
 		return nil, err
 	}
-	if input.Provider != "" {
-		domain := providerToDomain(input.Provider)
-		if domain != "" {
-			pattern := &models.Pattern{
-				AccountID:   account.ID,
-				PatternType: models.PatternTypeDomain,
-				Pattern:     domain,
-				Priority:    5,
-				IsEnabled:   true,
-			}
-			patternRepo := repository.NewPatternRepository(a.db)
-			patternRepo.Create(a.ctx, pattern)
-		}
+	if input.Username != "" {
+		_ = repository.NewPatternRepository(a.db).Create(ctx, &models.Pattern{
+			AccountID:   account.ID,
+			PatternType: models.PatternTypeOrg,
+			Pattern:     strings.ToLower(input.Username),
+			Priority:    8,
+			IsEnabled:   true,
+		})
 	}
 	resp := account.ToResponse()
 	return &resp, nil
 }
 
 func (a *App) UpdateAccount(id string, input models.UpdateAccountInput) (*models.AccountResponse, error) {
+	ctx := a.safeCtx()
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return nil, fmt.Errorf("invalid account ID")
 	}
 	accountRepo := repository.NewAccountRepository(a.db)
-	account, err := accountRepo.FindByID(a.ctx, uid)
+	account, err := accountRepo.FindByID(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
 	if input.Name != nil {
 		account.Name = *input.Name
+	}
+	if input.DisplayName != nil {
+		account.DisplayName = *input.DisplayName
+		if account.Settings == nil {
+			account.Settings = models.MapJSON{}
+		}
+		account.Settings["displayName"] = *input.DisplayName
 	}
 	if input.Email != nil {
 		account.Email = *input.Email
@@ -297,31 +538,31 @@ func (a *App) UpdateAccount(id string, input models.UpdateAccountInput) (*models
 	if input.AccountType != nil {
 		account.AccountType = *input.AccountType
 	}
+	if input.GPGKeyID != nil {
+		account.GPGKeyID = *input.GPGKeyID
+	}
 	if input.IsDefault != nil {
 		account.IsDefault = *input.IsDefault
 	}
-	if err := accountRepo.Update(a.ctx, account); err != nil {
+	if err := accountRepo.Update(ctx, account); err != nil {
 		return nil, err
 	}
 	resp := account.ToResponse()
+	resp.HasToken = services.HasPAT(a.db, ctx, account.ID)
 	return &resp, nil
 }
 
 func (a *App) DeleteAccount(id string) error {
+	ctx := a.safeCtx()
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return fmt.Errorf("invalid account ID")
 	}
-	patternRepo := repository.NewPatternRepository(a.db)
-	patterns, _ := patternRepo.FindByAccountID(a.ctx, uid)
-	for _, p := range patterns {
-		patternRepo.Delete(a.ctx, p.ID)
-	}
-	accountRepo := repository.NewAccountRepository(a.db)
-	return accountRepo.Delete(a.ctx, uid)
+	return services.RemoveAccountCompletely(a.db, ctx, uid)
 }
 
 func (a *App) SetDefaultAccount(id string) error {
+	ctx := a.safeCtx()
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return fmt.Errorf("invalid account ID")
@@ -330,18 +571,57 @@ func (a *App) SetDefaultAccount(id string) error {
 	if err != nil {
 		return err
 	}
-	accountRepo := repository.NewAccountRepository(a.db)
-	return accountRepo.SetDefault(a.ctx, uid, user.ID)
+	return repository.NewAccountRepository(a.db).SetDefault(ctx, uid, user.ID)
 }
 
-// --- Complete User/Account Removal ---
+func (a *App) StoreAccountCredential(accountID, token, tokenType string) (string, error) {
+	ctx := a.safeCtx()
+	uid, err := uuid.Parse(accountID)
+	if err != nil {
+		return "", fmt.Errorf("invalid account ID")
+	}
+	acc, err := repository.NewAccountRepository(a.db).FindByID(ctx, uid)
+	if err != nil {
+		return "", fmt.Errorf("account not found")
+	}
+	if err := services.StorePAT(a.db, ctx, acc.UserID, acc.ID, acc.Provider, acc.Username, token, tokenType); err != nil {
+		return "", err
+	}
+	return services.MaskPAT(token), nil
+}
+
+func (a *App) DeleteAccountCredential(accountID string) error {
+	uid, err := uuid.Parse(accountID)
+	if err != nil {
+		return fmt.Errorf("invalid account ID")
+	}
+	return services.DeletePAT(a.db, a.safeCtx(), uid)
+}
+
+func (a *App) GetAccountCredentialStatus(accountID string) (*CredentialStatusInfo, error) {
+	ctx := a.safeCtx()
+	uid, err := uuid.Parse(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID")
+	}
+	info := &CredentialStatusInfo{
+		AccountID: accountID,
+		HasToken:  services.HasPAT(a.db, ctx, uid),
+	}
+	if info.HasToken {
+		if tok, err := services.GetPAT(a.db, ctx, uid); err == nil {
+			info.Masked = services.MaskPAT(tok)
+		}
+	}
+	return info, nil
+}
 
 func (a *App) RemoveAccountCompletely(id string) error {
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return fmt.Errorf("invalid account ID")
 	}
-	return services.RemoveAccountCompletely(a.db, a.ctx, uid)
+	return services.RemoveAccountCompletely(a.db, a.safeCtx(), uid)
 }
 
 func (a *App) RemoveUserCompletely() error {
@@ -349,18 +629,69 @@ func (a *App) RemoveUserCompletely() error {
 	if err != nil {
 		return err
 	}
-	return services.RemoveUserCompletely(a.db, a.ctx, user.ID)
+	return services.RemoveUserCompletely(a.db, a.safeCtx(), user.ID)
+}
+
+// --- OAuth / Device Flow / Provider Import ---
+
+func (a *App) StartGitHubDeviceFlow(clientID string) (*services.DeviceCodeResponse, error) {
+	return services.StartGitHubDeviceFlow(clientID, nil)
+}
+
+func (a *App) CompleteGitHubDeviceFlow(clientID string, deviceResp services.DeviceCodeResponse) (*services.ImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	tok, err := services.PollGitHubDeviceToken(ctx, clientID, &deviceResp)
+	if err != nil {
+		return nil, err
+	}
+	return services.ImportFromGitHub(a.db, ctx, user.ID, tok.AccessToken)
+}
+
+func (a *App) AuthGitHub(clientID, clientSecret, token string) (*services.ImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		oauthToken, err := services.StartOAuthFlow("github", clientID, clientSecret)
+		if err != nil {
+			return nil, err
+		}
+		token = oauthToken.AccessToken
+	}
+	return services.ImportFromGitHub(a.db, ctx, user.ID, token)
+}
+
+func (a *App) AuthGitLab(clientID, clientSecret, token string) (*services.ImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		oauthToken, err := services.StartOAuthFlow("gitlab", clientID, clientSecret)
+		if err != nil {
+			return nil, err
+		}
+		token = oauthToken.AccessToken
+	}
+	return services.ImportFromGitLab(a.db, ctx, user.ID, token)
 }
 
 // --- SSH Keys ---
 
 func (a *App) GetSSHKeys() ([]models.SSHKeyResponse, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
-	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-	keys, err := sshKeyRepo.FindByUserID(a.ctx, user.ID)
+	keys, err := repository.NewSSHKeyRepository(a.db).FindByUserID(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +703,7 @@ func (a *App) GetSSHKeys() ([]models.SSHKeyResponse, error) {
 }
 
 func (a *App) GenerateSSHKey(name, keyType string) (*models.SSHKeyResponse, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
@@ -394,15 +726,15 @@ func (a *App) GenerateSSHKey(name, keyType string) (*models.SSHKeyResponse, erro
 	sshKey := &models.SSHKey{
 		UserID:              user.ID,
 		Name:                name,
-		PublicKey:            strings.TrimSpace(publicKey),
+		PublicKey:           strings.TrimSpace(publicKey),
 		EncryptedPrivateKey: encryptedPrivateKey,
 		Fingerprint:         fingerprint,
 		KeyType:             keyType,
 	}
-	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-	if err := sshKeyRepo.Create(a.ctx, sshKey); err != nil {
+	if err := repository.NewSSHKeyRepository(a.db).Create(ctx, sshKey); err != nil {
 		return nil, err
 	}
+	_, _ = services.WriteSSHKeyToDisk(name, privateKey, sshKey.PublicKey)
 	resp := sshKey.ToResponse()
 	return &resp, nil
 }
@@ -412,15 +744,13 @@ func (a *App) DeleteSSHKey(id string) error {
 	if err != nil {
 		return fmt.Errorf("invalid SSH key ID")
 	}
-	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-	return sshKeyRepo.Delete(a.ctx, uid)
+	return repository.NewSSHKeyRepository(a.db).Delete(a.safeCtx(), uid)
 }
 
-// --- Patterns ---
+// --- Patterns & Directory Rules (includeIf) & Hooks ---
 
 func (a *App) GetPatterns() ([]models.PatternResponse, error) {
-	patternRepo := repository.NewPatternRepository(a.db)
-	patterns, err := patternRepo.FindAllEnabled(a.ctx)
+	patterns, err := repository.NewPatternRepository(a.db).FindAllEnabled(a.safeCtx())
 	if err != nil {
 		return nil, err
 	}
@@ -443,8 +773,7 @@ func (a *App) CreatePattern(input models.CreatePatternInput) (*models.PatternRes
 		Priority:    input.Priority,
 		IsEnabled:   true,
 	}
-	patternRepo := repository.NewPatternRepository(a.db)
-	if err := patternRepo.Create(a.ctx, pattern); err != nil {
+	if err := repository.NewPatternRepository(a.db).Create(a.safeCtx(), pattern); err != nil {
 		return nil, err
 	}
 	resp := pattern.ToResponse()
@@ -456,11 +785,66 @@ func (a *App) DeletePattern(id string) error {
 	if err != nil {
 		return fmt.Errorf("invalid pattern ID")
 	}
-	patternRepo := repository.NewPatternRepository(a.db)
-	return patternRepo.Delete(a.ctx, uid)
+	return repository.NewPatternRepository(a.db).Delete(a.safeCtx(), uid)
 }
 
-// --- Detection & Clone ---
+func (a *App) GetDirectoryRules() ([]services.DirectoryRule, error) {
+	return services.ListDirectoryRules()
+}
+
+func (a *App) AddDirectoryRule(dir, accountName string) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	var account models.Account
+	err = a.db.WithContext(ctx).
+		Where("user_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(email) = LOWER(?))", user.ID, accountName, accountName).
+		First(&account).Error
+	if err != nil {
+		return fmt.Errorf("account '%s' not found", accountName)
+	}
+	return services.AddDirectoryRuleForAccount(dir, &account)
+}
+
+func (a *App) RemoveDirectoryRule(dir string) error {
+	return services.RemoveDirectoryRule(dir)
+}
+
+func (a *App) GetHookStatus(repoPath string) (*HookStatusResult, error) {
+	repoInstalled := false
+	if repoPath != "" {
+		repoInstalled = services.IsRepoHookInstalled(repoPath)
+	}
+	return &HookStatusResult{
+		RepoInstalled:   repoInstalled,
+		GlobalInstalled: services.IsGlobalHookInstalled(),
+		RepoPath:        repoPath,
+	}, nil
+}
+
+func (a *App) InstallHook(scope, repoPath string) error {
+	if strings.ToLower(scope) == "global" {
+		return services.InstallGlobalPreCommitHook()
+	}
+	if repoPath == "" {
+		return fmt.Errorf("repository path is required for repo hook installation")
+	}
+	return services.InstallRepoPreCommitHook(repoPath)
+}
+
+func (a *App) RemoveHook(scope, repoPath string) error {
+	if strings.ToLower(scope) == "global" {
+		return services.RemoveGlobalPreCommitHook()
+	}
+	if repoPath == "" {
+		return fmt.Errorf("repository path is required")
+	}
+	return services.RemoveRepoPreCommitHook(repoPath)
+}
+
+// --- Detection, Clone & Repository Scanner ---
 
 func (a *App) DetectAccount(url string) (*DetectResult, error) {
 	interceptor := services.NewGitInterceptor(a.db, a.cfg)
@@ -478,64 +862,132 @@ func (a *App) DetectAccount(url string) (*DetectResult, error) {
 	return result, nil
 }
 
-func (a *App) CloneRepository(url, targetPath string) (string, error) {
+func (a *App) CloneRepository(url, targetPath, accountName string) (string, error) {
 	interceptor := services.NewGitInterceptor(a.db, a.cfg)
-	if err := interceptor.InterceptCommand([]string{"clone", url, targetPath}); err != nil {
+	if accountName != "" {
+		user, err := a.getGuestUser()
+		if err != nil {
+			return "", err
+		}
+		var account models.Account
+		if err := a.db.WithContext(a.safeCtx()).Preload("SSHKey").
+			Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, accountName).
+			First(&account).Error; err != nil {
+			return "", fmt.Errorf("account '%s' not found", accountName)
+		}
+		if err := interceptor.CloneWithAccount(url, targetPath, nil, &account); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Cloned %s using account %s", url, account.Name), nil
+	}
+	args := []string{"clone", url}
+	if targetPath != "" {
+		args = append(args, targetPath)
+	}
+	if err := interceptor.InterceptCommand(args); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Successfully cloned %s", url), nil
 }
 
-// --- Repository Scanner ---
+func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, error) {
+	return services.ScanRepositories(a.db, a.safeCtx(), rootPath)
+}
 
-func (a *App) ScanRepositories(rootPath string) ([]RepoScanResult, error) {
-	svcResults, err := services.ScanRepositories(a.db, a.ctx, rootPath)
+// --- Commits & History ---
+
+func (a *App) ListCommits(repoPath string, limit int) ([]services.CommitInfo, error) {
+	return services.ListCommits(repoPath, limit)
+}
+
+func (a *App) RewordCommit(repoPath, hash, newMessage string) error {
+	return services.RewordCommit(repoPath, hash, newMessage)
+}
+
+func (a *App) ReauthorCommit(repoPath, hash, newName, newEmail string) error {
+	return services.ReauthorCommit(repoPath, hash, newName, newEmail)
+}
+
+func (a *App) BulkReauthor(repoPath, oldEmail, newName, newEmail string, forcePushed bool) (*services.ReauthorResult, error) {
+	return services.BulkReauthor(repoPath, oldEmail, newName, newEmail, forcePushed)
+}
+
+func (a *App) FindMismatchedCommits(repoPath string, limit int) ([]services.MismatchedCommit, error) {
+	return services.FindMismatchedCommits(repoPath, limit)
+}
+
+func (a *App) FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int) (int, error) {
+	return services.FixMismatchedCommits(repoPath, correctName, correctEmail, limit)
+}
+
+// --- Backup & Restore ---
+
+func (a *App) CreateBackup(outputPath, password string, includeKeys bool) (*BackupActionResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
-	results := make([]RepoScanResult, len(svcResults))
-	for i, r := range svcResults {
-		results[i] = RepoScanResult{
-			Path:        r.Path,
-			RemoteURL:   r.RemoteURL,
-			UserName:    r.UserName,
-			UserEmail:   r.UserEmail,
-			AccountName: r.AccountName,
-			Status:      r.Status,
-			HasIssue:    r.HasIssue,
-		}
+	if outputPath == "" {
+		home, _ := os.UserHomeDir()
+		outputPath = filepath.Join(home, ".config", "gitmultiverse", "gitmultiverse-backup.json")
 	}
-	return results, nil
+	backup, err := services.CreateBackup(a.db, ctx, user.ID, includeKeys)
+	if err != nil {
+		return nil, err
+	}
+	if err := services.SaveBackup(backup, outputPath, password); err != nil {
+		return nil, err
+	}
+	return &BackupActionResult{
+		Path:          outputPath,
+		AccountsCount: len(backup.Accounts),
+		PatternsCount: len(backup.Patterns),
+		RulesCount:    len(backup.Rules),
+		SSHKeysCount:  len(backup.SSHKeys),
+		Encrypted:     password != "",
+	}, nil
+}
+
+func (a *App) RestoreBackup(inputPath, password string) (*BackupActionResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	backup, err := services.LoadBackup(inputPath, password)
+	if err != nil {
+		return nil, err
+	}
+	if err := services.RestoreBackup(a.db, ctx, user.ID, backup); err != nil {
+		return nil, err
+	}
+	return &BackupActionResult{
+		Path:          inputPath,
+		AccountsCount: len(backup.Accounts),
+		PatternsCount: len(backup.Patterns),
+		RulesCount:    len(backup.Rules),
+		SSHKeysCount:  len(backup.SSHKeys),
+		Encrypted:     password != "",
+	}, nil
 }
 
 // --- Config Doctor ---
 
-func (a *App) RunDiagnostics() ([]DiagnosticResult, error) {
-	results := services.RunDiagnostics(a.db, a.ctx)
-	converted := make([]DiagnosticResult, len(results))
-	for i, r := range results {
-		converted[i] = DiagnosticResult{
-			Name:       r.Name,
-			Status:     r.Status,
-			Message:    r.Message,
-			Severity:   r.Severity,
-			CanAutoFix: r.CanAutoFix,
-		}
-	}
-	return converted, nil
+func (a *App) RunDiagnostics() ([]services.Diagnostic, error) {
+	return services.RunDiagnostics(a.db, a.safeCtx()), nil
 }
 
 func (a *App) FixDiagnostic(name string) error {
-	return services.FixDiagnostic(a.db, a.ctx, name)
+	return services.FixDiagnostic(a.db, a.safeCtx(), name)
 }
 
 // --- Audit Logs ---
 
 func (a *App) GetAuditLogs() ([]models.AuditLogResponse, error) {
 	var logs []models.AuditLog
-	result := a.db.Order("created_at desc").Limit(100).Find(&logs)
-	if result.Error != nil {
-		return nil, result.Error
+	if err := a.db.Order("created_at desc").Limit(100).Find(&logs).Error; err != nil {
+		return nil, err
 	}
 	responses := make([]models.AuditLogResponse, len(logs))
 	for i, l := range logs {
@@ -547,12 +999,13 @@ func (a *App) GetAuditLogs() ([]models.AuditLogResponse, error) {
 // --- Clone History ---
 
 func (a *App) GetCloneHistory() ([]CloneEntry, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
 	var histories []models.CloneHistory
-	a.db.Where("user_id = ?", user.ID).Order("created_at desc").Limit(50).Preload("Account").Find(&histories)
+	a.db.WithContext(ctx).Where("user_id = ?", user.ID).Order("created_at desc").Limit(50).Preload("Account").Find(&histories)
 	entries := make([]CloneEntry, len(histories))
 	for i, ch := range histories {
 		entries[i] = CloneEntry{
@@ -569,6 +1022,9 @@ func (a *App) GetCloneHistory() ([]CloneEntry, error) {
 		if ch.Account != nil {
 			entries[i].AccountName = ch.Account.Name
 		}
+		if ch.LocalPath != nil {
+			entries[i].LocalPath = *ch.LocalPath
+		}
 		if ch.ConfidenceScore != nil {
 			entries[i].Confidence = *ch.ConfidenceScore
 		}
@@ -580,7 +1036,7 @@ func (a *App) GetCloneHistory() ([]CloneEntry, error) {
 
 func (a *App) GetSystemInfo() (*SystemInfo, error) {
 	gitVer := "Not installed"
-	if out, err := exec.Command("git", "--version").Output(); err == nil {
+	if out, err := services.HiddenCmd("git", "--version").Output(); err == nil {
 		gitVer = strings.TrimSpace(string(out))
 	}
 	home, _ := os.UserHomeDir()
@@ -590,7 +1046,7 @@ func (a *App) GetSystemInfo() (*SystemInfo, error) {
 		GoVersion:    runtime.Version(),
 		GitVersion:   gitVer,
 		AppVersion:   appVersion,
-		InstallPath:  `C:\Program Files\GitMultiverse`,
+		InstallPath:  platformDefaultInstallDir(),
 		ConfigPath:   filepath.Join(home, ".config", "gitmultiverse"),
 		DatabasePath: a.cfg.Database.DSN,
 	}, nil
@@ -623,6 +1079,7 @@ func (a *App) GetSettings() (*AppSettings, error) {
 }
 
 func (a *App) UpdateSettings(settings AppSettings) error {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return err
@@ -634,15 +1091,14 @@ func (a *App) UpdateSettings(settings AppSettings) error {
 	user.Settings["minimizeToTray"] = settings.MinimizeToTray
 	user.Settings["theme"] = settings.Theme
 	user.Settings["autoDetect"] = settings.AutoDetect
-	userRepo := repository.NewUserRepository(a.db)
-	return userRepo.Update(a.ctx, user)
+	return repository.NewUserRepository(a.db).Update(ctx, user)
 }
 
 // --- Installation ---
 
 func (a *App) RunInstallation(targetDir string) error {
 	if targetDir == "" {
-		targetDir = `C:\Program Files\GitMultiverse`
+		targetDir = platformDefaultInstallDir()
 	}
 	go a.performInstallation(targetDir)
 	return nil
@@ -658,103 +1114,85 @@ func (a *App) GetInstallProgress() *InstallProgress {
 }
 
 func (a *App) performInstallation(targetDir string) {
-	total := 12
+	ctx := a.safeCtx()
+	for len(a.installChan) > 0 {
+		<-a.installChan
+	}
+	total := 10
 	send := func(step, pct int, msg string) {
 		a.installChan <- InstallProgress{Step: step, TotalSteps: total, Message: msg, Percent: pct}
 	}
 
-	// 1. Detect Git
-	send(1, 2, "Detecting Git installation...")
-	time.Sleep(300 * time.Millisecond)
-	if _, err := exec.Command("git", "--version").Output(); err != nil {
-		a.installChan <- InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 2, Error: "Git is not installed. Please install Git first."}
+	send(1, 5, "Detecting Git installation...")
+	if _, err := services.HiddenCmd("git", "--version").Output(); err != nil {
+		a.installChan <- InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: "Git is not installed. Please install Git first."}
 		return
 	}
 
-	// 2. Create directories
-	send(2, 10, "Creating installation directories...")
-	os.MkdirAll(targetDir, 0755)
+	send(2, 15, "Creating installation directories...")
+	_ = os.MkdirAll(targetDir, 0755)
 	binDir := filepath.Join(targetDir, "bin")
-	os.MkdirAll(binDir, 0755)
-	time.Sleep(200 * time.Millisecond)
+	_ = os.MkdirAll(binDir, 0755)
 
-	// 3. Install CLI (gitm.exe)
-	send(3, 20, "Installing CLI tools (gitm.exe)...")
-	appRestoreBinary("bin/gitm.exe", filepath.Join(binDir, "gitm.exe"))
-	time.Sleep(300 * time.Millisecond)
+	send(3, 30, "Installing CLI & helper binaries...")
+	for _, binName := range platformCLIBinaryNames() {
+		_ = appRestoreBinary("bin/"+binName, filepath.Join(binDir, binName))
+	}
+	send(4, 42, "CLI and helpers installed.")
 
-	// 4. Install background server
-	send(4, 30, "Installing background server...")
-	appRestoreBinary("bin/gitmultiverse-server.exe", filepath.Join(binDir, "gitmultiverse-server.exe"))
-	time.Sleep(300 * time.Millisecond)
-
-	// 5. Install Git interceptor
-	send(5, 40, "Installing Git interceptor...")
-	appRestoreBinary("bin/git-interceptor.exe", filepath.Join(binDir, "git-interceptor.exe"))
-	time.Sleep(200 * time.Millisecond)
-
-	// 6. Import existing Git accounts (skip if already imported in wizard)
-	send(6, 50, "Importing existing Git accounts...")
+	send(5, 55, "Importing existing Git identities (deduplicated)...")
 	user, _ := a.getGuestUser()
 	if user != nil {
 		accounts, _ := services.ImportGitAccounts(user.ID)
 		accRepo := repository.NewAccountRepository(a.db)
 		for _, acc := range accounts {
 			var existing models.Account
-			if a.db.WithContext(a.ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error != nil {
-				_ = accRepo.Create(a.ctx, &acc)
+			if a.db.WithContext(ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error != nil {
+				_ = accRepo.Create(ctx, &acc)
 			}
 		}
 	}
-	time.Sleep(400 * time.Millisecond)
 
-	// 7. Import SSH keys
-	send(7, 58, "Importing SSH keys...")
+	send(6, 68, "Discovering SSH keys in ~/.ssh...")
 	if user != nil {
 		sshKeys, _ := services.DiscoverSSHKeys()
-		if len(sshKeys) > 0 {
-			sshKeyRepo := repository.NewSSHKeyRepository(a.db)
-			for _, key := range sshKeys {
+		sshKeyRepo := repository.NewSSHKeyRepository(a.db)
+		for _, key := range sshKeys {
+			var existing models.SSHKey
+			if a.db.WithContext(ctx).Where("user_id = ? AND fingerprint = ?", user.ID, key.Fingerprint).First(&existing).Error != nil {
 				key.UserID = user.ID
 				key.EncryptedPrivateKey = "imported-public-only"
-				sshKeyRepo.Create(a.ctx, &key)
+				_ = sshKeyRepo.Create(ctx, &key)
 			}
 		}
 	}
-	time.Sleep(300 * time.Millisecond)
 
-	// 8. Set default Git identity (if accounts imported)
-	send(8, 65, "Setting default Git identity...")
-	appSetDefaultAccount(a.db, a.ctx, user)
-	time.Sleep(200 * time.Millisecond)
+	send(7, 80, "Installing Desktop app and updating PATH...")
+	appPath := filepath.Join(targetDir, platformDesktopBinaryName())
+	if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
+		if selfData, err := os.ReadFile(self); err == nil {
+			_ = os.WriteFile(appPath, selfData, 0755)
+		}
+	}
+	platformCreateShortcuts(appPath)
+	platformFinalizeInstall(targetDir, binDir, appPath, appVersion)
+	platformAddToPATH(binDir)
 
-	// 9. Copy main app, add to PATH, create shortcuts
-	send(9, 78, "Configuring environment (PATH, shortcuts)...")
-	self, _ := os.Executable()
-	selfData, _ := os.ReadFile(self)
-	appPath := filepath.Join(targetDir, "GitMultiverse.exe")
-	os.WriteFile(appPath, selfData, 0755)
-	appAddToSystemPATH(binDir)
-	appCreateShortcuts(appPath)
-	time.Sleep(400 * time.Millisecond)
+	send(8, 90, "Configuring shell prompt integration...")
+	platformInstallShellPrompt(binDir)
 
-	// 10. Install PowerShell prompt integration
-	send(10, 88, "Installing shell prompt integration...")
-	appInstallPowerShellPrompt(binDir)
-	time.Sleep(200 * time.Millisecond)
+	send(9, 96, "Refreshing environment...")
+	platformBroadcastEnvChange()
 
-	// 11. Broadcast environment change (PATH visible in new terminals)
-	send(11, 95, "Refreshing environment...")
-	appBroadcastEnvChange()
-	time.Sleep(200 * time.Millisecond)
-
-	send(12, 100, "Installation complete!")
-	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Installation complete!", Percent: 100, Done: true}
+	a.ShowInstaller = false
+	send(10, 100, "Setup complete!")
+	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Setup complete!", Percent: 100, Done: true}
 }
 
 // --- Import ---
 
 func (a *App) ImportGitAccounts() (int, error) {
+	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return 0, err
@@ -766,7 +1204,11 @@ func (a *App) ImportGitAccounts() (int, error) {
 	accRepo := repository.NewAccountRepository(a.db)
 	count := 0
 	for _, acc := range accounts {
-		if err := accRepo.Create(a.ctx, &acc); err == nil {
+		var existing models.Account
+		if a.db.WithContext(ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error == nil {
+			continue
+		}
+		if err := accRepo.Create(ctx, &acc); err == nil {
 			count++
 		}
 	}
@@ -791,19 +1233,7 @@ func appCliAvailable() bool {
 	if _, err := exec.LookPath("gitm"); err == nil {
 		return true
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	dir := filepath.Dir(exe)
-	if _, err := os.Stat(filepath.Join(dir, "gitm.exe")); err == nil {
-		return true
-	}
-	binPath := filepath.Join(dir, "bin", "gitm.exe")
-	if _, err := os.Stat(binPath); err == nil {
-		return true
-	}
-	return false
+	return platformIsAlreadyInstalled()
 }
 
 func appRestoreBinary(src, dest string) error {
@@ -812,103 +1242,4 @@ func appRestoreBinary(src, dest string) error {
 		return err
 	}
 	return os.WriteFile(dest, data, 0755)
-}
-
-func appAddToSystemPATH(dir string) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
-	if err != nil {
-		return
-	}
-	defer k.Close()
-	path, _, err := k.GetStringValue("Path")
-	if err != nil {
-		path = ""
-	}
-	if !strings.Contains(strings.ToLower(path), strings.ToLower(dir)) {
-		newPath := dir + ";" + path
-		k.SetStringValue("Path", newPath)
-	}
-}
-
-func appCreateShortcuts(targetPath string) {
-	home, _ := os.UserHomeDir()
-	desktop := filepath.Join(home, "Desktop")
-	shortcutPath := filepath.Join(desktop, "GitMultiverse.lnk")
-	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut("%s");$S.TargetPath="%s";$S.WorkingDirectory="%s";$S.Description="GitMultiverse - Multi-Account Git Manager";$S.Save()`, shortcutPath, targetPath, filepath.Dir(targetPath))
-	appRunNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
-}
-
-// appRunNoWindow runs a command without showing a console window (Windows).
-func appRunNoWindow(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	return cmd.Run()
-}
-
-// appSetDefaultAccount sets the first imported account as global Git identity
-func appSetDefaultAccount(db *gorm.DB, ctx context.Context, user *models.User) {
-	if user == nil {
-		return
-	}
-	accRepo := repository.NewAccountRepository(db)
-	accounts, _ := accRepo.FindByUserID(ctx, user.ID)
-	if len(accounts) == 0 {
-		return
-	}
-	acc := accounts[0]
-	_ = exec.Command("git", "config", "--global", "user.name", acc.Username).Run()
-	_ = exec.Command("git", "config", "--global", "user.email", acc.Email).Run()
-}
-
-// appInstallPowerShellPrompt appends GitMultiverse prompt integration to PowerShell $PROFILE
-func appInstallPowerShellPrompt(binDir string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	marker := "# GitMultiverse prompt"
-	line := fmt.Sprintf("\n\n%s\n$env:PATH = \"%s;$env:PATH\"; gitm prompt --install powershell | Invoke-Expression\n", marker, binDir)
-	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
-		profileDir := filepath.Join(home, "Documents", subDir)
-		profilePath := filepath.Join(profileDir, "Microsoft.PowerShell_profile.ps1")
-		if data, err := os.ReadFile(profilePath); err == nil && strings.Contains(string(data), marker) {
-			continue
-		}
-		_ = os.MkdirAll(profileDir, 0755)
-		if f, err := os.OpenFile(profilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
-			f.WriteString(line)
-			f.Close()
-		}
-	}
-}
-
-// appBroadcastEnvChange notifies Windows that PATH changed so new terminals see it
-func appBroadcastEnvChange() {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	const (
-		HWND_BROADCAST    = 0xFFFF
-		WM_SETTINGCHANGE  = 0x001A
-		SMTO_ABORTIFHUNG  = 0x0002
-	)
-	user32 := syscall.NewLazyDLL("user32.dll")
-	sendMsg := user32.NewProc("SendMessageTimeoutW")
-	env, _ := syscall.UTF16PtrFromString("Environment")
-	sendMsg.Call(HWND_BROADCAST, WM_SETTINGCHANGE, 0, uintptr(unsafe.Pointer(env)), SMTO_ABORTIFHUNG, 1000, 0)
-}
-
-func providerToDomain(provider string) string {
-	switch provider {
-	case models.ProviderGitHub:
-		return "github.com"
-	case models.ProviderGitLab:
-		return "gitlab.com"
-	case models.ProviderBitbucket:
-		return "bitbucket.org"
-	case models.ProviderGitea:
-		return "gitea.com"
-	default:
-		return ""
-	}
 }
