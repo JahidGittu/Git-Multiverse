@@ -91,7 +91,7 @@ export default function SystemView({ activeRepoPath, onRefresh }: SystemViewProp
   };
 
   return (
-    <div className="px-8 py-7 max-w-4xl mx-auto space-y-6">
+    <div className="px-6 py-5 max-w-6xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-app-text tracking-tight">Environment, CLI & Backup</h1>

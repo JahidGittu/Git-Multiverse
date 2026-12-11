@@ -12,16 +12,16 @@
   html, body, #root {
     height: 100%;
     font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
-    background: #11141B;
-    color: #F1F4F9;
+    background: #181818;
+    color: #F0F0F2;
     overflow: hidden;
     font-size: 13px;
     -webkit-font-smoothing: antialiased;
   }
 
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
 
   ::-webkit-scrollbar-track {
@@ -29,27 +29,27 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #232A3B;
-    border-radius: 3px;
+    background: #3A3A3F;
+    border-radius: 4px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #333E57;
+    background: #505057;
   }
 
   ::selection {
-    background: rgba(99, 102, 241, 0.3);
+    background: rgba(55, 148, 255, 0.28);
   }
 }
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-app-accent hover:bg-app-accent-hover text-white rounded-md
-           font-medium text-xs transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-[#0E639C] hover:bg-[#1177BB] text-white rounded-md
+           font-medium text-xs border border-[#3794FF]/30 transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-app-surface hover:bg-app-hover text-app-text rounded-md
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-[#2D2D30] hover:bg-[#38383C] text-app-text rounded-md
            font-medium text-xs border border-app-border-strong transition-colors duration-150 disabled:opacity-50 cursor-pointer;
   }
 
@@ -99,7 +99,7 @@
   }
 
   .pill-accent {
-    @apply pill bg-indigo-500/15 text-indigo-300 border border-indigo-500/25;
+    @apply pill bg-[#3794FF]/15 text-[#75BEFF] border border-[#3794FF]/30;
   }
 
   .pill-muted {

@@ -72,7 +72,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
     if (k === 'switch') return <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />;
     if (k === 'repo') return <FolderGit2 className="w-4 h-4 text-sky-400 shrink-0" />;
     if (k === 'rescue') return <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />;
-    return <Terminal className="w-4 h-4 text-indigo-400 shrink-0" />;
+    return <Terminal className="w-4 h-4 text-[#3794FF] shrink-0" />;
   };
 
   return (

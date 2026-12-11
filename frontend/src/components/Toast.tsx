@@ -59,7 +59,7 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
     success: 'border-emerald-500/30 bg-[#101816] text-emerald-300',
     error: 'border-red-500/30 bg-[#191114] text-red-300',
     warning: 'border-amber-500/30 bg-[#181510] text-amber-300',
-    info: 'border-indigo-500/30 bg-[#111520] text-indigo-200',
+    info: 'border-[#3794FF]/35 bg-[#181C22] text-[#9CDCFE]',
   };
 
   const Icon =

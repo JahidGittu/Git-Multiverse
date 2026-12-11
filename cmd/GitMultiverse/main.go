@@ -104,7 +104,7 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	width, height := 1240, 800
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
-	bgColor := &options.RGBA{R: 17, G: 20, B: 27, A: 1}
+	bgColor := &options.RGBA{R: 24, G: 24, B: 24, A: 1}
 	if bootMode == "installer" {
 		title = "GitMultiverse Setup"
 		width, height = 700, 520
