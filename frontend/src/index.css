@@ -12,8 +12,8 @@
   html, body, #root {
     height: 100%;
     font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
-    background: #0B0D12;
-    color: #ECEFF4;
+    background: #11141B;
+    color: #F1F4F9;
     overflow: hidden;
     font-size: 13px;
     -webkit-font-smoothing: antialiased;

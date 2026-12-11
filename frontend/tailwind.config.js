@@ -5,18 +5,18 @@ export default {
     extend: {
       colors: {
         app: {
-          bg: '#0B0D12',
-          sidebar: '#0E1117',
-          surface: '#131722',
-          hover: '#181E2C',
-          input: '#0A0C10',
-          border: '#1E2433',
-          'border-strong': '#2B3347',
+          bg: '#11141B',
+          sidebar: '#151923',
+          surface: '#1C2230',
+          hover: '#242B3C',
+          input: '#0D1017',
+          border: '#2B3347',
+          'border-strong': '#3D4863',
           accent: '#6366F1',
           'accent-hover': '#818CF8',
-          text: '#ECEFF4',
-          muted: '#8F9AA8',
-          dim: '#5E6877',
+          text: '#F1F4F9',
+          muted: '#A1ACBE',
+          dim: '#748094',
         },
       },
       fontFamily: {
