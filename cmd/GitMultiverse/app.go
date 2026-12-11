@@ -45,6 +45,54 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 }
 
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.ctx == nil {
+		a.ctx = ctx
+	}
+	a.captureAndSaveWindowBounds()
+	return false
+}
+
+func (a *App) captureAndSaveWindowBounds() {
+	if a.ctx == nil || a.BootMode == "installer" {
+		return
+	}
+	st := LoadWorkbenchUIState()
+	maximized := wailsRuntime.WindowIsMaximised(a.ctx)
+	st.Maximized = maximized
+	if !maximized {
+		if w, h := wailsRuntime.WindowGetSize(a.ctx); w >= 820 && h >= 560 {
+			st.WindowWidth = w
+			st.WindowHeight = h
+		}
+	}
+	_ = SaveWorkbenchUIState(st)
+}
+
+func (a *App) GetWorkbenchState() WorkbenchUIState {
+	return LoadWorkbenchUIState()
+}
+
+func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
+	existing := LoadWorkbenchUIState()
+	if state.WindowWidth <= 0 {
+		state.WindowWidth = existing.WindowWidth
+	}
+	if state.WindowHeight <= 0 {
+		state.WindowHeight = existing.WindowHeight
+	}
+	if a.ctx != nil && a.BootMode != "installer" {
+		state.Maximized = wailsRuntime.WindowIsMaximised(a.ctx)
+		if !state.Maximized {
+			if w, h := wailsRuntime.WindowGetSize(a.ctx); w >= 820 && h >= 560 {
+				state.WindowWidth = w
+				state.WindowHeight = h
+			}
+		}
+	}
+	return SaveWorkbenchUIState(state)
+}
+
 // --- Window & Native Dialog Controls ---
 
 func (a *App) WindowMinimize() {
@@ -56,11 +104,13 @@ func (a *App) WindowMinimize() {
 func (a *App) WindowToggleMaximize() {
 	if a.ctx != nil {
 		wailsRuntime.WindowToggleMaximise(a.ctx)
+		a.captureAndSaveWindowBounds()
 	}
 }
 
 func (a *App) WindowClose() {
 	if a.ctx != nil {
+		a.captureAndSaveWindowBounds()
 		wailsRuntime.Quit(a.ctx)
 	}
 }
@@ -805,7 +855,14 @@ func (a *App) DeletePattern(id string) error {
 }
 
 func (a *App) GetDirectoryRules() ([]services.DirectoryRule, error) {
-	return services.ListDirectoryRules()
+	rules, err := services.ListDirectoryRules()
+	if err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		return []services.DirectoryRule{}, nil
+	}
+	return rules, nil
 }
 
 func (a *App) AddDirectoryRule(dir, accountName string) error {
@@ -907,7 +964,14 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 }
 
 func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, error) {
-	return services.ScanRepositories(a.db, a.safeCtx(), rootPath)
+	list, err := services.ScanRepositories(a.db, a.safeCtx(), rootPath)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []services.RepoScanResult{}, nil
+	}
+	return list, nil
 }
 
 // --- Commits & History ---
@@ -991,7 +1055,11 @@ func (a *App) RestoreBackup(inputPath, password string) (*BackupActionResult, er
 // --- Config Doctor ---
 
 func (a *App) RunDiagnostics() ([]services.Diagnostic, error) {
-	return services.RunDiagnostics(a.db, a.safeCtx()), nil
+	diags := services.RunDiagnostics(a.db, a.safeCtx())
+	if diags == nil {
+		return []services.Diagnostic{}, nil
+	}
+	return diags, nil
 }
 
 func (a *App) FixDiagnostic(name string) error {
@@ -1202,11 +1270,16 @@ func (a *App) LaunchInstalledAppAndQuit(targetDir string) (bool, error) {
 		a.BootMode = "workbench"
 		a.ShowInstaller = false
 		if a.ctx != nil {
+			saved := LoadWorkbenchUIState()
 			wailsRuntime.WindowSetMaxSize(a.ctx, 0, 0)
 			wailsRuntime.WindowSetMinSize(a.ctx, 960, 640)
-			wailsRuntime.WindowSetSize(a.ctx, 1240, 800)
+			wailsRuntime.WindowSetSize(a.ctx, saved.WindowWidth, saved.WindowHeight)
 			wailsRuntime.WindowSetTitle(a.ctx, "GitMultiverse")
-			wailsRuntime.WindowCenter(a.ctx)
+			if saved.Maximized {
+				wailsRuntime.WindowMaximise(a.ctx)
+			} else {
+				wailsRuntime.WindowCenter(a.ctx)
+			}
 		}
 	}
 	exePath := filepath.Join(targetDir, platformDesktopBinaryName())

@@ -172,7 +172,7 @@ func ListDirectoryRules() ([]DirectoryRule, error) {
 	}
 
 	profilesDirSlash := filepath.ToSlash(getProfilesDir())
-	var rules []DirectoryRule
+	rules := []DirectoryRule{}
 
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)

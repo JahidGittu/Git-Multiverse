@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   Minus,
   PanelBottom,
   PanelLeft,
+  Plus,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -23,6 +24,7 @@ import {
 import { ToastProvider, useToast } from './components/Toast';
 import CommandPalette, { type CommandItem } from './components/CommandPalette';
 import ActivityDrawer from './components/ActivityDrawer';
+import ErrorBoundary from './components/ErrorBoundary';
 import OverviewView, { type NavPage } from './views/OverviewView';
 import RescueView from './views/RescueView';
 import AccountsView from './views/AccountsView';
@@ -42,9 +44,11 @@ import {
   getDirectoryRules,
   getPatterns,
   getSSHKeys,
+  getWorkbenchState,
   inspectRepoConfig,
   isWailsRuntime,
   runInstallation,
+  saveWorkbenchState,
   scanRepositories,
   selectDirectory,
   shouldShowInstaller,
@@ -65,24 +69,72 @@ import type {
   RepoConfigInspection,
   RepoScanResult,
   SSHKey,
+  WorkbenchUIState,
 } from './api/types';
+
+const DEFAULT_UI_STATE: WorkbenchUIState = {
+  windowWidth: 1240,
+  windowHeight: 800,
+  maximized: false,
+  zoomLevel: 1.0,
+  explorerOpen: true,
+  outputOpen: false,
+  activeTab: 'overview',
+  activeRepo: '',
+  accountsSub: 'profiles',
+  reposSub: 'scan',
+  systemSub: 'doctor',
+};
+
+const VALID_PAGES = new Set<NavPage>(['overview', 'rescue', 'accounts', 'repos', 'commits', 'system']);
+
+function clampZoom(z: number): number {
+  const rounded = Math.round(z * 10) / 10;
+  return Math.min(1.5, Math.max(0.7, rounded));
+}
 
 function BootShell() {
   const [bootMode, setBootMode] = useState<'installer' | 'workbench' | null>(null);
+  const [initialState, setInitialState] = useState<WorkbenchUIState | null>(null);
 
   useEffect(() => {
-    getBootMode()
-      .then((mode) => setBootMode(mode === 'installer' ? 'installer' : 'workbench'))
-      .catch(() => setBootMode('workbench'));
+    let alive = true;
+    (async () => {
+      const mode = await getBootMode().catch(() => 'workbench' as const);
+      if (!alive) return;
+      if (mode === 'installer') {
+        setBootMode('installer');
+        return;
+      }
+      const saved = await getWorkbenchState().catch(() => DEFAULT_UI_STATE);
+      if (!alive) return;
+      setInitialState({ ...DEFAULT_UI_STATE, ...saved });
+      setBootMode('workbench');
+    })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  if (bootMode === null) {
+  if (bootMode === null || (bootMode === 'workbench' && initialState === null)) {
     return <div className="h-screen w-screen bg-app-chrome" />;
   }
   if (bootMode === 'installer') {
-    return <SetupWizardView onEnterWorkbench={() => setBootMode('workbench')} />;
+    return (
+      <SetupWizardView
+        onEnterWorkbench={async () => {
+          const saved = await getWorkbenchState().catch(() => DEFAULT_UI_STATE);
+          setInitialState({ ...DEFAULT_UI_STATE, ...saved });
+          setBootMode('workbench');
+        }}
+      />
+    );
   }
-  return <DesktopApp />;
+  return (
+    <ErrorBoundary>
+      <DesktopApp initialState={initialState || DEFAULT_UI_STATE} />
+    </ErrorBoundary>
+  );
 }
 
 export default function App() {
@@ -106,12 +158,28 @@ const NAV_TABS: { id: NavPage; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'system', label: 'Environment & CLI', icon: Sliders },
 ];
 
-function DesktopApp() {
+function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const { toast } = useToast();
-  const [page, setPage] = useState<NavPage>('overview');
+  const initialPage: NavPage = VALID_PAGES.has(initialState.activeTab as NavPage)
+    ? (initialState.activeTab as NavPage)
+    : 'overview';
+
+  const [page, setPage] = useState<NavPage>(initialPage);
+  const [accountsSub, setAccountsSub] = useState<'profiles' | 'ssh' | 'oauth'>(
+    initialState.accountsSub || 'profiles'
+  );
+  const [reposSub, setReposSub] = useState<'scan' | 'clone' | 'rules'>(
+    initialState.reposSub || 'scan'
+  );
+  const [systemSub, setSystemSub] = useState<'doctor' | 'hooks' | 'backup'>(
+    initialState.systemSub || 'doctor'
+  );
+  const [zoomLevel, setZoomLevel] = useState<number>(clampZoom(initialState.zoomLevel || 1.0));
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(Boolean(initialState.outputOpen));
+  const [explorerOpen, setExplorerOpen] = useState(
+    initialState.explorerOpen !== undefined ? Boolean(initialState.explorerOpen) : true
+  );
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -123,10 +191,11 @@ function DesktopApp() {
   const [audits, setAudits] = useState<AuditLog[]>([]);
   const [showInstaller, setShowInstaller] = useState(false);
 
-  const [activeRepoPath, setActiveRepoPath] = useState('');
-  const activeRepoRef = useRef('');
+  const [activeRepoPath, setActiveRepoPath] = useState(initialState.activeRepo || '');
+  const activeRepoRef = useRef(initialState.activeRepo || '');
   activeRepoRef.current = activeRepoPath;
   const didInitRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
   const [inspection, setInspection] = useState<RepoConfigInspection | null>(null);
   const [scanning, setScanning] = useState(false);
   const [inspecting, setInspecting] = useState(false);
@@ -147,6 +216,43 @@ function DesktopApp() {
     );
   }, []);
 
+  // Persist workspace settings cleanly (zoom, active tab, active repo, sidebar/output state, subtabs)
+  useEffect(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveWorkbenchState({
+        windowWidth: initialState.windowWidth || 1240,
+        windowHeight: initialState.windowHeight || 800,
+        maximized: initialState.maximized,
+        zoomLevel,
+        explorerOpen,
+        outputOpen: drawerOpen,
+        activeTab: page,
+        activeRepo: activeRepoPath,
+        accountsSub,
+        reposSub,
+        systemSub,
+      }).catch(() => {});
+    }, 200);
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [
+    zoomLevel,
+    explorerOpen,
+    drawerOpen,
+    page,
+    activeRepoPath,
+    accountsSub,
+    reposSub,
+    systemSub,
+    initialState.windowWidth,
+    initialState.windowHeight,
+    initialState.maximized,
+  ]);
+
   const refreshAll = useCallback(async () => {
     try {
       const [st, accs, keys, pats, rls, hist, auds, needInstall] = await Promise.all([
@@ -160,12 +266,12 @@ function DesktopApp() {
         shouldShowInstaller().catch(() => false),
       ]);
       if (st) setStats(st);
-      setAccounts(accs);
-      setSshKeys(keys);
-      setPatterns(pats);
-      setRules(rls);
-      setHistory(hist);
-      setAudits(auds);
+      setAccounts(Array.isArray(accs) ? accs : []);
+      setSshKeys(Array.isArray(keys) ? keys : []);
+      setPatterns(Array.isArray(pats) ? pats : []);
+      setRules(Array.isArray(rls) ? rls : []);
+      setHistory(Array.isArray(hist) ? hist : []);
+      setAudits(Array.isArray(auds) ? auds : []);
       setShowInstaller(Boolean(needInstall));
     } catch {
       // handled individually
@@ -180,7 +286,7 @@ function DesktopApp() {
         const res = await inspectRepoConfig(targetPath);
         setInspection(res);
         setActiveRepoPath(res.repoPath || targetPath);
-        addLog('inspect', `Inspected ${res.repoPath} (${res.issues.length} issue(s))`);
+        addLog('inspect', `Inspected ${res.repoPath} (${(res.issues || []).length} issue(s))`);
       } catch (err) {
         toast(String(err), 'error');
       } finally {
@@ -193,9 +299,10 @@ function DesktopApp() {
   const scanRepos = useCallback(async () => {
     setScanning(true);
     try {
-      const list = await scanRepositories('');
-      setRepos(list || []);
-      if (list && list.length > 0 && !activeRepoRef.current) {
+      const raw = await scanRepositories('');
+      const list = Array.isArray(raw) ? raw : [];
+      setRepos(list);
+      if (list.length > 0 && !activeRepoRef.current) {
         const pick = list.find((r) => r.hasIssue) || list[0];
         activeRepoRef.current = pick.path;
         setActiveRepoPath(pick.path);
@@ -211,7 +318,7 @@ function DesktopApp() {
     if (didInitRef.current) return;
     didInitRef.current = true;
     refreshAll();
-    inspectRepoConfig('')
+    inspectRepoConfig(initialState.activeRepo || '')
       .then((res) => {
         if (res && res.repoPath) {
           activeRepoRef.current = res.repoPath;
@@ -223,25 +330,52 @@ function DesktopApp() {
       .finally(() => {
         scanRepos();
       });
-  }, [refreshAll, scanRepos]);
+  }, [initialState.activeRepo, refreshAll, scanRepos]);
+
+  const zoomIn = useCallback(() => setZoomLevel((z) => clampZoom(z + 0.1)), []);
+  const zoomOut = useCallback(() => setZoomLevel((z) => clampZoom(z - 0.1)), []);
+  const zoomReset = useCallback(() => setZoomLevel(1.0), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'k') {
+      if (!mod) return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (mod && e.key.toLowerCase() === 'j') {
+      } else if (lower === 'j') {
         e.preventDefault();
         setDrawerOpen((v) => !v);
-      } else if (mod && e.key.toLowerCase() === 'b') {
+      } else if (lower === 'b') {
         e.preventDefault();
         setExplorerOpen((v) => !v);
+      } else if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        zoomIn();
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        zoomOut();
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        zoomReset();
       }
     };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      if (e.deltaY < 0) zoomIn();
+      else if (e.deltaY > 0) zoomOut();
+    };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('wheel', onWheel);
+    };
+  }, [zoomIn, zoomOut, zoomReset]);
 
   const handleBrowseRepo = async () => {
     const dir = await selectDirectory('Select Repository Folder');
@@ -267,7 +401,7 @@ function DesktopApp() {
     try {
       const insp = await analyzeError(activeRepoPath, errText);
       setInspection(insp);
-      addLog('rescue', `Diagnosed ${insp.issues.length} issue(s)`, insp.issues.length ? 'warn' : 'ok');
+      addLog('rescue', `Diagnosed ${(insp.issues || []).length} issue(s)`, insp.issues.length ? 'warn' : 'ok');
     } catch (err) {
       toast(String(err), 'error');
     }
@@ -277,7 +411,7 @@ function DesktopApp() {
     try {
       const res = await applyRescueFix(activeRepoPath, fixID, params);
       toast(res.summary || `Applied ${fixID}`, 'success');
-      res.actionsTaken.forEach((a) => addLog('rescue', a, 'ok'));
+      (res.actionsTaken || []).forEach((a) => addLog('rescue', a, 'ok'));
       if (res.updatedInspection) {
         setInspection(res.updatedInspection);
         if (res.updatedInspection.repoPath) setActiveRepoPath(res.updatedInspection.repoPath);
@@ -306,10 +440,31 @@ function DesktopApp() {
       { id: 'nav-overview', group: 'Navigate', label: 'Overview', kind: 'view', run: () => setPage('overview') },
       { id: 'nav-rescue', group: 'Navigate', label: '403 & Identity Rescue', kind: 'rescue', run: () => setPage('rescue') },
       { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & PAT Vault', kind: 'view', run: () => setPage('accounts') },
-      { id: 'nav-repos', group: 'Navigate', label: 'Repositories, Clone & Rules', kind: 'repo', run: () => setPage('repos') },
+      {
+        id: 'nav-repos',
+        group: 'Navigate',
+        label: 'Repositories, Clone & Rules',
+        kind: 'repo',
+        run: () => setPage('repos'),
+      },
+      {
+        id: 'act-clone',
+        group: 'Action',
+        label: 'Smart Clone or Guarded Init...',
+        kind: 'repo',
+        run: () => {
+          setReposSub('clone');
+          setPage('repos');
+        },
+      },
       { id: 'nav-commits', group: 'Navigate', label: 'Commit Author Control', kind: 'view', run: () => setPage('commits') },
       { id: 'nav-system', group: 'Navigate', label: 'Environment Doctor, Hooks & Backup', kind: 'view', run: () => setPage('system') },
       { id: 'act-open', group: 'Action', label: 'Open Local Repository Folder...', kind: 'repo', run: handleBrowseRepo },
+      { id: 'view-zoom-in', group: 'View', label: 'Zoom In (Ctrl + =)', kind: 'view', run: zoomIn },
+      { id: 'view-zoom-out', group: 'View', label: 'Zoom Out (Ctrl + -)', kind: 'view', run: zoomOut },
+      { id: 'view-zoom-reset', group: 'View', label: 'Reset Zoom to 100% (Ctrl + 0)', kind: 'view', run: zoomReset },
+      { id: 'view-sidebar', group: 'View', label: 'Toggle Explorer Sidebar (Ctrl + B)', kind: 'view', run: () => setExplorerOpen((v) => !v) },
+      { id: 'view-output', group: 'View', label: 'Toggle Output Panel (Ctrl + J)', kind: 'view', run: () => setDrawerOpen((v) => !v) },
     ];
     const switches: CommandItem[] = accounts.map((a) => ({
       id: `sw-${a.id}`,
@@ -321,21 +476,31 @@ function DesktopApp() {
     }));
     return [...base, ...switches];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, activeRepoPath]);
+  }, [accounts, activeRepoPath, zoomIn, zoomOut, zoomReset]);
 
-  const issueCount = inspection?.issues.length || 0;
+  const issueCount = inspection?.issues?.length || 0;
   const repoLabel = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : 'Select Repo';
   const activeTabMeta = NAV_TABS.find((t) => t.id === page) || NAV_TABS[0];
   const credActive = Boolean(
-    inspection?.credentialHelpers.some((h) => h.includes('gitm credential')) ||
+    inspection?.credentialHelpers?.some((h) => h.includes('gitm credential')) ||
       stats?.credentialHelperActive
   );
   const activeIdentityName =
     inspection?.activeAccount || stats?.activeAccount || 'No Active Profile';
   const isFramelessDesktop = isWailsRuntime();
+  const zoomPercent = Math.round(zoomLevel * 100);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-app-chrome text-app-text overflow-hidden">
+    <div
+      className="flex flex-col bg-app-chrome text-app-text overflow-hidden"
+      style={
+        {
+          zoom: zoomLevel,
+          width: `${100 / zoomLevel}vw`,
+          height: `${100 / zoomLevel}vh`,
+        } as React.CSSProperties
+      }
+    >
       {/* 1. Slim 36px VS Code Titlebar + Command Center */}
       <header className="h-9 px-2.5 bg-app-chrome border-b border-app-border flex items-center justify-between select-none wails-drag shrink-0">
         <div className="flex items-center gap-2 wails-no-drag min-w-0">
@@ -419,7 +584,7 @@ function DesktopApp() {
         </div>
       </header>
 
-      {/* Main IDE Area: 48px Activity Bar + Collapsible 240px Explorer + Full-Bleed Editor */}
+      {/* Main IDE Area */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* 2. Far-Left 48px VS Code Activity Bar */}
         <aside className="w-12 bg-app-chrome border-r border-app-border flex flex-col items-center justify-between py-1 select-none shrink-0">
@@ -475,7 +640,7 @@ function DesktopApp() {
           </div>
         </aside>
 
-        {/* 3. Collapsible 248px Explorer Side Panel */}
+        {/* 3. Collapsible 240px Explorer Side Panel */}
         {explorerOpen && (
           <aside className="w-60 bg-[#181818] border-r border-app-border flex flex-col min-h-0 select-none shrink-0">
             <div className="h-9 px-3 border-b border-app-border flex items-center justify-between shrink-0">
@@ -668,74 +833,89 @@ function DesktopApp() {
             </button>
           </div>
 
-          {/* Primary Content Canvas */}
+          {/* Primary Content Canvas Protected by ErrorBoundary */}
           <main className="flex-1 overflow-y-auto bg-app-bg">
-            {page === 'overview' && (
-              <OverviewView
-                stats={stats}
-                accounts={accounts}
-                repos={repos}
-                inspection={inspection}
-                showInstaller={showInstaller}
-                onNavigate={setPage}
-                onSelectRepo={(p) => inspectRepo(p)}
-                onBrowseRepo={handleBrowseRepo}
-                onSwitchProfile={handleSwitchProfile}
-                onRunQuickSetup={async () => {
-                  await runInstallation('');
-                  setPage('system');
-                }}
-              />
-            )}
+            <ErrorBoundary resetKey={page} onResetHome={() => setPage('overview')}>
+              {page === 'overview' && (
+                <OverviewView
+                  stats={stats}
+                  accounts={accounts}
+                  repos={repos}
+                  inspection={inspection}
+                  showInstaller={showInstaller}
+                  onNavigate={setPage}
+                  onOpenClone={() => {
+                    setReposSub('clone');
+                    setPage('repos');
+                  }}
+                  onSelectRepo={(p) => inspectRepo(p)}
+                  onBrowseRepo={handleBrowseRepo}
+                  onSwitchProfile={handleSwitchProfile}
+                  onRunQuickSetup={async () => {
+                    await runInstallation('');
+                    setPage('system');
+                  }}
+                />
+              )}
 
-            {page === 'rescue' && (
-              <RescueView
-                repoPath={activeRepoPath}
-                inspection={inspection}
-                accounts={accounts}
-                loading={inspecting}
-                onBrowseRepo={handleBrowseRepo}
-                onRefresh={() => inspectRepo(activeRepoPath)}
-                onAnalyzeError={handleAnalyzeError}
-                onApplyFix={handleApplyFix}
-                onUnsetKey={handleUnsetKey}
-                onBindAccount={handleSwitchProfile}
-              />
-            )}
+              {page === 'rescue' && (
+                <RescueView
+                  repoPath={activeRepoPath}
+                  inspection={inspection}
+                  accounts={accounts}
+                  loading={inspecting}
+                  onBrowseRepo={handleBrowseRepo}
+                  onRefresh={() => inspectRepo(activeRepoPath)}
+                  onAnalyzeError={handleAnalyzeError}
+                  onApplyFix={handleApplyFix}
+                  onUnsetKey={handleUnsetKey}
+                  onBindAccount={handleSwitchProfile}
+                />
+              )}
 
-            {page === 'accounts' && (
-              <AccountsView
-                accounts={accounts}
-                sshKeys={sshKeys}
-                onRefresh={refreshAll}
-                onSwitchAccount={handleSwitchProfile}
-              />
-            )}
+              {page === 'accounts' && (
+                <AccountsView
+                  accounts={accounts}
+                  sshKeys={sshKeys}
+                  subTab={accountsSub}
+                  onSubTabChange={setAccountsSub}
+                  onRefresh={refreshAll}
+                  onSwitchAccount={handleSwitchProfile}
+                />
+              )}
 
-            {page === 'repos' && (
-              <RepositoriesView
-                accounts={accounts}
-                repos={repos}
-                rules={rules}
-                patterns={patterns}
-                history={history}
-                scanning={scanning}
-                onScan={scanRepos}
-                onSelectRepo={(p) => {
-                  inspectRepo(p);
-                  setPage('rescue');
-                }}
-                onRefresh={refreshAll}
-              />
-            )}
+              {page === 'repos' && (
+                <RepositoriesView
+                  accounts={accounts}
+                  repos={repos}
+                  rules={rules}
+                  patterns={patterns}
+                  history={history}
+                  scanning={scanning}
+                  subTab={reposSub}
+                  onSubTabChange={setReposSub}
+                  onScan={scanRepos}
+                  onSelectRepo={(p) => {
+                    inspectRepo(p);
+                    setPage('rescue');
+                  }}
+                  onRefresh={refreshAll}
+                />
+              )}
 
-            {page === 'commits' && (
-              <CommitsView defaultRepoPath={activeRepoPath} accounts={accounts} />
-            )}
+              {page === 'commits' && (
+                <CommitsView defaultRepoPath={activeRepoPath} accounts={accounts} />
+              )}
 
-            {page === 'system' && (
-              <SystemView activeRepoPath={activeRepoPath} onRefresh={refreshAll} />
-            )}
+              {page === 'system' && (
+                <SystemView
+                  activeRepoPath={activeRepoPath}
+                  subTab={systemSub}
+                  onSubTabChange={setSystemSub}
+                  onRefresh={refreshAll}
+                />
+              )}
+            </ErrorBoundary>
           </main>
 
           {/* Docked VS Code Output / Audit Panel */}
@@ -748,7 +928,7 @@ function DesktopApp() {
         </div>
       </div>
 
-      {/* 5. Iconic 24px Bottom VS Code Status Bar */}
+      {/* 5. Iconic 24px Bottom VS Code Status Bar + Interactive Zoom Controls */}
       <footer className="h-6 bg-app-chrome border-t border-app-border flex items-center justify-between text-[11px] select-none shrink-0">
         <div className="flex items-center h-full min-w-0">
           <button
@@ -798,6 +978,34 @@ function DesktopApp() {
         </div>
 
         <div className="flex items-center h-full shrink-0 pr-1">
+          {/* Interactive Zoom Indicator (Ctrl + / Ctrl - / Ctrl 0) */}
+          <div
+            className="flex items-center h-full border-r border-app-border pr-1 mr-1"
+            title="UI Zoom (Ctrl+=, Ctrl+-, Ctrl+0)"
+          >
+            <button
+              onClick={zoomOut}
+              className="h-full px-1.5 hover:bg-white/5 text-app-muted hover:text-app-text"
+              title="Zoom Out (Ctrl+-)"
+            >
+              <Minus className="w-2.5 h-2.5" />
+            </button>
+            <button
+              onClick={zoomReset}
+              className="h-full px-1.5 hover:bg-white/5 font-mono text-[10px] text-app-muted hover:text-app-text"
+              title="Reset Zoom to 100% (Ctrl+0)"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              onClick={zoomIn}
+              className="h-full px-1.5 hover:bg-white/5 text-app-muted hover:text-app-text"
+              title="Zoom In (Ctrl+=)"
+            >
+              <Plus className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
           <button
             onClick={() => setExplorerOpen((v) => !v)}
             className="h-full px-2 hover:bg-white/5 text-app-muted hover:text-app-text transition-colors"

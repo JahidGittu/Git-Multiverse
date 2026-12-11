@@ -31,6 +31,8 @@ import { useToast } from '../components/Toast';
 
 interface SystemViewProps {
   activeRepoPath: string;
+  subTab?: 'doctor' | 'hooks' | 'backup';
+  onSubTabChange?: (tab: 'doctor' | 'hooks' | 'backup') => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -40,9 +42,19 @@ const SHELL_SNIPPETS = [
   { name: 'Zsh (~/.zshrc)', code: 'eval "$(gitm prompt --install zsh)"' },
 ];
 
-export default function SystemView({ activeRepoPath, onRefresh }: SystemViewProps) {
+export default function SystemView({
+  activeRepoPath,
+  subTab: controlledSubTab,
+  onSubTabChange,
+  onRefresh,
+}: SystemViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'doctor' | 'hooks' | 'backup'>('doctor');
+  const [localSubTab, setLocalSubTab] = useState<'doctor' | 'hooks' | 'backup'>('doctor');
+  const subTab = controlledSubTab || localSubTab;
+  const setSubTab = (next: 'doctor' | 'hooks' | 'backup') => {
+    setLocalSubTab(next);
+    onSubTabChange?.(next);
+  };
 
   const [diags, setDiags] = useState<DiagnosticResult[]>([]);
   const [hookStatus, setHookStatus] = useState<HookStatusResult | null>(null);

@@ -46,7 +46,7 @@ func ListCommits(repoPath string, limit int) ([]CommitInfo, error) {
 
 	pushedHashes := getPushedHashes(repoPath)
 
-	var commits []CommitInfo
+	commits := []CommitInfo{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" {
 			continue

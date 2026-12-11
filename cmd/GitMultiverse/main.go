@@ -104,6 +104,7 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	width, height := 1240, 800
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
+	windowState := options.Normal
 	bgColor := &options.RGBA{R: 24, G: 24, B: 24, A: 1}
 	if bootMode == "installer" {
 		title = "GitMultiverse Setup"
@@ -111,6 +112,13 @@ func runGUI(bootMode string, showSetupBanner bool) {
 		minWidth, minHeight = 680, 500
 		maxWidth, maxHeight = 760, 580
 		bgColor = &options.RGBA{R: 243, G: 245, B: 249, A: 1}
+	} else {
+		savedUI := LoadWorkbenchUIState()
+		width = savedUI.WindowWidth
+		height = savedUI.WindowHeight
+		if savedUI.Maximized {
+			windowState = options.Maximised
+		}
 	}
 	err := wails.Run(&options.App{
 		Title:            title,
@@ -120,12 +128,14 @@ func runGUI(bootMode string, showSetupBanner bool) {
 		MinHeight:        minHeight,
 		MaxWidth:         maxWidth,
 		MaxHeight:        maxHeight,
+		WindowStartState: windowState,
 		Frameless:        runtime.GOOS == "windows",
 		BackgroundColour: bgColor,
 		AssetServer: &assetserver.Options{
 			Assets: frontendAssets,
 		},
-		OnStartup: app.startup,
+		OnStartup:     app.startup,
+		OnBeforeClose: app.beforeClose,
 		Bind: []interface{}{
 			app,
 		},

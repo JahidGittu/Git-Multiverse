@@ -18,7 +18,7 @@ interface CommitsViewProps {
   accounts: Account[];
 }
 
-export default function CommitsView({ defaultRepoPath, accounts }: CommitsViewProps) {
+export default function CommitsView({ defaultRepoPath, accounts = [] }: CommitsViewProps) {
   const { toast } = useToast();
   const [repoPath, setRepoPath] = useState(defaultRepoPath || '');
   const [commits, setCommits] = useState<CommitInfo[]>([]);

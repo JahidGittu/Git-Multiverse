@@ -28,6 +28,7 @@ import type {
   ReauthorResult,
   CloneEntry,
   SetupAccountSelection,
+  WorkbenchUIState,
 } from './types';
 
 declare global {
@@ -674,16 +675,59 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
         autoDetect: true,
       } as T;
+    case 'GetWorkbenchState': {
+      try {
+        const raw = localStorage.getItem('gitm_workbench_ui_state');
+        if (raw) return JSON.parse(raw) as T;
+      } catch {
+        // ignore storage restrictions
+      }
+      return {
+        windowWidth: 1240,
+        windowHeight: 800,
+        maximized: false,
+        zoomLevel: 1.0,
+        explorerOpen: true,
+        outputOpen: false,
+        activeTab: 'overview',
+        activeRepo: '',
+        accountsSub: 'profiles',
+        reposSub: 'scan',
+        systemSub: 'doctor',
+      } satisfies WorkbenchUIState as T;
+    }
+    case 'SaveWorkbenchState': {
+      try {
+        localStorage.setItem('gitm_workbench_ui_state', JSON.stringify(args[0]));
+      } catch {
+        // ignore storage restrictions
+      }
+      return undefined as T;
+    }
     default:
       return undefined as T;
   }
 }
+
+const asList = <T>(p: Promise<T[] | null | undefined>): Promise<T[]> =>
+  p.then((v) => (Array.isArray(v) ? v : []));
+
+const normalizeInspection = (r: RepoConfigInspection): RepoConfigInspection => ({
+  ...r,
+  waterfall: Array.isArray(r?.waterfall) ? r.waterfall : [],
+  remotes: Array.isArray(r?.remotes) ? r.remotes : [],
+  credentialHelpers: Array.isArray(r?.credentialHelpers) ? r.credentialHelpers : [],
+  osCachedCredentials: Array.isArray(r?.osCachedCredentials) ? r.osCachedCredentials : [],
+  issues: Array.isArray(r?.issues) ? r.issues : [],
+});
 
 // Window & OS Dialogs
 export const windowMinimize = () => callGo<void>('WindowMinimize');
 export const windowToggleMaximize = () => callGo<void>('WindowToggleMaximize');
 export const windowClose = () => callGo<void>('WindowClose');
 export const windowIsMaximized = () => callGo<boolean>('WindowIsMaximized');
+export const getWorkbenchState = () => callGo<WorkbenchUIState>('GetWorkbenchState');
+export const saveWorkbenchState = (state: WorkbenchUIState) => callGo<void>('SaveWorkbenchState', state);
 export const selectDirectory = (title = 'Select Repository or Folder') => callGo<string>('SelectDirectory', title);
 export const selectFile = (title = 'Select File', pattern = '') => callGo<string>('SelectFile', title, pattern);
 export const saveFileDialog = (title = 'Save File', defaultFilename = 'gitmultiverse-backup.json') =>
@@ -695,7 +739,7 @@ export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats
 export const shouldShowInstaller = () => callGo<boolean>('ShouldShowInstaller');
 export const getBootMode = () => callGo<'installer' | 'workbench'>('GetBootMode');
 export const getDefaultInstallDir = () => callGo<string>('GetDefaultInstallDir');
-export const discoverSetupAccounts = () => callGo<Account[]>('DiscoverSetupAccounts');
+export const discoverSetupAccounts = () => asList(callGo<Account[]>('DiscoverSetupAccounts'));
 export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);
 export const runInstallationWithAccounts = (targetDir: string, accounts: SetupAccountSelection[]) =>
   callGo<void>('RunInstallationWithAccounts', targetDir, accounts);
@@ -704,19 +748,24 @@ export const launchInstalledAppAndQuit = (targetDir = '') =>
 export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
 
 // 403 Rescue & Config Precedence Waterfall
-export const inspectRepoConfig = (repoPath = '') => callGo<RepoConfigInspection>('InspectRepoConfig', repoPath);
+export const inspectRepoConfig = (repoPath = '') =>
+  callGo<RepoConfigInspection>('InspectRepoConfig', repoPath).then(normalizeInspection);
 export const analyzeError = (repoPath: string, errorText: string) =>
-  callGo<RepoConfigInspection>('AnalyzeError', repoPath, errorText);
+  callGo<RepoConfigInspection>('AnalyzeError', repoPath, errorText).then(normalizeInspection);
 export const applyRescueFix = (repoPath: string, fixID: string, params: Record<string, string> = {}) =>
-  callGo<RescueFixResult>('ApplyRescueFix', repoPath, fixID, params);
+  callGo<RescueFixResult>('ApplyRescueFix', repoPath, fixID, params).then((res) => ({
+    ...res,
+    actionsTaken: Array.isArray(res?.actionsTaken) ? res.actionsTaken : [],
+    updatedInspection: res?.updatedInspection ? normalizeInspection(res.updatedInspection) : undefined,
+  }));
 export const unsetRepoConfig = (repoPath: string, scope: string, key: string) =>
-  callGo<RepoConfigInspection>('UnsetRepoConfig', repoPath, scope, key);
+  callGo<RepoConfigInspection>('UnsetRepoConfig', repoPath, scope, key).then(normalizeInspection);
 export const moveRepoRootUp = (repoPath: string) => callGo<string>('MoveRepoRootUp', repoPath);
 export const initRepository = (repoPath: string, accountName = '') =>
   callGo<RepoStatusOverview>('InitRepository', repoPath, accountName);
 
 // Accounts & Credential Vault
-export const getAccounts = () => callGo<Account[]>('GetAccounts');
+export const getAccounts = () => asList(callGo<Account[]>('GetAccounts'));
 export const createAccount = (input: CreateAccountInput) => callGo<Account>('CreateAccount', input);
 export const updateAccount = (id: string, input: UpdateAccountInput) => callGo<Account>('UpdateAccount', id, input);
 export const deleteAccount = (id: string) => callGo<void>('DeleteAccount', id);
@@ -739,17 +788,17 @@ export const authGitLab = (token: string, clientID = '', clientSecret = '') =>
   callGo<OAuthImportResult>('AuthGitLab', clientID, clientSecret, token);
 
 // SSH Keys
-export const getSSHKeys = () => callGo<SSHKey[]>('GetSSHKeys');
+export const getSSHKeys = () => asList(callGo<SSHKey[]>('GetSSHKeys'));
 export const generateSSHKey = (name: string, keyType = 'ed25519') => callGo<SSHKey>('GenerateSSHKey', name, keyType);
 export const deleteSSHKey = (id: string) => callGo<void>('DeleteSSHKey', id);
-export const discoverSSHKeys = () => callGo<SSHKey[]>('DiscoverSSHKeys');
+export const discoverSSHKeys = () => asList(callGo<SSHKey[]>('DiscoverSSHKeys'));
 export const importGitAccounts = () => callGo<number>('ImportGitAccounts');
 
 // Patterns & Rules & Hooks
-export const getPatterns = () => callGo<Pattern[]>('GetPatterns');
+export const getPatterns = () => asList(callGo<Pattern[]>('GetPatterns'));
 export const createPattern = (input: CreatePatternInput) => callGo<Pattern>('CreatePattern', input);
 export const deletePattern = (id: string) => callGo<void>('DeletePattern', id);
-export const getDirectoryRules = () => callGo<DirectoryRule[]>('GetDirectoryRules');
+export const getDirectoryRules = () => asList(callGo<DirectoryRule[]>('GetDirectoryRules'));
 export const addDirectoryRule = (dir: string, accountName: string) =>
   callGo<void>('AddDirectoryRule', dir, accountName);
 export const removeDirectoryRule = (dir: string) => callGo<void>('RemoveDirectoryRule', dir);
@@ -761,13 +810,13 @@ export const removeHook = (scope: 'local' | 'global', repoPath = '') => callGo<v
 export const detectAccount = (url: string) => callGo<DetectResult>('DetectAccount', url);
 export const cloneRepository = (url: string, targetPath = '', accountName = '') =>
   callGo<string>('CloneRepository', url, targetPath, accountName);
-export const scanRepositories = (rootPath = '') => callGo<RepoScanResult[]>('ScanRepositories', rootPath);
-export const getCloneHistory = () => callGo<CloneEntry[]>('GetCloneHistory');
+export const scanRepositories = (rootPath = '') => asList(callGo<RepoScanResult[]>('ScanRepositories', rootPath));
+export const getCloneHistory = () => asList(callGo<CloneEntry[]>('GetCloneHistory'));
 
 // Doctor & Status & Profile
-export const runDiagnostics = () => callGo<DiagnosticResult[]>('RunDiagnostics');
+export const runDiagnostics = () => asList(callGo<DiagnosticResult[]>('RunDiagnostics'));
 export const fixDiagnostic = (name: string) => callGo<void>('FixDiagnostic', name);
-export const getAuditLogs = () => callGo<AuditLog[]>('GetAuditLogs');
+export const getAuditLogs = () => asList(callGo<AuditLog[]>('GetAuditLogs'));
 export const getSystemInfo = () => callGo<SystemInfo>('GetSystemInfo');
 export const getSettings = () => callGo<AppSettings>('GetSettings');
 export const updateSettings = (settings: AppSettings) => callGo<void>('UpdateSettings', settings);
@@ -776,7 +825,7 @@ export const switchProfile = (accountName: string, scope: 'local' | 'global' | '
 export const getStatus = (repoPath = '') => callGo<RepoStatusOverview>('GetStatus', repoPath);
 
 // Commits & Backup
-export const listCommits = (repoPath: string, limit = 50) => callGo<CommitInfo[]>('ListCommits', repoPath, limit);
+export const listCommits = (repoPath: string, limit = 50) => asList(callGo<CommitInfo[]>('ListCommits', repoPath, limit));
 export const rewordCommit = (repoPath: string, hash: string, message: string) =>
   callGo<void>('RewordCommit', repoPath, hash, message);
 export const reauthorCommit = (repoPath: string, hash: string, name: string, email: string) =>
@@ -784,7 +833,7 @@ export const reauthorCommit = (repoPath: string, hash: string, name: string, ema
 export const bulkReauthor = (repoPath: string, oldEmail: string, name: string, email: string, force: boolean) =>
   callGo<ReauthorResult>('BulkReauthor', repoPath, oldEmail, name, email, force);
 export const findMismatchedCommits = (repoPath: string, limit = 30) =>
-  callGo<MismatchedCommit[]>('FindMismatchedCommits', repoPath, limit);
+  asList(callGo<MismatchedCommit[]>('FindMismatchedCommits', repoPath, limit));
 export const fixMismatchedCommits = (repoPath: string, name: string, email: string, limit = 30) =>
   callGo<number>('FixMismatchedCommits', repoPath, name, email, limit);
 export const createBackup = (outputPath: string, password: string, includeKeys: boolean) =>

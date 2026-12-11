@@ -5,6 +5,9 @@ import {
   UserCheck,
   ArrowRight,
   CheckCircle2,
+  DownloadCloud,
+  GitCommitHorizontal,
+  KeyRound,
   Sparkles,
   Wrench,
 } from 'lucide-react';
@@ -19,6 +22,7 @@ interface OverviewViewProps {
   inspection: RepoConfigInspection | null;
   showInstaller: boolean;
   onNavigate: (page: NavPage) => void;
+  onOpenClone?: () => void;
   onSelectRepo: (repoPath: string) => void;
   onBrowseRepo: () => void;
   onSwitchProfile: (accountName: string, scope: 'local' | 'global') => Promise<void>;
@@ -27,11 +31,12 @@ interface OverviewViewProps {
 
 export default function OverviewView({
   stats,
-  accounts,
-  repos,
+  accounts = [],
+  repos = [],
   inspection,
   showInstaller,
   onNavigate,
+  onOpenClone,
   onSelectRepo,
   onBrowseRepo,
   onSwitchProfile,
@@ -84,6 +89,57 @@ export default function OverviewView({
           </button>
         </div>
       )}
+
+      {/* Developer Quick Actions Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          onClick={() => (onOpenClone ? onOpenClone() : onNavigate('repos'))}
+          className="surface p-3.5 text-left hover:bg-app-hover hover:border-[#3794FF]/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between">
+            <DownloadCloud className="w-4 h-4 text-[#75BEFF]" />
+            <ArrowRight className="w-3.5 h-3.5 text-app-dim group-hover:text-app-text" />
+          </div>
+          <div className="text-xs font-semibold text-app-text mt-2">Smart Clone &amp; Init</div>
+          <div className="text-[11px] text-app-muted mt-0.5">Auto-bind right profile &amp; root</div>
+        </button>
+
+        <button
+          onClick={() => onNavigate('rescue')}
+          className="surface p-3.5 text-left hover:bg-app-hover hover:border-amber-400/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between">
+            <ShieldAlert className="w-4 h-4 text-amber-400" />
+            <ArrowRight className="w-3.5 h-3.5 text-app-dim group-hover:text-app-text" />
+          </div>
+          <div className="text-xs font-semibold text-app-text mt-2">403 Push Rescue</div>
+          <div className="text-[11px] text-app-muted mt-0.5">Fix denied push &amp; OS cred leaks</div>
+        </button>
+
+        <button
+          onClick={() => onNavigate('accounts')}
+          className="surface p-3.5 text-left hover:bg-app-hover hover:border-emerald-400/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between">
+            <KeyRound className="w-4 h-4 text-emerald-400" />
+            <ArrowRight className="w-3.5 h-3.5 text-app-dim group-hover:text-app-text" />
+          </div>
+          <div className="text-xs font-semibold text-app-text mt-2">Accounts &amp; Tokens</div>
+          <div className="text-[11px] text-app-muted mt-0.5">Manage GitHub/GitLab PAT &amp; SSH</div>
+        </button>
+
+        <button
+          onClick={() => onNavigate('commits')}
+          className="surface p-3.5 text-left hover:bg-app-hover hover:border-sky-400/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between">
+            <GitCommitHorizontal className="w-4 h-4 text-sky-400" />
+            <ArrowRight className="w-3.5 h-3.5 text-app-dim group-hover:text-app-text" />
+          </div>
+          <div className="text-xs font-semibold text-app-text mt-2">Fix Commit Authors</div>
+          <div className="text-[11px] text-app-muted mt-0.5">Audit &amp; rewrite mismatched emails</div>
+        </button>
+      </div>
 
       {/* Active Workspace Summary Card */}
       <div className="surface p-4 space-y-4">

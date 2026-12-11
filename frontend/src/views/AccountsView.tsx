@@ -33,18 +33,27 @@ import { useToast } from '../components/Toast';
 interface AccountsViewProps {
   accounts: Account[];
   sshKeys: SSHKey[];
+  subTab?: 'profiles' | 'ssh' | 'oauth';
+  onSubTabChange?: (tab: 'profiles' | 'ssh' | 'oauth') => void;
   onRefresh: () => Promise<void>;
   onSwitchAccount: (accountName: string, scope: 'local' | 'global') => Promise<void>;
 }
 
 export default function AccountsView({
-  accounts,
-  sshKeys,
+  accounts = [],
+  sshKeys = [],
+  subTab: controlledSubTab,
+  onSubTabChange,
   onRefresh,
   onSwitchAccount,
 }: AccountsViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'profiles' | 'ssh' | 'oauth'>('profiles');
+  const [localSubTab, setLocalSubTab] = useState<'profiles' | 'ssh' | 'oauth'>('profiles');
+  const subTab = controlledSubTab || localSubTab;
+  const setSubTab = (next: 'profiles' | 'ssh' | 'oauth') => {
+    setLocalSubTab(next);
+    onSubTabChange?.(next);
+  };
 
   // Account Add/Edit Modal
   const [acctOpen, setAcctOpen] = useState(false);

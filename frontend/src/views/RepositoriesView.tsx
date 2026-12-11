@@ -37,6 +37,8 @@ interface RepositoriesViewProps {
   patterns: Pattern[];
   history: CloneEntry[];
   scanning: boolean;
+  subTab?: 'scan' | 'clone' | 'rules';
+  onSubTabChange?: (tab: 'scan' | 'clone' | 'rules') => void;
   onScan: () => Promise<void>;
   onSelectRepo: (repoPath: string) => void;
   onRefresh: () => Promise<void>;
@@ -45,18 +47,25 @@ interface RepositoriesViewProps {
 const ASSET_NAMES = new Set(['images', 'img', 'assets', 'css', 'styles', 'js', 'scripts', 'fonts', 'media', 'icons', 'static']);
 
 export default function RepositoriesView({
-  accounts,
-  repos,
-  rules,
-  patterns,
-  history,
+  accounts = [],
+  repos = [],
+  rules = [],
+  patterns = [],
+  history = [],
   scanning,
+  subTab: controlledSubTab,
+  onSubTabChange,
   onScan,
   onSelectRepo,
   onRefresh,
 }: RepositoriesViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'scan' | 'clone' | 'rules'>('scan');
+  const [localSubTab, setLocalSubTab] = useState<'scan' | 'clone' | 'rules'>('scan');
+  const subTab = controlledSubTab || localSubTab;
+  const setSubTab = (next: 'scan' | 'clone' | 'rules') => {
+    setLocalSubTab(next);
+    onSubTabChange?.(next);
+  };
 
   // Clone & Safe Init
   const [cloneURL, setCloneURL] = useState('');

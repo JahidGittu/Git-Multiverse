@@ -36,7 +36,7 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		rootPath = home
 	}
 
-	var results []RepoScanResult
+	results := []RepoScanResult{}
 	maxDepth := 4
 
 	var accounts []models.Account
@@ -58,7 +58,9 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 			name := d.Name()
 			if name == "node_modules" || name == ".cache" || name == "AppData" ||
 				name == "Library" || name == ".local" || name == "vendor" || name == "__pycache__" ||
-				name == "$Recycle.Bin" || name == "System Volume Information" {
+				name == "$Recycle.Bin" || name == "System Volume Information" ||
+				name == ".tmp" || name == ".codex" || name == ".gemini" || name == ".npm" ||
+				name == ".cargo" || name == ".rustup" || name == ".gradle" {
 				return filepath.SkipDir
 			}
 			if name != ".git" {

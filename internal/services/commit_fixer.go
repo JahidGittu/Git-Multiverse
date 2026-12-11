@@ -53,7 +53,7 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 		}
 	}
 
-	var mismatched []MismatchedCommit
+	mismatched := []MismatchedCommit{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" {
 			continue

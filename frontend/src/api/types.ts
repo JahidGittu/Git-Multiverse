@@ -376,3 +376,17 @@ export interface OutputLogEntry {
   source: string;
   message: string;
 }
+
+export interface WorkbenchUIState {
+  windowWidth: number;
+  windowHeight: number;
+  maximized: boolean;
+  zoomLevel: number;
+  explorerOpen: boolean;
+  outputOpen: boolean;
+  activeTab: WorkbenchTabKind | 'overview' | 'rescue' | 'accounts' | 'repos' | 'commits' | 'system';
+  activeRepo: string;
+  accountsSub: 'profiles' | 'ssh' | 'oauth';
+  reposSub: 'scan' | 'clone' | 'rules';
+  systemSub: 'doctor' | 'hooks' | 'backup';
+}

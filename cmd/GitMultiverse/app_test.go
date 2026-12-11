@@ -154,3 +154,41 @@ func TestDiscoverSetupAccounts_MultiSourceAndSaveDedup(t *testing.T) {
 		t.Fatalf("expected 2 saved DB accounts after manual add, got %d (err=%v)", len(allAccounts), err)
 	}
 }
+
+func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
+	tmpDir := t.TempDir()
+	stateFile := filepath.Join(tmpDir, "workbench_state.json")
+	t.Setenv("GITM_UI_STATE_FILE", stateFile)
+
+	// Initial load uses sane defaults
+	def := LoadWorkbenchUIState()
+	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen {
+		t.Fatalf("unexpected defaults: %+v", def)
+	}
+
+	// Out-of-range values clamp cleanly when persisted
+	if err := SaveWorkbenchUIState(WorkbenchUIState{
+		WindowWidth:  1500,
+		WindowHeight: 920,
+		Maximized:    true,
+		ZoomLevel:    2.5,
+		ExplorerOpen: false,
+		OutputOpen:   true,
+		ActiveTab:    "repos",
+		ActiveRepo:   `C:\Projects\Demo`,
+		ReposSub:     "clone",
+	}); err != nil {
+		t.Fatalf("SaveWorkbenchUIState: %v", err)
+	}
+
+	loaded := LoadWorkbenchUIState()
+	if loaded.WindowWidth != 1500 || loaded.WindowHeight != 920 || !loaded.Maximized {
+		t.Fatalf("expected saved window bounds 1500x920 maximized, got %+v", loaded)
+	}
+	if loaded.ZoomLevel != 1.60 {
+		t.Fatalf("expected clamped zoom 1.60, got %v", loaded.ZoomLevel)
+	}
+	if loaded.ExplorerOpen || !loaded.OutputOpen || loaded.ActiveTab != "repos" || loaded.ReposSub != "clone" {
+		t.Fatalf("expected persisted layout/tab/subtab, got %+v", loaded)
+	}
+}
