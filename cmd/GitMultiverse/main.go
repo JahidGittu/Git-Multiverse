@@ -100,12 +100,24 @@ func runCLI() {
 
 func runGUI(bootMode string, showSetupBanner bool) {
 	app := NewApp(db, cfg, bootMode, showSetupBanner)
+	title := "GitMultiverse"
+	width, height := 1240, 800
+	minWidth, minHeight := 960, 640
+	maxWidth, maxHeight := 0, 0
+	if bootMode == "installer" {
+		title = "GitMultiverse Setup"
+		width, height = 700, 520
+		minWidth, minHeight = 680, 500
+		maxWidth, maxHeight = 760, 580
+	}
 	err := wails.Run(&options.App{
-		Title:            "GitMultiverse",
-		Width:            1240,
-		Height:           800,
-		MinWidth:         960,
-		MinHeight:        640,
+		Title:            title,
+		Width:            width,
+		Height:           height,
+		MinWidth:         minWidth,
+		MinHeight:        minHeight,
+		MaxWidth:         maxWidth,
+		MaxHeight:        maxHeight,
 		Frameless:        runtime.GOOS == "windows",
 		BackgroundColour: &options.RGBA{R: 13, G: 16, B: 23, A: 1},
 		AssetServer: &assetserver.Options{

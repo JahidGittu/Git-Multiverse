@@ -1198,16 +1198,25 @@ func (a *App) LaunchInstalledAppAndQuit(targetDir string) (bool, error) {
 	if targetDir == "" {
 		targetDir = platformDefaultInstallDir()
 	}
+	expandToWorkbench := func() {
+		a.BootMode = "workbench"
+		a.ShowInstaller = false
+		if a.ctx != nil {
+			wailsRuntime.WindowSetMaxSize(a.ctx, 0, 0)
+			wailsRuntime.WindowSetMinSize(a.ctx, 960, 640)
+			wailsRuntime.WindowSetSize(a.ctx, 1240, 800)
+			wailsRuntime.WindowSetTitle(a.ctx, "GitMultiverse")
+			wailsRuntime.WindowCenter(a.ctx)
+		}
+	}
 	exePath := filepath.Join(targetDir, platformDesktopBinaryName())
 	self, selfErr := os.Executable()
 	if selfErr == nil && strings.EqualFold(filepath.Clean(self), filepath.Clean(exePath)) {
-		a.BootMode = "workbench"
-		a.ShowInstaller = false
+		expandToWorkbench()
 		return true, nil
 	}
 	if _, err := os.Stat(exePath); err != nil {
-		a.BootMode = "workbench"
-		a.ShowInstaller = false
+		expandToWorkbench()
 		return true, nil
 	}
 	command := exec.Command(exePath, "--gui")
