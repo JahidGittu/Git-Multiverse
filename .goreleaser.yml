@@ -97,6 +97,9 @@ changelog:
       - "^test:"
       - "^chore:"
 
+release:
+  replace_existing_artifacts: true
+
 brews:
   - ids:
       - cli-archive
