@@ -1,17 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  FolderMinus,
-  GitBranch,
-  HardDrive,
-  Loader2,
-  Minus,
-  ShieldCheck,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { GitBranch, Minus, X } from 'lucide-react';
 import {
   finishUninstallAndQuit,
   getUninstallProgress,
@@ -26,27 +14,6 @@ import { useToast } from '../components/Toast';
 
 type UninstallStep = 1 | 2 | 3;
 
-const STEPS: { id: UninstallStep; shortLabel: string; heading: string; description: string }[] = [
-  {
-    id: 1,
-    shortLabel: 'Confirm',
-    heading: 'Uninstall GitMultiverse',
-    description: 'Removes installed binaries, PATH registration, shortcuts, and local vault data.',
-  },
-  {
-    id: 2,
-    shortLabel: 'Removing',
-    heading: 'Removing GitMultiverse',
-    description: 'Stopping background helpers and cleaning system integrations...',
-  },
-  {
-    id: 3,
-    shortLabel: 'Complete',
-    heading: 'Uninstallation Complete',
-    description: 'GitMultiverse cleanup has finished.',
-  },
-];
-
 export default function UninstallWizardView() {
   const { toast } = useToast();
   const wails = isWailsRuntime();
@@ -59,7 +26,7 @@ export default function UninstallWizardView() {
   const [progress, setProgress] = useState<UninstallProgress>({
     step: 0,
     totalSteps: 7,
-    message: 'Preparing to remove GitMultiverse...',
+    message: 'Preparing to uninstall...',
     percent: 0,
     done: false,
     remainingPaths: [],
@@ -93,8 +60,8 @@ export default function UninstallWizardView() {
     }
   }, [logs]);
 
-  const currentMeta = STEPS[step - 1];
   const isRemovingActively = step === 2 && !progress.error && !progress.done;
+  const remainingPaths = Array.isArray(progress.remainingPaths) ? progress.remainingPaths : [];
 
   const startUninstall = async () => {
     stopPolling();
@@ -108,7 +75,7 @@ export default function UninstallWizardView() {
       remainingPaths: [],
       error: '',
     });
-    setLogs(['Starting GitMultiverse removal...']);
+    setLogs(['Preparing to remove GitMultiverse...']);
 
     try {
       await runUninstallation();
@@ -156,7 +123,7 @@ export default function UninstallWizardView() {
     try {
       await finishUninstallAndQuit();
       if (!wails) {
-        toast('Preview: Uninstaller finished and cleaned up.', 'success');
+        toast('Preview: Uninstaller finished cleanly.', 'success');
         setFinishing(false);
       }
     } catch (err) {
@@ -165,32 +132,44 @@ export default function UninstallWizardView() {
     }
   };
 
-  const secondaryBtn =
-    'inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer';
-  const dangerBtn =
-    'inline-flex items-center justify-center gap-1.5 rounded-md bg-red-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-red-500 disabled:opacity-50 cursor-pointer';
-  const primaryBtn =
-    'inline-flex items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500 disabled:opacity-50 cursor-pointer';
+  const headerMeta: Record<UninstallStep, { title: string; subtitle: string }> = {
+    1: {
+      title: 'Uninstall GitMultiverse',
+      subtitle: 'Removes GitMultiverse binaries, integrations, and local config.',
+    },
+    2: {
+      title: 'Uninstalling',
+      subtitle: 'Please wait while GitMultiverse is removed from your computer.',
+    },
+    3: {
+      title: 'Uninstallation Complete',
+      subtitle:
+        remainingPaths.length === 0
+          ? 'GitMultiverse was successfully removed from your computer.'
+          : 'Removal finished with items scheduled for cleanup after exit.',
+    },
+  };
 
-  const remainingPaths = Array.isArray(progress.remainingPaths) ? progress.remainingPaths : [];
+  const btnSecondary =
+    'min-w-[78px] h-[25px] px-3 inline-flex items-center justify-center rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[12px] text-[#1A1A1A] hover:bg-[#E5F1FB] hover:border-[#0078D4] active:bg-[#CCE4F7] disabled:opacity-45 disabled:pointer-events-none cursor-pointer';
+  const btnPrimary =
+    'min-w-[78px] h-[25px] px-3.5 inline-flex items-center justify-center rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-[12px] font-medium text-white hover:bg-[#005A9E] active:bg-[#004578] disabled:bg-[#CCCCCC] disabled:border-[#BFBFBF] disabled:text-[#767676] disabled:pointer-events-none cursor-pointer';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#F3F5F9] text-slate-900 select-none overflow-hidden border border-slate-300">
-      {/* Compact Branded Dialog Titlebar */}
-      <header className="h-8 shrink-0 bg-[#161B26] border-b border-slate-800 px-3 flex items-center justify-between wails-drag">
+    <div className="h-screen w-screen flex flex-col bg-[#F0F0F0] text-[#1A1A1A] select-none overflow-hidden border border-[#C6C6C6]">
+      {/* Authentic Windows Light Dialog Titlebar */}
+      <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-4 h-4 rounded bg-red-500/20 border border-red-400/45 flex items-center justify-center shrink-0">
-            <GitBranch className="w-2.5 h-2.5 text-red-300" />
-          </div>
-          <span className="text-[11px] font-semibold text-slate-100">GitMultiverse Uninstaller</span>
+          <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
+          <span className="text-[12px] text-[#1A1A1A] truncate">Uninstall - GitMultiverse</span>
         </div>
 
         {wails && (
-          <div className="flex items-center gap-0.5 wails-no-drag">
+          <div className="flex items-stretch h-full wails-no-drag">
             <button
               type="button"
               onClick={() => windowMinimize()}
-              className="w-7 h-6 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-white/10"
+              className="w-10 flex items-center justify-center text-[#1A1A1A] hover:bg-[#E5E5E5] transition-colors"
               title="Minimize"
             >
               <Minus className="w-3 h-3" />
@@ -199,164 +178,93 @@ export default function UninstallWizardView() {
               type="button"
               disabled={isRemovingActively}
               onClick={handleCancel}
-              className="w-7 h-6 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-red-600 disabled:opacity-40"
+              className="w-10 flex items-center justify-center text-[#1A1A1A] hover:bg-[#C42B1C] hover:text-white disabled:opacity-40 transition-colors"
               title="Close"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
       </header>
 
-      {/* Branded Wizard Step Banner */}
-      <div className="shrink-0 bg-[#1D2434] border-b border-slate-700/80 px-6 py-3.5 space-y-2.5 text-white">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-sm font-semibold text-white tracking-tight">{currentMeta.heading}</h1>
-            <p className="text-[11px] text-slate-300 mt-0.5 truncate">{currentMeta.description}</p>
-          </div>
-          <span className="text-[10px] font-mono text-slate-300 bg-white/10 border border-white/15 rounded px-2 py-0.5 shrink-0">
-            Removal
-          </span>
+      {/* Crisp White Header Strip */}
+      <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between">
+        <div className="min-w-0">
+          <h1 className="text-[12px] font-semibold text-[#1A1A1A] truncate">
+            {headerMeta[step].title}
+          </h1>
+          <p className="text-[12px] text-[#444444] mt-0.5 pl-2 truncate">
+            {headerMeta[step].subtitle}
+          </p>
         </div>
-
-        {/* 3-Step Horizontal Progress Track */}
-        <div className="flex items-center gap-2">
-          {STEPS.map((item, idx) => {
-            const isDone = step > item.id || (step === 3 && item.id === 3);
-            const isActive = step === item.id && step !== 3;
-            return (
-              <div key={item.id} className="flex items-center flex-1 min-w-0 last:flex-none">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <div
-                    className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-semibold shrink-0 border ${
-                      isDone
-                        ? 'bg-emerald-500 border-emerald-400 text-white'
-                        : isActive
-                        ? 'bg-red-500 border-red-300 text-white ring-2 ring-red-400/35'
-                        : 'bg-slate-800 border-slate-600 text-slate-400'
-                    }`}
-                  >
-                    {isDone ? <Check className="w-2.5 h-2.5" /> : item.id}
-                  </div>
-                  <span
-                    className={`text-[11px] truncate ${
-                      isActive
-                        ? 'font-semibold text-white'
-                        : isDone
-                        ? 'font-medium text-emerald-300'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {item.shortLabel}
-                  </span>
-                </div>
-                {idx < STEPS.length - 1 && (
-                  <div
-                    className={`h-px flex-1 mx-2 ${
-                      step > item.id ? 'bg-emerald-400/70' : 'bg-slate-700'
-                    }`}
-                  />
-                )}
-              </div>
-            );
-          })}
+        <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
+          <GitBranch className="w-4 h-4 text-white" />
         </div>
       </div>
 
-      {/* Main Content Area */}
-      <main className="flex-1 min-h-0 overflow-y-auto px-6 py-5 bg-[#F3F5F9]">
-        {/* STEP 1: CONFIRM */}
+      {/* Standard #F0F0F0 Dialog Body */}
+      <main className="flex-1 min-h-0 px-6 py-4 bg-[#F0F0F0] overflow-y-auto">
         {step === 1 && (
-          <div className="space-y-3.5">
-            <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                <FolderMinus className="w-4 h-4 text-red-600 shrink-0" />
-                <span>The following items will be completely removed</span>
+          <div className="space-y-3">
+            <p className="text-[12px] text-[#1A1A1A]">
+              Are you sure you want to completely remove GitMultiverse and all of its components?
+            </p>
+
+            <div className="bg-white border border-[#ADADAD] p-3 space-y-2 text-[11px] text-[#333333]">
+              <div className="grid grid-cols-[110px_1fr] gap-2">
+                <span className="font-medium text-[#1A1A1A]">Program folder:</span>
+                <span className="font-mono break-all text-[#222222]">
+                  {loadingSummary ? 'Detecting...' : summary.installDir || 'Standard install folder'}
+                </span>
               </div>
-
-              <div className="space-y-2 text-[11px] text-slate-600">
-                <div className="flex items-start gap-2.5">
-                  <HardDrive className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <span className="font-medium text-slate-800">Program binaries &amp; desktop app:</span>
-                    <div className="font-mono text-[10px] text-slate-700 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 mt-0.5 break-all">
-                      {loadingSummary ? 'Detecting location...' : summary.installDir || 'Standard install folder'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <Trash2 className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <span className="font-medium text-slate-800">Local vault database, rules &amp; config:</span>
-                    <div className="font-mono text-[10px] text-slate-700 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 mt-0.5 break-all">
-                      {loadingSummary ? 'Detecting location...' : summary.configDir || '~/.config/gitmultiverse'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-1 border-t border-slate-100 text-[11px] text-slate-600 leading-relaxed">
-                  Also removes Desktop &amp; Start Menu shortcuts, PATH entries, uninstall registry entry,
-                  global pre-commit hooks, and the <code className="font-mono text-slate-800">!gitm credential</code> helper.
-                </div>
+              <div className="grid grid-cols-[110px_1fr] gap-2">
+                <span className="font-medium text-[#1A1A1A]">Vault &amp; config:</span>
+                <span className="font-mono break-all text-[#222222]">
+                  {loadingSummary ? 'Detecting...' : summary.configDir || '~/.config/gitmultiverse'}
+                </span>
+              </div>
+              <div className="grid grid-cols-[110px_1fr] gap-2">
+                <span className="font-medium text-[#1A1A1A]">Integrations:</span>
+                <span className="text-[#444444]">
+                  Shortcuts, PATH entries, Apps &amp; Features entry, hooks &amp; !gitm credential helper
+                </span>
               </div>
             </div>
 
-            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3.5 flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-              <div className="text-[11px] text-emerald-900 leading-relaxed">
-                <strong className="font-semibold">Your Git code is safe:</strong> Project repositories,
-                source code folders, SSH keys on disk, and personal <code className="font-mono">.gitconfig</code> settings are untouched.
-              </div>
-            </div>
+            <p className="text-[11px] text-[#555555]">
+              Your Git repositories, source code folders, SSH key files, and personal{' '}
+              <code className="font-mono text-[#222222]">.gitconfig</code> will not be modified.
+            </p>
           </div>
         )}
 
-        {/* STEP 2: REMOVING */}
         {step === 2 && (
-          <div className="space-y-3 h-full flex flex-col">
-            <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-2.5 shrink-0">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-900 flex items-center gap-2 min-w-0 truncate">
-                  {!progress.error ? (
-                    <Loader2 className="w-3.5 h-3.5 text-red-600 animate-spin shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                  )}
-                  <span className="truncate">{progress.message}</span>
-                </span>
-                <span className="font-mono font-semibold text-slate-700 shrink-0 ml-2">
-                  {progress.percent}%
-                </span>
-              </div>
+          <div className="flex flex-col h-full">
+            <div className="flex items-center justify-between text-[12px] text-[#1A1A1A] mb-1.5">
+              <span className="truncate">{progress.error || progress.message}</span>
+              <span className="font-mono text-[11px] text-[#444444] ml-2 shrink-0">
+                {progress.percent}%
+              </span>
+            </div>
 
-              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 rounded-full ${
-                    progress.error ? 'bg-red-600' : progress.done ? 'bg-emerald-600' : 'bg-red-500'
-                  }`}
-                  style={{ width: `${Math.max(progress.percent, 4)}%` }}
-                />
-              </div>
-
-              {progress.error && (
-                <div className="p-2.5 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
-                  {progress.error}
-                </div>
-              )}
+            <div className="w-full h-[16px] bg-[#E6E6E6] border border-[#BCBCBC] overflow-hidden shrink-0">
+              <div
+                className={`h-full transition-all duration-200 ${
+                  progress.error ? 'bg-[#C42B1C]' : 'bg-[#06B025]'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
+              />
             </div>
 
             <div
               ref={logBoxRef}
-              className="flex-1 min-h-0 bg-white border border-slate-200 rounded-lg p-3 overflow-y-auto font-mono text-[11px] space-y-1 shadow-inner"
+              className="flex-1 min-h-0 mt-3 bg-white border border-[#ADADAD] p-2.5 overflow-y-auto font-mono text-[11px] space-y-0.5 select-text"
             >
               {logs.map((line, i) => (
                 <div
                   key={`${i}-${line}`}
-                  className={line.startsWith('[ERROR]') ? 'text-red-600 font-medium' : 'text-slate-700'}
+                  className={line.startsWith('[ERROR]') ? 'text-[#C42B1C]' : 'text-[#333333]'}
                 >
-                  <span className="text-slate-400 mr-2">&gt;</span>
                   {line}
                 </div>
               ))}
@@ -364,38 +272,19 @@ export default function UninstallWizardView() {
           </div>
         )}
 
-        {/* STEP 3: COMPLETE */}
         {step === 3 && (
-          <div className="space-y-3.5">
+          <div className="space-y-3">
             {remainingPaths.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm flex items-start gap-3.5">
-                <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="text-xs font-semibold text-slate-900">
-                    GitMultiverse has been removed from your computer
-                  </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    All shortcuts, PATH entries, credential helpers, shell prompt integrations, and local
-                    database configuration have been cleaned up.
-                  </p>
-                </div>
-              </div>
+              <p className="text-[12px] text-[#1A1A1A] leading-relaxed">
+                GitMultiverse has been removed from your computer, including shortcuts, PATH entries,
+                credential helpers, and local vault data.
+              </p>
             ) : (
-              <div className="bg-white border border-amber-300 rounded-lg p-4 shadow-sm space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900">
-                      Uninstalled with leftover paths still present
-                    </div>
-                    <p className="text-[11px] text-slate-600 mt-0.5">
-                      Some files were still locked by the running process or required elevation and are scheduled for cleanup after exit:
-                    </p>
-                  </div>
-                </div>
-                <div className="bg-amber-50 border border-amber-200 rounded p-2.5 space-y-1 font-mono text-[10px] text-amber-900 break-all">
+              <div className="space-y-2">
+                <p className="text-[12px] text-[#1A1A1A]">
+                  Uninstallation completed. Locked paths scheduled for post-exit removal:
+                </p>
+                <div className="bg-white border border-[#ADADAD] p-2.5 font-mono text-[11px] text-[#333333] space-y-1 break-all">
                   {remainingPaths.map((p) => (
                     <div key={p}>{p}</div>
                   ))}
@@ -403,52 +292,41 @@ export default function UninstallWizardView() {
               </div>
             )}
 
-            <p className="text-[11px] text-slate-500">
-              Click <strong className="text-slate-800">Finish</strong> to close this window and complete final binary cleanup.
+            <p className="text-[11px] text-[#555555]">
+              Click Finish to close Uninstall and finish self-cleanup.
             </p>
           </div>
         )}
       </main>
 
-      {/* Classic Footer */}
-      <footer className="h-[52px] shrink-0 bg-[#E8ECF2] border-t border-slate-300 px-6 flex items-center justify-between">
-        <span className="text-[11px] font-medium text-slate-500">Step {step} of 3</span>
+      {/* Authentic Classic Windows Footer */}
+      <footer className="h-[46px] shrink-0 bg-[#F0F0F0] border-t border-[#D9D9D9] px-5 flex items-center justify-end gap-2">
+        {step === 1 && (
+          <button type="button" onClick={startUninstall} className={btnPrimary}>
+            Uninstall
+          </button>
+        )}
 
-        <div className="flex items-center gap-2">
-          {step === 1 && (
-            <button type="button" onClick={startUninstall} className={dangerBtn}>
-              <Trash2 className="w-3.5 h-3.5" />
-              Uninstall
-            </button>
-          )}
+        {step === 2 && progress.error && (
+          <button type="button" onClick={startUninstall} className={btnPrimary}>
+            Retry
+          </button>
+        )}
 
-          {step === 2 && progress.error && (
-            <button type="button" onClick={startUninstall} className={primaryBtn}>
-              Retry
-            </button>
-          )}
-
-          {step < 3 ? (
-            <button
-              type="button"
-              disabled={isRemovingActively}
-              onClick={handleCancel}
-              className={secondaryBtn}
-            >
-              Cancel
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={finishing}
-              onClick={handleFinish}
-              className={`${primaryBtn} px-5`}
-            >
-              {finishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-              Finish
-            </button>
-          )}
-        </div>
+        {step < 3 ? (
+          <button
+            type="button"
+            disabled={isRemovingActively}
+            onClick={handleCancel}
+            className={btnSecondary}
+          >
+            Cancel
+          </button>
+        ) : (
+          <button type="button" disabled={finishing} onClick={handleFinish} className={btnPrimary}>
+            Finish
+          </button>
+        )}
       </footer>
     </div>
   );

@@ -1,13 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   FolderOpen,
   GitBranch,
-  Loader2,
   Minus,
   Plus,
   RefreshCw,
@@ -36,76 +30,16 @@ interface SetupWizardViewProps {
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
 
-const STEPS: { id: WizardStep; shortLabel: string; heading: string; description: string }[] = [
-  {
-    id: 1,
-    shortLabel: 'Welcome',
-    heading: 'Welcome to GitMultiverse Setup',
-    description: 'Installs GitMultiverse Desktop, gitm CLI, and multi-account credential helpers.',
-  },
-  {
-    id: 2,
-    shortLabel: 'License',
-    heading: 'License Agreement',
-    description: 'Please review and accept the MIT license terms before continuing.',
-  },
-  {
-    id: 3,
-    shortLabel: 'Accounts',
-    heading: 'Accounts & Install Folder',
-    description: 'Confirm discovered Git identities and choose the installation directory.',
-  },
-  {
-    id: 4,
-    shortLabel: 'Installing',
-    heading: 'Installing GitMultiverse',
-    description: 'Copying binaries, registering CLI commands, and configuring profiles...',
-  },
-  {
-    id: 5,
-    shortLabel: 'Finish',
-    heading: 'Completing GitMultiverse Setup',
-    description: 'GitMultiverse has been installed on your computer.',
-  },
-];
-
-const SOURCE_LABELS: Record<string, { label: string; badgeClass: string }> = {
-  'global-git': {
-    label: 'Global Git',
-    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  },
-  'git-include': {
-    label: 'IncludeIf',
-    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  },
-  'local-repo': {
-    label: 'Local Repo',
-    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  },
-  'ssh-key': {
-    label: 'SSH Key',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-300',
-  },
-  'git-credentials': {
-    label: 'Git Creds',
-    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
-  'github-cli': {
-    label: 'GitHub CLI',
-    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  },
-  'os-credential': {
-    label: 'OS Cred',
-    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
-  'saved-vault': {
-    label: 'Saved',
-    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
-  },
-  manual: {
-    label: 'Manual',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-300',
-  },
+const SOURCE_LABELS: Record<string, string> = {
+  'global-git': 'Global Git',
+  'git-include': 'IncludeIf',
+  'local-repo': 'Local Repo',
+  'ssh-key': 'SSH Key',
+  'git-credentials': 'Git Creds',
+  'github-cli': 'GitHub CLI',
+  'os-credential': 'OS Cred',
+  'saved-vault': 'Saved',
+  manual: 'Manual',
 };
 
 const MIT_LICENSE_TEXT = `MIT License
@@ -150,8 +84,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const wails = isWailsRuntime();
 
   const [step, setStep] = useState<WizardStep>(1);
-  const [licenseAccepted, setLicenseAccepted] = useState(true);
-  const [licenseWarn, setLicenseWarn] = useState(false);
+  const [licenseAccepted, setLicenseAccepted] = useState(false);
 
   const [accounts, setAccounts] = useState<SetupAccountSelection[]>([]);
   const [scanning, setScanning] = useState(true);
@@ -166,7 +99,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [progress, setProgress] = useState<InstallProgress>({
     step: 0,
     totalSteps: 10,
-    message: 'Preparing installer...',
+    message: 'Preparing to install...',
     percent: 0,
     done: false,
     error: '',
@@ -175,6 +108,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [launchOnFinish, setLaunchOnFinish] = useState(true);
   const [finishing, setFinishing] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -211,8 +145,13 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [logs]);
+
   const selectedCount = useMemo(() => accounts.filter((a) => a.selected).length, [accounts]);
-  const currentMeta = STEPS[step - 1];
   const isInstallingActively = step === 4 && !progress.error && !progress.done;
 
   const toggleSelected = (idx: number) => {
@@ -243,8 +182,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       toast('Enter a username or handle.', 'error');
       return;
     }
-    const exists = accounts.some((a) => a.email.toLowerCase() === email.toLowerCase());
-    if (exists) {
+    if (accounts.some((a) => a.email.toLowerCase() === email.toLowerCase())) {
       toast('That email is already listed.', 'info');
       return;
     }
@@ -270,7 +208,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
   const handleBrowseDir = async () => {
     try {
-      const picked = await selectDirectory('Choose GitMultiverse Installation Folder');
+      const picked = await selectDirectory('Select Destination Folder');
       if (picked) setTargetDir(picked);
     } catch (err) {
       toast(String(err), 'error');
@@ -283,18 +221,18 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     setProgress({
       step: 1,
       totalSteps: 10,
-      message: 'Starting GitMultiverse setup...',
+      message: 'Starting GitMultiverse installation...',
       percent: 4,
       done: false,
       error: '',
     });
-    setLogs(['Starting GitMultiverse setup...']);
+    setLogs(['Preparing installation environment...']);
 
     try {
       await runInstallationWithAccounts(targetDir, accounts);
     } catch (err) {
       const msg = String(err);
-      setProgress((p) => ({ ...p, error: msg, message: 'Setup failed to start' }));
+      setProgress((p) => ({ ...p, error: msg, message: 'Installation failed to start' }));
       setLogs((prev) => [...prev, `[ERROR] ${msg}`]);
       return;
     }
@@ -330,16 +268,11 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       setStep(2);
       return;
     }
-    if (step === 2) {
-      if (!licenseAccepted) {
-        setLicenseWarn(true);
-        return;
-      }
-      setLicenseWarn(false);
+    if (step === 2 && licenseAccepted) {
       setStep(3);
       return;
     }
-    if (step === 3) {
+    if (step === 3 && !scanning && targetDir.trim()) {
       startInstall();
     }
   };
@@ -373,30 +306,43 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     }
   };
 
-  const wizardSecondaryBtn =
-    'inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer';
-  const wizardPrimaryBtn =
-    'inline-flex items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500 disabled:opacity-50 cursor-pointer';
-  const wizardInput =
-    'w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
+  const innerHeader: Record<number, { title: string; subtitle: string }> = {
+    2: {
+      title: 'License Agreement',
+      subtitle: 'Please read the following important information before continuing.',
+    },
+    3: {
+      title: 'Select Destination Location & Accounts',
+      subtitle: 'Choose where GitMultiverse should be installed and confirm accounts.',
+    },
+    4: {
+      title: 'Installing',
+      subtitle: 'Please wait while Setup installs GitMultiverse on your computer.',
+    },
+  };
+
+  const btnSecondary =
+    'min-w-[78px] h-[25px] px-3 inline-flex items-center justify-center rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[12px] text-[#1A1A1A] hover:bg-[#E5F1FB] hover:border-[#0078D4] active:bg-[#CCE4F7] disabled:opacity-45 disabled:pointer-events-none cursor-pointer';
+  const btnPrimary =
+    'min-w-[78px] h-[25px] px-3.5 inline-flex items-center justify-center rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-[12px] font-medium text-white hover:bg-[#005A9E] active:bg-[#004578] disabled:bg-[#CCCCCC] disabled:border-[#BFBFBF] disabled:text-[#767676] disabled:pointer-events-none cursor-pointer';
+  const flatInput =
+    'w-full rounded-[2px] border border-[#ADADAD] bg-white px-2 py-1 text-[12px] text-[#1A1A1A] placeholder:text-[#767676] focus:border-[#0078D4] focus:outline-none';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#F3F5F9] text-slate-900 select-none overflow-hidden border border-slate-300">
-      {/* Compact Branded Dialog Titlebar */}
-      <header className="h-8 shrink-0 bg-[#161B26] border-b border-slate-800 px-3 flex items-center justify-between wails-drag">
+    <div className="h-screen w-screen flex flex-col bg-[#F0F0F0] text-[#1A1A1A] select-none overflow-hidden border border-[#C6C6C6]">
+      {/* Authentic Windows Light Dialog Titlebar */}
+      <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-4 h-4 rounded bg-indigo-500/25 border border-indigo-400/50 flex items-center justify-center shrink-0">
-            <GitBranch className="w-2.5 h-2.5 text-indigo-300" />
-          </div>
-          <span className="text-[11px] font-semibold text-slate-100">GitMultiverse Setup</span>
+          <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
+          <span className="text-[12px] text-[#1A1A1A] truncate">Setup - GitMultiverse</span>
         </div>
 
         {wails && (
-          <div className="flex items-center gap-0.5 wails-no-drag">
+          <div className="flex items-stretch h-full wails-no-drag">
             <button
               type="button"
               onClick={() => windowMinimize()}
-              className="w-7 h-6 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-white/10"
+              className="w-10 flex items-center justify-center text-[#1A1A1A] hover:bg-[#E5E5E5] transition-colors"
               title="Minimize"
             >
               <Minus className="w-3 h-3" />
@@ -405,502 +351,404 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
               type="button"
               disabled={isInstallingActively}
               onClick={handleCancel}
-              className="w-7 h-6 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-red-600 disabled:opacity-40"
+              className="w-10 flex items-center justify-center text-[#1A1A1A] hover:bg-[#C42B1C] hover:text-white disabled:opacity-40 transition-colors"
               title="Close"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
       </header>
 
-      {/* Branded Wizard Step Banner */}
-      <div className="shrink-0 bg-[#1D2434] border-b border-slate-700/80 px-6 py-3.5 space-y-2.5 text-white">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-sm font-semibold text-white tracking-tight">
-              {currentMeta.heading}
-            </h1>
-            <p className="text-[11px] text-slate-300 mt-0.5 truncate">
-              {currentMeta.description}
-            </p>
-          </div>
-          <span className="text-[10px] font-mono text-indigo-200 bg-indigo-500/20 border border-indigo-400/40 rounded px-2 py-0.5 shrink-0">
-            v2.0.0
-          </span>
-        </div>
-
-        {/* High-Contrast 5-Step Horizontal Progress Track */}
-        <div className="flex items-center gap-1.5">
-          {STEPS.map((item, idx) => {
-            const isDone = step > item.id;
-            const isActive = step === item.id;
-            return (
-              <div key={item.id} className="flex items-center flex-1 min-w-0 last:flex-none">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <div
-                    className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-semibold shrink-0 border ${
-                      isDone
-                        ? 'bg-emerald-500 border-emerald-400 text-white'
-                        : isActive
-                        ? 'bg-indigo-500 border-indigo-300 text-white ring-2 ring-indigo-400/35'
-                        : 'bg-slate-800 border-slate-600 text-slate-400'
-                    }`}
-                  >
-                    {isDone ? <Check className="w-2.5 h-2.5" /> : item.id}
-                  </div>
-                  <span
-                    className={`text-[11px] truncate ${
-                      isActive
-                        ? 'font-semibold text-white'
-                        : isDone
-                        ? 'font-medium text-emerald-300'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {item.shortLabel}
-                  </span>
-                </div>
-                {idx < STEPS.length - 1 && (
-                  <div
-                    className={`h-px flex-1 mx-2 ${
-                      step > item.id ? 'bg-emerald-400/70' : 'bg-slate-700'
-                    }`}
-                  />
-                )}
+      {/* Body Area: Classic Split on Welcome/Finish OR White Header + #F0F0F0 Body on Inner Steps */}
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {(step === 1 || step === 5) ? (
+          <div className="flex-1 flex min-h-0 bg-white">
+            {/* Left Vertical Brand Panel */}
+            <div className="w-[164px] shrink-0 bg-[#1B2230] border-r border-[#D9D9D9] p-5 flex flex-col justify-between text-white">
+              <div className="w-10 h-10 rounded-[4px] bg-white/10 border border-white/15 flex items-center justify-center">
+                <GitBranch className="w-5 h-5 text-white" />
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Crisp High-Contrast Light Wizard Canvas */}
-      <main className="flex-1 overflow-y-auto px-6 py-4 bg-[#F3F5F9]">
-        {/* STEP 1: WELCOME */}
-        {step === 1 && (
-          <div className="space-y-3.5">
-            <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm flex items-start gap-3.5">
-              <div className="w-10 h-10 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
-                <GitBranch className="w-5 h-5 text-indigo-600" />
+              <div className="space-y-0.5 text-[11px] text-slate-400">
+                <div className="font-medium text-slate-200">GitMultiverse</div>
+                <div>Version 2.0.0</div>
               </div>
-              <div>
-                <div className="text-xs font-semibold text-slate-900">
-                  GitMultiverse Desktop &amp; CLI Installer
+            </div>
+
+            {/* Pure White Content Pane */}
+            {step === 1 ? (
+              <div className="flex-1 px-7 py-6 flex flex-col justify-between">
+                <div>
+                  <h1 className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
+                    Welcome to the GitMultiverse Setup Wizard
+                  </h1>
+                  <p className="text-[12px] text-[#333333] leading-[1.6] mt-4">
+                    This will install GitMultiverse 2.0.0 on your computer.
+                  </p>
+                  <p className="text-[12px] text-[#333333] leading-[1.6] mt-3">
+                    Setup installs the GitMultiverse Desktop Workbench, the{' '}
+                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> CLI, and
+                    multi-account Git identity &amp; credential helpers.
+                  </p>
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  This wizard installs the GitMultiverse Desktop Workbench, the{' '}
-                  <code className="font-mono text-[11px] bg-slate-100 border border-slate-200 px-1 py-0.5 rounded text-slate-800">
-                    gitm
-                  </code>{' '}
-                  command-line tool, and isolated multi-account Git identity rules.
+
+                <p className="text-[12px] text-[#333333]">
+                  Click Next to continue, or Cancel to exit Setup.
                 </p>
               </div>
-            </div>
+            ) : (
+              <div className="flex-1 px-7 py-6 flex flex-col justify-between">
+                <div>
+                  <h1 className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
+                    Completing the GitMultiverse Setup Wizard
+                  </h1>
+                  <p className="text-[12px] text-[#333333] leading-[1.6] mt-4">
+                    Setup has finished installing GitMultiverse on your computer. The{' '}
+                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> CLI and{' '}
+                    {selectedCount} Git account(s) have been configured.
+                  </p>
 
-            <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                Included Components
-              </div>
-              <ul className="space-y-2 text-xs text-slate-700">
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Native Desktop App &amp; System PATH integration (<code className="font-mono text-[11px] text-slate-900">gitm</code> CLI)
-                  </span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Automatic discovery across Git config, SSH keys, GitHub CLI (<code className="font-mono text-[11px] text-slate-900">gh</code>) &amp; OS Credentials
-                  </span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Full Windows Add/Remove Programs uninstaller clearing hooks, PATH &amp; shortcuts
-                  </span>
-                </li>
-              </ul>
-            </div>
+                  <label className="flex items-center gap-2 mt-5 text-[12px] text-[#1A1A1A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={launchOnFinish}
+                      onChange={(e) => setLaunchOnFinish(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
+                    />
+                    <span>Launch GitMultiverse</span>
+                  </label>
+                </div>
 
-            <p className="text-[11px] text-slate-500">
-              Click <strong className="text-slate-800">Next</strong> to review the license agreement and select accounts to import.
-            </p>
-          </div>
-        )}
-
-        {/* STEP 2: LICENSE */}
-        {step === 2 && (
-          <div className="space-y-3">
-            <pre className="h-[205px] overflow-y-auto bg-white border border-slate-300 rounded-md p-3.5 font-mono text-[11px] leading-relaxed text-slate-700 shadow-inner whitespace-pre-wrap select-text">
-              {MIT_LICENSE_TEXT}
-            </pre>
-
-            <label
-              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-md border cursor-pointer transition-colors shadow-sm ${
-                licenseAccepted
-                  ? 'bg-indigo-50/70 border-indigo-400'
-                  : licenseWarn
-                  ? 'bg-red-50 border-red-400'
-                  : 'bg-white border-slate-300 hover:border-slate-400'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={licenseAccepted}
-                onChange={(e) => {
-                  setLicenseAccepted(e.target.checked);
-                  if (e.target.checked) setLicenseWarn(false);
-                }}
-                className="w-4 h-4 accent-indigo-600 rounded cursor-pointer shrink-0"
-              />
-              <span className="text-xs font-medium text-slate-900">
-                I accept the terms in the License Agreement
-              </span>
-            </label>
-
-            {licenseWarn && (
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-red-600">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>Please check the license agreement box above to proceed.</span>
+                <p className="text-[12px] text-[#333333]">Click Finish to exit Setup.</p>
               </div>
             )}
           </div>
-        )}
-
-        {/* STEP 3: DISCOVERY & INSTALL PATH */}
-        {step === 3 && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800">
-                {scanning
-                  ? 'Scanning system sources...'
-                  : `${accounts.length} identity(s) found · ${selectedCount} selected`}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={scanIdentities}
-                  disabled={scanning}
-                  className={`${wizardSecondaryBtn} text-[11px] py-1 px-2.5`}
-                >
-                  <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
-                  Re-scan
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm((v) => !v)}
-                  className={`${wizardSecondaryBtn} text-[11px] py-1 px-2.5`}
-                >
-                  <UserPlus className="w-3 h-3" />
-                  Add Account
-                </button>
+        ) : (
+          <div className="flex-1 flex flex-col min-h-0 bg-[#F0F0F0]">
+            {/* Classic Crisp White Header Strip */}
+            <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between">
+              <div className="min-w-0">
+                <h1 className="text-[12px] font-semibold text-[#1A1A1A] truncate">
+                  {innerHeader[step]?.title}
+                </h1>
+                <p className="text-[12px] text-[#444444] mt-0.5 pl-2 truncate">
+                  {innerHeader[step]?.subtitle}
+                </p>
+              </div>
+              <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
+                <GitBranch className="w-4 h-4 text-white" />
               </div>
             </div>
 
-            {showAddForm && (
-              <div className="bg-white border border-indigo-300 rounded-lg p-2.5 space-y-2 shadow-sm">
-                <div className="grid grid-cols-12 gap-2">
-                  <input
-                    className={`${wizardInput} col-span-4 py-1`}
-                    placeholder="Username (e.g. takepcssoftware)"
-                    value={manualUsername}
-                    onChange={(e) => setManualUsername(e.target.value)}
-                  />
-                  <input
-                    className={`${wizardInput} col-span-5 py-1`}
-                    placeholder="Email (e.g. user@example.com)"
-                    value={manualEmail}
-                    onChange={(e) => setManualEmail(e.target.value)}
-                  />
-                  <select
-                    className={`${wizardInput} col-span-3 py-1 cursor-pointer`}
-                    value={manualProvider}
-                    onChange={(e) => setManualProvider(e.target.value)}
-                  >
-                    <option value="github">GitHub</option>
-                    <option value="gitlab">GitLab</option>
-                    <option value="bitbucket">Bitbucket</option>
-                    <option value="custom">Custom</option>
-                  </select>
+            {/* Inner Step Body */}
+            <div className="flex-1 min-h-0 px-6 py-4 overflow-y-auto">
+              {/* STEP 2: LICENSE AGREEMENT */}
+              {step === 2 && (
+                <div className="flex flex-col h-full">
+                  <p className="text-[12px] text-[#1A1A1A] mb-2.5">
+                    Please read the following License Agreement. You must accept the terms of this
+                    agreement before continuing with the installation.
+                  </p>
+                  <pre className="flex-1 min-h-[155px] overflow-y-auto bg-white border border-[#ADADAD] p-3 font-mono text-[11px] leading-relaxed text-[#222222] whitespace-pre-wrap select-text">
+                    {MIT_LICENSE_TEXT}
+                  </pre>
+                  <div className="mt-3 space-y-1.5 text-[12px] text-[#1A1A1A]">
+                    <label className="flex items-center gap-2 cursor-pointer w-fit">
+                      <input
+                        type="radio"
+                        name="license-choice"
+                        checked={licenseAccepted}
+                        onChange={() => setLicenseAccepted(true)}
+                        className="accent-[#0067C0] cursor-pointer"
+                      />
+                      <span>I accept the agreement</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer w-fit">
+                      <input
+                        type="radio"
+                        name="license-choice"
+                        checked={!licenseAccepted}
+                        onChange={() => setLicenseAccepted(false)}
+                        className="accent-[#0067C0] cursor-pointer"
+                      />
+                      <span>I do not accept the agreement</span>
+                    </label>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <input
-                    className={`${wizardInput} py-1 flex-1`}
-                    placeholder="Display Name (optional)"
-                    value={manualName}
-                    onChange={(e) => setManualName(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAddForm(false)}
-                    className="px-2.5 py-1 rounded text-[11px] font-medium text-slate-600 hover:bg-slate-100"
-                  >
-                    Cancel
-                  </button>
-                  <button type="button" onClick={handleAddManual} className={`${wizardPrimaryBtn} text-[11px] py-1 px-2.5`}>
-                    <Plus className="w-3 h-3" />
-                    Add
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
 
-            <div className="bg-white border border-slate-300 rounded-lg overflow-hidden shadow-sm">
-              {scanning ? (
-                <div className="h-[145px] flex items-center justify-center gap-2 text-xs text-slate-600">
-                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                  <span>Inspecting Git config, GitHub CLI, SSH keys &amp; OS credentials...</span>
-                </div>
-              ) : accounts.length === 0 ? (
-                <div className="h-[145px] flex items-center justify-center px-6 text-center text-xs text-slate-600">
-                  No local accounts found. Click <strong>Add Account</strong> above or continue to configure them in Workbench.
-                </div>
-              ) : (
-                <div
-                  className={`divide-y divide-slate-200 overflow-y-auto ${
-                    showAddForm ? 'max-h-[104px]' : 'max-h-[175px]'
-                  }`}
-                >
-                  {accounts.map((acc, idx) => {
-                    const srcInfo = SOURCE_LABELS[acc.source || 'global-git'] || {
-                      label: acc.source || 'Git Config',
-                      badgeClass: 'bg-slate-100 text-slate-700 border-slate-300',
-                    };
-                    return (
-                      <div
-                        key={`${acc.email}-${idx}`}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
-                          acc.selected ? 'bg-white hover:bg-slate-50' : 'bg-slate-100/70 opacity-65'
-                        }`}
+              {/* STEP 3: DESTINATION & ACCOUNTS */}
+              {step === 3 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block text-[12px] text-[#1A1A1A] mb-1">
+                      Setup will install GitMultiverse into the following folder:
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className={`${flatInput} font-mono text-[11px] flex-1`}
+                        value={targetDir}
+                        onChange={(e) => setTargetDir(e.target.value)}
+                        placeholder="Select destination directory..."
+                      />
+                      <button
+                        type="button"
+                        onClick={handleBrowseDir}
+                        className={`${btnSecondary} shrink-0 gap-1`}
                       >
-                        <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={acc.selected}
-                            onChange={() => toggleSelected(idx)}
-                            className="w-4 h-4 accent-indigo-600 rounded cursor-pointer shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-semibold text-slate-900 truncate">
-                                {acc.displayName || acc.username}
-                              </span>
-                              <span className="text-[11px] font-mono text-slate-500">
-                                @{acc.username}
-                              </span>
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[10px] font-medium leading-none ${srcInfo.badgeClass}`}
-                              >
-                                {srcInfo.label}
-                              </span>
-                              {acc.isDefault && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-semibold leading-none">
-                                  default
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] font-mono text-slate-600 truncate">
-                              {acc.email}
-                            </div>
-                          </div>
-                        </label>
+                        <FolderOpen className="w-3 h-3 text-[#444444]" />
+                        <span>Browse...</span>
+                      </button>
+                    </div>
+                  </div>
 
-                        <div className="flex items-center gap-0.5 shrink-0">
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[12px] text-[#1A1A1A]">
+                        {scanning
+                          ? 'Scanning Git configs, SSH keys & credentials...'
+                          : `Git identities to import (${selectedCount} of ${accounts.length} selected):`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={scanIdentities}
+                          disabled={scanning}
+                          className="h-[22px] px-2 rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[11px] text-[#1A1A1A] hover:bg-[#E5F1FB] hover:border-[#0078D4] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+                          <span>Re-scan</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowAddForm((v) => !v)}
+                          className="h-[22px] px-2 rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[11px] text-[#1A1A1A] hover:bg-[#E5F1FB] hover:border-[#0078D4] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          <span>Add Account</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {showAddForm && (
+                      <div className="bg-white border border-[#ADADAD] p-2 mb-2 space-y-1.5">
+                        <div className="grid grid-cols-12 gap-1.5">
+                          <input
+                            className={`${flatInput} col-span-4`}
+                            placeholder="Username"
+                            value={manualUsername}
+                            onChange={(e) => setManualUsername(e.target.value)}
+                          />
+                          <input
+                            className={`${flatInput} col-span-5`}
+                            placeholder="Email"
+                            value={manualEmail}
+                            onChange={(e) => setManualEmail(e.target.value)}
+                          />
+                          <select
+                            className={`${flatInput} col-span-3 cursor-pointer`}
+                            value={manualProvider}
+                            onChange={(e) => setManualProvider(e.target.value)}
+                          >
+                            <option value="github">GitHub</option>
+                            <option value="gitlab">GitLab</option>
+                            <option value="bitbucket">Bitbucket</option>
+                            <option value="custom">Custom</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            className={`${flatInput} flex-1`}
+                            placeholder="Display Name (optional)"
+                            value={manualName}
+                            onChange={(e) => setManualName(e.target.value)}
+                          />
                           <button
                             type="button"
-                            onClick={() => markDefault(idx)}
-                            className={`p-1 rounded hover:bg-slate-100 ${
-                              acc.isDefault ? 'text-amber-500' : 'text-slate-400 hover:text-slate-700'
-                            }`}
-                            title="Set default"
+                            onClick={() => setShowAddForm(false)}
+                            className="h-[24px] px-2.5 rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[11px]"
                           >
-                            <Star className={`w-3.5 h-3.5 ${acc.isDefault ? 'fill-current' : ''}`} />
+                            Cancel
                           </button>
-                          {acc.source === 'manual' && (
-                            <button
-                              type="button"
-                              onClick={() => setAccounts((prev) => prev.filter((_, i) => i !== idx))}
-                              className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
-                              title="Remove"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={handleAddManual}
+                            className="h-[24px] px-2.5 rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-white text-[11px] inline-flex items-center gap-1"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add</span>
+                          </button>
                         </div>
                       </div>
-                    );
-                  })}
+                    )}
+
+                    <div className="bg-white border border-[#ADADAD] overflow-y-auto divide-y divide-[#ECECEC] max-h-[146px]">
+                      {scanning ? (
+                        <div className="py-10 text-center text-[11px] text-[#555555]">
+                          Discovering existing Git identities...
+                        </div>
+                      ) : accounts.length === 0 ? (
+                        <div className="py-8 px-4 text-center text-[11px] text-[#555555]">
+                          No local identities found. Click <strong>Add Account</strong> or continue
+                          to configure accounts later.
+                        </div>
+                      ) : (
+                        accounts.map((acc, idx) => (
+                          <div
+                            key={`${acc.email}-${idx}`}
+                            className={`px-2.5 py-1.5 flex items-center justify-between gap-2 ${
+                              acc.selected ? 'bg-white' : 'bg-[#F7F7F7] text-[#777777]'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={acc.selected}
+                                onChange={() => toggleSelected(idx)}
+                                className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 text-[12px] truncate">
+                                  <span className="font-medium text-[#1A1A1A] truncate">
+                                    {acc.displayName || acc.username}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[#666666]">
+                                    &lt;{acc.email}&gt;
+                                  </span>
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                              <span className="text-[#666666]">
+                                {SOURCE_LABELS[acc.source || 'global-git'] || acc.source}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => markDefault(idx)}
+                                className={`p-0.5 rounded hover:bg-[#EAEAEA] ${
+                                  acc.isDefault ? 'text-[#C27803]' : 'text-[#AAAAAA] hover:text-[#555555]'
+                                }`}
+                                title={acc.isDefault ? 'Default profile' : 'Set as default profile'}
+                              >
+                                <Star className={`w-3.5 h-3.5 ${acc.isDefault ? 'fill-current' : ''}`} />
+                              </button>
+                              {acc.source === 'manual' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAccounts((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="p-0.5 rounded text-[#888888] hover:text-[#C42B1C]"
+                                  title="Remove"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 4: INSTALLING */}
+              {step === 4 && (
+                <div className="flex flex-col h-full">
+                  <div className="flex items-center justify-between text-[12px] text-[#1A1A1A] mb-1.5">
+                    <span className="truncate">{progress.error || progress.message}</span>
+                    <span className="font-mono text-[11px] text-[#444444] ml-2 shrink-0">
+                      {progress.percent}%
+                    </span>
+                  </div>
+
+                  <div className="w-full h-[16px] bg-[#E6E6E6] border border-[#BCBCBC] overflow-hidden shrink-0">
+                    <div
+                      className={`h-full transition-all duration-200 ${
+                        progress.error ? 'bg-[#C42B1C]' : 'bg-[#06B025]'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
+                    />
+                  </div>
+
+                  <div
+                    ref={logBoxRef}
+                    className="flex-1 min-h-0 mt-3 bg-white border border-[#ADADAD] p-2.5 overflow-y-auto font-mono text-[11px] space-y-0.5 select-text"
+                  >
+                    {logs.map((line, i) => (
+                      <div
+                        key={`${line}-${i}`}
+                        className={line.startsWith('[ERROR]') ? 'text-[#C42B1C]' : 'text-[#333333]'}
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-
-            {/* Destination Folder Bar */}
-            <div className="space-y-1">
-              <label className="block text-[11px] font-semibold text-slate-700">
-                Destination Folder
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  className={`${wizardInput} font-mono text-[11px] flex-1`}
-                  value={targetDir}
-                  onChange={(e) => setTargetDir(e.target.value)}
-                  placeholder="Loading default path..."
-                />
-                <button
-                  type="button"
-                  onClick={handleBrowseDir}
-                  className={`${wizardSecondaryBtn} shrink-0`}
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-slate-600" />
-                  Browse...
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 4: INSTALLING */}
-        {step === 4 && (
-          <div className="space-y-3.5">
-            <div className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-sm space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2 font-semibold text-slate-900 truncate">
-                  {progress.error ? (
-                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-                  ) : (
-                    <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
-                  )}
-                  <span className="truncate">{progress.error || progress.message}</span>
-                </div>
-                <span className="font-mono font-semibold text-indigo-700 shrink-0">
-                  {progress.percent}%
-                </span>
-              </div>
-
-              <div className="w-full h-2.5 rounded-full bg-slate-200 border border-slate-300 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    progress.error ? 'bg-red-500' : 'bg-indigo-600'
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(4, progress.percent))}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-300 rounded-md p-3 h-[178px] overflow-y-auto font-mono text-[11px] space-y-1 shadow-inner select-text">
-              {logs.map((line, i) => (
-                <div
-                  key={`${line}-${i}`}
-                  className={line.startsWith('[ERROR]') ? 'text-red-600 font-medium' : 'text-slate-700'}
-                >
-                  <span className="text-slate-400 mr-2">&gt;</span>
-                  {line}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* STEP 5: FINISH */}
-        {step === 5 && (
-          <div className="space-y-4">
-            <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm flex items-start gap-3.5">
-              <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900">
-                  GitMultiverse has been installed successfully
-                </div>
-                <div className="text-[11px] font-mono text-slate-700 bg-slate-100 border border-slate-200 rounded px-2 py-1 mt-1.5 break-all">
-                  {targetDir}
-                </div>
-                <div className="text-[11px] text-slate-600 mt-1.5">
-                  {selectedCount} Git identity(s) configured · CLI <code className="font-mono text-slate-900 font-semibold">gitm</code> &amp; shortcuts registered
-                </div>
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2.5 px-3.5 py-2.5 bg-white border border-slate-300 rounded-lg shadow-sm cursor-pointer hover:border-slate-400">
-              <input
-                type="checkbox"
-                checked={launchOnFinish}
-                onChange={(e) => setLaunchOnFinish(e.target.checked)}
-                className="w-4 h-4 accent-indigo-600 rounded cursor-pointer shrink-0"
-              />
-              <span className="text-xs font-medium text-slate-900">
-                Launch GitMultiverse Desktop after setup closes
-              </span>
-            </label>
-
-            <p className="text-[11px] text-slate-500">
-              Click <strong className="text-slate-800">Finish</strong> to exit the setup wizard.
-            </p>
           </div>
         )}
       </main>
 
-      {/* Classic Elevated Silver Wizard Footer */}
-      <footer className="h-[52px] shrink-0 bg-[#E8ECF2] border-t border-slate-300 px-6 flex items-center justify-between">
-        <span className="text-[11px] font-medium text-slate-500">Step {step} of 5</span>
+      {/* Authentic Classic Windows Wizard Footer */}
+      <footer className="h-[46px] shrink-0 bg-[#F0F0F0] border-t border-[#D9D9D9] px-5 flex items-center justify-end gap-2">
+        {(step === 2 || step === 3 || (step === 4 && Boolean(progress.error))) && (
+          <button type="button" onClick={handleBack} className={btnSecondary}>
+            &lt; Back
+          </button>
+        )}
 
-        <div className="flex items-center gap-2">
-          {(step === 2 || step === 3 || (step === 4 && Boolean(progress.error))) && (
-            <button type="button" onClick={handleBack} className={wizardSecondaryBtn}>
-              <ChevronLeft className="w-3.5 h-3.5" />
-              Back
-            </button>
-          )}
+        {step === 1 && (
+          <button type="button" onClick={handleNext} className={btnPrimary}>
+            Next &gt;
+          </button>
+        )}
 
-          {step <= 2 && (
-            <button type="button" onClick={handleNext} className={wizardPrimaryBtn}>
-              Next
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
+        {step === 2 && (
+          <button
+            type="button"
+            disabled={!licenseAccepted}
+            onClick={handleNext}
+            className={btnPrimary}
+          >
+            Next &gt;
+          </button>
+        )}
 
-          {step === 3 && (
-            <button
-              type="button"
-              disabled={scanning || !targetDir.trim()}
-              onClick={handleNext}
-              className={wizardPrimaryBtn}
-            >
-              Install
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
+        {step === 3 && (
+          <button
+            type="button"
+            disabled={scanning || !targetDir.trim()}
+            onClick={handleNext}
+            className={btnPrimary}
+          >
+            Install
+          </button>
+        )}
 
-          {step === 4 && progress.error && (
-            <button type="button" onClick={startInstall} className={wizardPrimaryBtn}>
-              Retry
-            </button>
-          )}
+        {step === 4 && progress.error && (
+          <button type="button" onClick={startInstall} className={btnPrimary}>
+            Retry
+          </button>
+        )}
 
-          {step === 5 && (
-            <button
-              type="button"
-              disabled={finishing}
-              onClick={handleFinish}
-              className={`${wizardPrimaryBtn} px-5`}
-            >
-              {finishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-              Finish
-            </button>
-          )}
+        {step === 5 && (
+          <button type="button" disabled={finishing} onClick={handleFinish} className={btnPrimary}>
+            Finish
+          </button>
+        )}
 
-          {step < 5 && (
-            <button
-              type="button"
-              disabled={isInstallingActively}
-              onClick={handleCancel}
-              className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white/70 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-white disabled:opacity-40 cursor-pointer"
-            >
-              Cancel
-            </button>
-          )}
-        </div>
+        {step < 5 && (
+          <button
+            type="button"
+            disabled={isInstallingActively}
+            onClick={handleCancel}
+            className={btnSecondary}
+          >
+            Cancel
+          </button>
+        )}
       </footer>
     </div>
   );

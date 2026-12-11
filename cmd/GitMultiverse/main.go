@@ -117,17 +117,19 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	winTheme := windows.Dark
 	switch bootMode {
 	case "installer":
-		title = "GitMultiverse Setup"
-		width, height = 700, 520
-		minWidth, minHeight = 680, 500
-		maxWidth, maxHeight = 760, 580
-		bgColor = &options.RGBA{R: 243, G: 245, B: 249, A: 1}
+		title = "Setup - GitMultiverse"
+		width, height = 580, 440
+		minWidth, minHeight = 560, 420
+		maxWidth, maxHeight = 640, 490
+		bgColor = &options.RGBA{R: 240, G: 240, B: 240, A: 1}
+		winTheme = windows.Light
 	case "uninstaller":
-		title = "GitMultiverse Uninstall"
-		width, height = 640, 480
-		minWidth, minHeight = 620, 460
-		maxWidth, maxHeight = 700, 540
-		bgColor = &options.RGBA{R: 243, G: 245, B: 249, A: 1}
+		title = "Uninstall - GitMultiverse"
+		width, height = 540, 360
+		minWidth, minHeight = 520, 340
+		maxWidth, maxHeight = 600, 420
+		bgColor = &options.RGBA{R: 240, G: 240, B: 240, A: 1}
+		winTheme = windows.Light
 	default:
 		savedUI := LoadWorkbenchUIState()
 		width = savedUI.WindowWidth
