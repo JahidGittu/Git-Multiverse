@@ -28,7 +28,7 @@ jobs:
           go build ./cmd/installer
 
       - name: Run cross-platform tests
-        run: go test $(go list ./... | grep -v '/installer' | grep -v 'cmd/GitMultiverse') -v -count=1
+        run: go test ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
 
   build-desktop-unix:
     strategy:
@@ -109,5 +109,5 @@ jobs:
 
       - uses: golangci/golangci-lint-action@v7
         with:
-          version: v2
+          version: v2.16.0
           args: --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/...

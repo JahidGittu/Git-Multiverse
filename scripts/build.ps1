@@ -44,7 +44,8 @@ if (-not (Get-Command rsrc -ErrorAction SilentlyContinue)) {
 }
 if ((Test-Path "cmd/GitMultiverse/icon.ico") -and (Test-Path "cmd/GitMultiverse/manifest.xml") -and (Get-Command rsrc -ErrorAction SilentlyContinue)) {
     Push-Location "cmd/GitMultiverse"
-    rsrc -manifest manifest.xml -ico icon.ico -o rsrc.syso
+    if (Test-Path "rsrc.syso") { Remove-Item -Force "rsrc.syso" }
+    rsrc -arch amd64 -manifest manifest.xml -ico icon.ico -o rsrc_windows_amd64.syso
     Pop-Location
     Write-Host "Resources embedded (icon + asInvoker manifest)" -ForegroundColor Green
 }
