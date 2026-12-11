@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,7 +42,7 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 	seenEmails := make(map[string]bool)
 	usedNames := make(map[string]bool)
 
-	addIdentity := func(rawName, rawEmail, preferredAlias string, isDefault bool) {
+	addIdentity := func(rawName, rawEmail, preferredAlias, source string, isDefault bool) {
 		email := strings.TrimSpace(rawEmail)
 		name := strings.TrimSpace(rawName)
 		if !isDiscoverableGitEmail(email) {
@@ -79,6 +80,11 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 		}
 		usedNames[strings.ToLower(uniqueAlias)] = true
 
+		settings := models.MapJSON{}
+		if source != "" {
+			settings["source"] = source
+		}
+
 		accounts = append(accounts, models.Account{
 			ID:          uuid.New(),
 			UserID:      userID,
@@ -89,26 +95,88 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 			Provider:    models.ProviderGitHub,
 			AccountType: models.AccountTypePersonal,
 			IsDefault:   isDefault,
+			Settings:    settings,
+		})
+	}
+
+	hasUsernameAlready := func(u string) bool {
+		low := strings.ToLower(strings.TrimSpace(u))
+		if low == "" {
+			return false
+		}
+		for _, a := range accounts {
+			if strings.EqualFold(a.Name, low) || strings.EqualFold(a.Username, low) {
+				return true
+			}
+		}
+		return false
+	}
+
+	addAuthUsername := func(rawUser, host, source string) {
+		user := strings.TrimSpace(rawUser)
+		if user == "" || isPlaceholderName(user) || strings.EqualFold(user, "git") {
+			return
+		}
+		if hasUsernameAlready(user) {
+			return
+		}
+		provider := models.ProviderGitHub
+		noreplyEmail := user + "@users.noreply.github.com"
+		switch {
+		case strings.Contains(strings.ToLower(host), "gitlab"):
+			provider = models.ProviderGitLab
+			noreplyEmail = user + "@users.noreply.gitlab.com"
+		case strings.Contains(strings.ToLower(host), "bitbucket"):
+			provider = models.ProviderBitbucket
+			noreplyEmail = user + "@users.noreply.bitbucket.org"
+		}
+		emailKey := strings.ToLower(noreplyEmail)
+		if seenEmails[emailKey] {
+			return
+		}
+		seenEmails[emailKey] = true
+
+		uniqueAlias := user
+		for idx := 2; usedNames[strings.ToLower(uniqueAlias)]; idx++ {
+			uniqueAlias = fmt.Sprintf("%s-%d", user, idx)
+		}
+		usedNames[strings.ToLower(uniqueAlias)] = true
+
+		settings := models.MapJSON{}
+		if source != "" {
+			settings["source"] = source
+		}
+		accounts = append(accounts, models.Account{
+			ID:          uuid.New(),
+			UserID:      userID,
+			Name:        uniqueAlias,
+			DisplayName: user,
+			Username:    user,
+			Email:       noreplyEmail,
+			Provider:    provider,
+			AccountType: models.AccountTypePersonal,
+			IsDefault:   len(accounts) == 0,
+			Settings:    settings,
 		})
 	}
 
 	// 1. Active/global identity from git CLI (fallback to ~/.gitconfig)
 	globalName, globalEmail := readPrimaryGitConfigIdentity(home)
-	addIdentity(globalName, globalEmail, "", true)
+	addIdentity(globalName, globalEmail, "", "global-git", true)
 
 	// 2. ~/.gitconfig* and includeIf referenced files
 	if home != "" {
 		cfgPaths := collectGitConfigPaths(home)
 		for _, p := range cfgPaths {
 			n, e := parseUserSectionFromFile(p)
-			addIdentity(n, e, "", len(accounts) == 0)
+			addIdentity(n, e, "", "git-include", len(accounts) == 0)
 		}
 
 		// 3. Per-repository .git/config files (shallow pure-Go scan, zero subprocess spawns)
 		repoCfgPaths := findLocalRepoGitConfigs(home, 4)
 		for _, p := range repoCfgPaths {
 			n, e := parseUserSectionFromFile(p)
-			addIdentity(n, e, "", len(accounts) == 0)
+			addIdentity(n, e, "", "local-repo", len(accounts) == 0)
 		}
 
 		// 4. SSH public key comments (~/.ssh/*.pub)
@@ -126,9 +194,26 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 				if len(fields) >= 3 {
 					commentEmail := fields[len(fields)-1]
 					keyAlias := deriveAliasFromSSHKeyName(f.Name())
-					addIdentity("", commentEmail, keyAlias, len(accounts) == 0)
+					addIdentity("", commentEmail, keyAlias, "ssh-key", len(accounts) == 0)
 				}
 			}
+		}
+
+		// 5. ~/.git-credentials plain store
+		for _, cred := range parseGitCredentialsFile(filepath.Join(home, ".git-credentials")) {
+			addAuthUsername(cred.user, cred.host, "git-credentials")
+		}
+	}
+
+	// 6. GitHub CLI hosts.yml (`%APPDATA%\GitHub CLI\hosts.yml`, `~/.config/gh/hosts.yml`)
+	for _, ghUser := range discoverGitHubCLIUsers(home) {
+		addAuthUsername(ghUser.user, ghUser.host, "github-cli")
+	}
+
+	// 7. OS / Git Credential Manager targets (skipped cleanly in isolated unit tests)
+	if os.Getenv("GITM_SKIP_OS_CRED_SCAN") != "1" {
+		for _, cred := range discoverOSGitCredentials() {
+			addAuthUsername(cred.user, cred.host, "os-credential")
 		}
 	}
 
@@ -337,6 +422,135 @@ func isDiscoverableGitEmail(email string) bool {
 		return false
 	}
 	return true
+}
+
+type discoveredAuthUser struct {
+	host string
+	user string
+}
+
+func discoverGitHubCLIUsers(home string) []discoveredAuthUser {
+	var paths []string
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		paths = append(paths, filepath.Join(appData, "GitHub CLI", "hosts.yml"))
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		paths = append(paths, filepath.Join(xdg, "gh", "hosts.yml"))
+	}
+	if home != "" {
+		paths = append(paths, filepath.Join(home, ".config", "gh", "hosts.yml"))
+	}
+
+	var out []discoveredAuthUser
+	seen := make(map[string]bool)
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var currentHost string
+		inUsers := false
+		for _, rawLine := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(rawLine) == "" || strings.HasPrefix(strings.TrimSpace(rawLine), "#") {
+				continue
+			}
+			indent := len(rawLine) - len(strings.TrimLeft(rawLine, " "))
+			trimmed := strings.TrimSpace(rawLine)
+			if indent == 0 && strings.HasSuffix(trimmed, ":") {
+				currentHost = strings.TrimSuffix(trimmed, ":")
+				inUsers = false
+				continue
+			}
+			if indent == 4 && trimmed == "users:" {
+				inUsers = true
+				continue
+			}
+			if indent == 4 && strings.HasPrefix(trimmed, "user:") {
+				inUsers = false
+				u := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "user:")), `"'`)
+				k := strings.ToLower(currentHost + "|" + u)
+				if u != "" && !seen[k] {
+					seen[k] = true
+					out = append(out, discoveredAuthUser{host: currentHost, user: u})
+				}
+				continue
+			}
+			if inUsers && indent == 8 && strings.HasSuffix(trimmed, ":") {
+				u := strings.TrimSuffix(trimmed, ":")
+				k := strings.ToLower(currentHost + "|" + u)
+				if u != "" && !seen[k] {
+					seen[k] = true
+					out = append(out, discoveredAuthUser{host: currentHost, user: u})
+				}
+			} else if indent <= 4 {
+				inUsers = false
+			}
+		}
+	}
+	return out
+}
+
+func parseGitCredentialsFile(path string) []discoveredAuthUser {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []discoveredAuthUser
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parsed, err := url.Parse(line)
+		if err != nil || parsed.User == nil {
+			continue
+		}
+		u := parsed.User.Username()
+		if u != "" && parsed.Host != "" {
+			out = append(out, discoveredAuthUser{host: parsed.Host, user: u})
+		}
+	}
+	return out
+}
+
+func discoverOSGitCredentials() []discoveredAuthUser {
+	var out []discoveredAuthUser
+	if runtime.GOOS == "windows" {
+		if raw, err := HiddenCmd("cmdkey", "/list").Output(); err == nil {
+			var curTarget, curUser string
+			flush := func() {
+				low := strings.ToLower(curTarget)
+				if strings.Contains(low, "gh:github.com:") {
+					idx := strings.LastIndex(curTarget, ":")
+					if idx >= 0 && idx+1 < len(curTarget) {
+						u := strings.TrimSpace(curTarget[idx+1:])
+						if u != "" {
+							out = append(out, discoveredAuthUser{host: "github.com", user: u})
+						}
+					}
+				} else if curUser != "" && (strings.Contains(low, "git:https://") || strings.Contains(low, "github.com") || strings.Contains(low, "gitlab.com")) {
+					host := "github.com"
+					if strings.Contains(low, "gitlab.com") {
+						host = "gitlab.com"
+					}
+					out = append(out, discoveredAuthUser{host: host, user: curUser})
+				}
+				curTarget, curUser = "", ""
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				t := strings.TrimSpace(line)
+				low := strings.ToLower(t)
+				if strings.HasPrefix(low, "target:") {
+					flush()
+					curTarget = strings.TrimSpace(t[7:])
+				} else if strings.HasPrefix(low, "user:") {
+					curUser = strings.TrimSpace(t[5:])
+				}
+			}
+			flush()
+		}
+	}
+	return out
 }
 
 // DiscoverSSHKeys looks for existing SSH keys in ~/.ssh

@@ -60,8 +60,12 @@ func main() {
 
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
-		if arg == "--setup" || arg == "-setup" || arg == "/setup" {
+		if arg == "--classic-setup" || arg == "-classic-setup" || arg == "/classic-setup" {
 			platformRunInstaller(db, embeddedBinaries, appVersion)
+			return
+		}
+		if arg == "--setup" || arg == "-setup" || arg == "/setup" {
+			runGUI("installer", true)
 			return
 		}
 	}
@@ -73,18 +77,18 @@ func main() {
 			runCLI()
 			return
 		}
-		runGUI(!platformIsAlreadyInstalled())
+		runGUI("workbench", !platformIsAlreadyInstalled())
 		return
 	}
 
-	// No arguments: if launched from Downloads/bin/uninstalled setup exe on Windows, run the installer wizard.
-	// When launched from installed Desktop shortcut (or Unix desktop), open the Desktop Software directly.
+	// No arguments: if launched from Downloads/bin/uninstalled setup exe on Windows, boot into the dark Setup Wizard.
+	// When launched from installed Desktop shortcut (or Unix desktop), open the Workbench directly.
 	if platformShouldAutoRunInstallerOnLaunch() {
-		platformRunInstaller(db, embeddedBinaries, appVersion)
+		runGUI("installer", true)
 		return
 	}
 
-	runGUI(!platformIsAlreadyInstalled())
+	runGUI("workbench", !platformIsAlreadyInstalled())
 }
 
 func runCLI() {
@@ -94,8 +98,8 @@ func runCLI() {
 	}
 }
 
-func runGUI(showSetupBanner bool) {
-	app := NewApp(db, cfg, showSetupBanner)
+func runGUI(bootMode string, showSetupBanner bool) {
+	app := NewApp(db, cfg, bootMode, showSetupBanner)
 	err := wails.Run(&options.App{
 		Title:            "GitMultiverse",
 		Width:            1240,

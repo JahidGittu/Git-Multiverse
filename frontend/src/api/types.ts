@@ -238,6 +238,18 @@ export interface InstallProgress {
   error: string;
 }
 
+export interface SetupAccountSelection {
+  name: string;
+  displayName: string;
+  username: string;
+  email: string;
+  provider: string;
+  accountType: string;
+  source?: string;
+  isDefault: boolean;
+  selected: boolean;
+}
+
 export interface AppSettings {
   autoStart: boolean;
   minimizeToTray: boolean;

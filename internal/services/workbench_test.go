@@ -19,6 +19,9 @@ func setupTestEnvAndDB(t *testing.T) (*gorm.DB, uuid.UUID, string) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("APPDATA", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", tmpHome)
+	t.Setenv("GITM_SKIP_OS_CRED_SCAN", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(tmpHome, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(tmpHome, ".gitconfig.system"))
 
@@ -483,6 +486,11 @@ func TestImportGitAccounts_MultiSourceAndPlaceholderFilter(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(sshDir, "id_rsa_personal.pub"), []byte("ssh-rsa AAAAB3Nza your_personal_email@email.com\n"), 0644)
 	_ = os.WriteFile(filepath.Join(sshDir, "id_rsa.pub"), []byte("ssh-rsa AAAAB3Nza usama@DESKTOP-HOST\n"), 0644)
 
+	// 5. GitHub CLI hosts.yml user (e.g. PTTABD)
+	ghDir := filepath.Join(tmpHome, "GitHub CLI")
+	_ = os.MkdirAll(ghDir, 0755)
+	_ = os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte("github.com:\n    git_protocol: https\n    users:\n        PTTABD:\n    user: PTTABD\n"), 0644)
+
 	accounts, err := ImportGitAccounts(userID)
 	if err != nil {
 		t.Fatalf("ImportGitAccounts: %v", err)
@@ -493,7 +501,7 @@ func TestImportGitAccounts_MultiSourceAndPlaceholderFilter(t *testing.T) {
 		gotEmails[strings.ToLower(a.Email)] = true
 	}
 
-	for _, want := range []string{"jahid@real.dev", "work@company.org", "ceo.metainfinity@gmail.com", "janata.ceo@gmail.com"} {
+	for _, want := range []string{"jahid@real.dev", "work@company.org", "ceo.metainfinity@gmail.com", "janata.ceo@gmail.com", "pttabd@users.noreply.github.com"} {
 		if !gotEmails[want] {
 			t.Fatalf("expected discovered account email %s, got %+v", want, accounts)
 		}
@@ -503,7 +511,7 @@ func TestImportGitAccounts_MultiSourceAndPlaceholderFilter(t *testing.T) {
 			t.Fatalf("did not expect placeholder/hostname email %s in %+v", unwanted, accounts)
 		}
 	}
-	if len(accounts) != 4 {
-		t.Fatalf("expected exactly 4 deduplicated real accounts, got %d: %+v", len(accounts), accounts)
+	if len(accounts) != 5 {
+		t.Fatalf("expected exactly 5 deduplicated real accounts, got %d: %+v", len(accounts), accounts)
 	}
 }

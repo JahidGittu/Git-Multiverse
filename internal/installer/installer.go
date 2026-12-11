@@ -277,6 +277,7 @@ func showWelcomeDialog() int {
 // showLicenseDialog shows the license agreement (light theme)
 func showLicenseDialog(initialAccepted bool) (int, bool) {
 	var dlg *walk.Dialog
+	var acceptCheck *walk.CheckBox
 	accepted := initialAccepted
 
 	if err := (declarative.Dialog{
@@ -300,10 +301,13 @@ func showLicenseDialog(initialAccepted bool) (int, bool) {
 			},
 			declarative.VSpacer{Size: 15},
 			declarative.CheckBox{
-				Text:    "I accept the terms of the license agreement",
-				Checked: initialAccepted,
+				AssignTo: &acceptCheck,
+				Text:     "I accept the terms of the license agreement",
+				Checked:  initialAccepted,
 				OnCheckedChanged: func() {
-					accepted = !accepted
+					if acceptCheck != nil {
+						accepted = acceptCheck.Checked()
+					}
 				},
 			},
 			declarative.VSpacer{},
@@ -314,6 +318,9 @@ func showLicenseDialog(initialAccepted bool) (int, bool) {
 					declarative.PushButton{
 						Text: "< Back",
 						OnClicked: func() {
+							if acceptCheck != nil {
+								accepted = acceptCheck.Checked()
+							}
 							dlg.Close(wizardBack)
 						},
 					},
@@ -327,6 +334,9 @@ func showLicenseDialog(initialAccepted bool) (int, bool) {
 						Text:    "Next >",
 						MinSize: declarative.Size{Width: 120, Height: 40},
 						OnClicked: func() {
+							if acceptCheck != nil {
+								accepted = acceptCheck.Checked()
+							}
 							if !accepted {
 								walk.MsgBox(dlg, "License", "You must accept the license agreement to continue.", walk.MsgBoxIconWarning)
 								return

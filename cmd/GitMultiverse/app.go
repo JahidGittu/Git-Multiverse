@@ -23,14 +23,19 @@ type App struct {
 	ctx           context.Context
 	db            *gorm.DB
 	cfg           *config.Config
+	BootMode      string
 	ShowInstaller bool
 	installChan   chan InstallProgress
 }
 
-func NewApp(db *gorm.DB, cfg *config.Config, showInstaller bool) *App {
+func NewApp(db *gorm.DB, cfg *config.Config, bootMode string, showInstaller bool) *App {
+	if bootMode == "" {
+		bootMode = "workbench"
+	}
 	return &App{
 		db:            db,
 		cfg:           cfg,
+		BootMode:      bootMode,
 		ShowInstaller: showInstaller,
 		installChan:   make(chan InstallProgress, 100),
 	}
@@ -351,6 +356,17 @@ func (a *App) GetStatus(repoPath string) (*RepoStatusOverview, error) {
 
 func (a *App) ShouldShowInstaller() bool {
 	return a.ShowInstaller
+}
+
+func (a *App) GetBootMode() string {
+	if a.BootMode == "" {
+		return "workbench"
+	}
+	return a.BootMode
+}
+
+func (a *App) GetDefaultInstallDir() string {
+	return platformDefaultInstallDir()
 }
 
 // --- 403 Rescue & Config Precedence Waterfall ---
@@ -1096,12 +1112,116 @@ func (a *App) UpdateSettings(settings AppSettings) error {
 
 // --- Installation ---
 
+type SetupAccountSelection struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	Provider    string `json:"provider"`
+	AccountType string `json:"accountType"`
+	Source      string `json:"source"`
+	IsDefault   bool   `json:"isDefault"`
+	Selected    bool   `json:"selected"`
+}
+
+func (a *App) DiscoverSetupAccounts() ([]models.AccountResponse, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+
+	existing, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
+	discovered, _ := services.ImportGitAccounts(user.ID)
+
+	seenEmail := make(map[string]bool)
+	seenUser := make(map[string]bool)
+	result := make([]models.AccountResponse, 0, len(existing)+len(discovered))
+
+	addAccount := func(acc models.Account, alreadySaved bool) {
+		em := strings.ToLower(strings.TrimSpace(acc.Email))
+		un := strings.ToLower(strings.TrimSpace(acc.Username))
+		if em != "" && seenEmail[em] {
+			return
+		}
+		if em == "" && un != "" && seenUser[un] {
+			return
+		}
+		if strings.Contains(em, "@users.noreply.") && un != "" && seenUser[un] {
+			return
+		}
+		if em != "" {
+			seenEmail[em] = true
+		}
+		if un != "" {
+			seenUser[un] = true
+		}
+		resp := acc.ToResponse()
+		if resp.Settings == nil {
+			resp.Settings = models.MapJSON{}
+		}
+		if alreadySaved {
+			if _, ok := resp.Settings["source"]; !ok {
+				resp.Settings["source"] = "saved-vault"
+			}
+			resp.Settings["alreadySaved"] = true
+		}
+		result = append(result, resp)
+	}
+
+	for _, acc := range existing {
+		addAccount(acc, true)
+	}
+	for _, acc := range discovered {
+		addAccount(acc, false)
+	}
+	return result, nil
+}
+
 func (a *App) RunInstallation(targetDir string) error {
 	if targetDir == "" {
 		targetDir = platformDefaultInstallDir()
 	}
-	go a.performInstallation(targetDir)
+	go a.performInstallationWithAccounts(targetDir, nil, false)
 	return nil
+}
+
+func (a *App) RunInstallationWithAccounts(targetDir string, selections []SetupAccountSelection) error {
+	if targetDir == "" {
+		targetDir = platformDefaultInstallDir()
+	}
+	go a.performInstallationWithAccounts(targetDir, selections, true)
+	return nil
+}
+
+func (a *App) LaunchInstalledAppAndQuit(targetDir string) (bool, error) {
+	if targetDir == "" {
+		targetDir = platformDefaultInstallDir()
+	}
+	exePath := filepath.Join(targetDir, platformDesktopBinaryName())
+	self, selfErr := os.Executable()
+	if selfErr == nil && strings.EqualFold(filepath.Clean(self), filepath.Clean(exePath)) {
+		a.BootMode = "workbench"
+		a.ShowInstaller = false
+		return true, nil
+	}
+	if _, err := os.Stat(exePath); err != nil {
+		a.BootMode = "workbench"
+		a.ShowInstaller = false
+		return true, nil
+	}
+	command := exec.Command(exePath, "--gui")
+	command.Dir = targetDir
+	if err := command.Start(); err != nil {
+		return false, err
+	}
+	if a.ctx != nil {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			wailsRuntime.Quit(a.ctx)
+		}()
+	}
+	return false, nil
 }
 
 func (a *App) GetInstallProgress() *InstallProgress {
@@ -1113,7 +1233,58 @@ func (a *App) GetInstallProgress() *InstallProgress {
 	}
 }
 
-func (a *App) performInstallation(targetDir string) {
+func (a *App) saveImportedAccountIfNew(ctx context.Context, userID uuid.UUID, acc models.Account) bool {
+	acc.Email = strings.TrimSpace(acc.Email)
+	if acc.Email == "" {
+		return false
+	}
+	var existing models.Account
+	if a.db.WithContext(ctx).Where("user_id = ? AND LOWER(email) = LOWER(?)", userID, acc.Email).First(&existing).Error == nil {
+		return false
+	}
+	acc.UserID = userID
+	acc.IsActive = true
+	if acc.Provider == "" {
+		acc.Provider = models.ProviderGitHub
+	}
+	if acc.AccountType == "" {
+		acc.AccountType = models.AccountTypePersonal
+	}
+	if acc.DisplayName == "" {
+		acc.DisplayName = acc.Name
+	}
+	if acc.Name == "" {
+		acc.Name = acc.DisplayName
+	}
+	if acc.Username == "" {
+		acc.Username = acc.Name
+	}
+	if acc.Settings == nil {
+		acc.Settings = models.MapJSON{}
+	}
+	if _, ok := acc.Settings["displayName"]; !ok {
+		acc.Settings["displayName"] = acc.DisplayName
+	}
+	if err := repository.NewAccountRepository(a.db).Create(ctx, &acc); err != nil {
+		return false
+	}
+	if acc.Username != "" {
+		var patExisting models.Pattern
+		patVal := strings.ToLower(acc.Username)
+		if a.db.WithContext(ctx).Where("account_id = ? AND pattern_type = ? AND LOWER(pattern) = ?", acc.ID, models.PatternTypeOrg, patVal).First(&patExisting).Error != nil {
+			_ = repository.NewPatternRepository(a.db).Create(ctx, &models.Pattern{
+				AccountID:   acc.ID,
+				PatternType: models.PatternTypeOrg,
+				Pattern:     patVal,
+				Priority:    8,
+				IsEnabled:   true,
+			})
+		}
+	}
+	return true
+}
+
+func (a *App) performInstallationWithAccounts(targetDir string, selections []SetupAccountSelection, useSelection bool) {
 	ctx := a.safeCtx()
 	for len(a.installChan) > 0 {
 		<-a.installChan
@@ -1140,15 +1311,38 @@ func (a *App) performInstallation(targetDir string) {
 	}
 	send(4, 42, "CLI and helpers installed.")
 
-	send(5, 55, "Importing existing Git identities (deduplicated)...")
+	send(5, 55, "Importing selected Git identities (deduplicated)...")
 	user, _ := a.getGuestUser()
 	if user != nil {
-		accounts, _ := services.ImportGitAccounts(user.ID)
-		accRepo := repository.NewAccountRepository(a.db)
-		for _, acc := range accounts {
-			var existing models.Account
-			if a.db.WithContext(ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error != nil {
-				_ = accRepo.Create(ctx, &acc)
+		if useSelection {
+			savedCount := 0
+			for _, sel := range selections {
+				if !sel.Selected || strings.TrimSpace(sel.Email) == "" {
+					continue
+				}
+				settings := models.MapJSON{"displayName": sel.DisplayName}
+				if sel.Source != "" {
+					settings["source"] = sel.Source
+				}
+				acc := models.Account{
+					Name:        sel.Name,
+					DisplayName: sel.DisplayName,
+					Username:    sel.Username,
+					Email:       sel.Email,
+					Provider:    sel.Provider,
+					AccountType: sel.AccountType,
+					IsDefault:   sel.IsDefault,
+					Settings:    settings,
+				}
+				if a.saveImportedAccountIfNew(ctx, user.ID, acc) {
+					savedCount++
+				}
+			}
+			send(5, 60, fmt.Sprintf("Configured %d new Git identity profile(s).", savedCount))
+		} else {
+			accounts, _ := services.ImportGitAccounts(user.ID)
+			for _, acc := range accounts {
+				a.saveImportedAccountIfNew(ctx, user.ID, acc)
 			}
 		}
 	}
@@ -1185,7 +1379,6 @@ func (a *App) performInstallation(targetDir string) {
 	platformBroadcastEnvChange()
 
 	a.ShowInstaller = false
-	send(10, 100, "Setup complete!")
 	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Setup complete!", Percent: 100, Done: true}
 }
 
@@ -1201,14 +1394,9 @@ func (a *App) ImportGitAccounts() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	accRepo := repository.NewAccountRepository(a.db)
 	count := 0
 	for _, acc := range accounts {
-		var existing models.Account
-		if a.db.WithContext(ctx).Where("user_id = ? AND email = ?", user.ID, acc.Email).First(&existing).Error == nil {
-			continue
-		}
-		if err := accRepo.Create(ctx, &acc); err == nil {
+		if a.saveImportedAccountIfNew(ctx, user.ID, acc) {
 			count++
 		}
 	}

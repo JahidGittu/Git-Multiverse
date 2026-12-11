@@ -24,6 +24,7 @@ import AccountsView from './views/AccountsView';
 import RepositoriesView from './views/RepositoriesView';
 import CommitsView from './views/CommitsView';
 import SystemView from './views/SystemView';
+import SetupWizardView from './views/SetupWizardView';
 
 import {
   analyzeError,
@@ -40,6 +41,7 @@ import {
   runInstallation,
   scanRepositories,
   selectDirectory,
+  getBootMode,
   shouldShowInstaller,
   switchProfile,
   unsetRepoConfig,
@@ -60,10 +62,28 @@ import type {
   SSHKey,
 } from './api/types';
 
+function BootShell() {
+  const [bootMode, setBootMode] = useState<'installer' | 'workbench' | null>(null);
+
+  useEffect(() => {
+    getBootMode()
+      .then((mode) => setBootMode(mode === 'installer' ? 'installer' : 'workbench'))
+      .catch(() => setBootMode('workbench'));
+  }, []);
+
+  if (bootMode === null) {
+    return <div className="h-screen w-screen bg-app-bg" />;
+  }
+  if (bootMode === 'installer') {
+    return <SetupWizardView onEnterWorkbench={() => setBootMode('workbench')} />;
+  }
+  return <DesktopApp />;
+}
+
 export default function App() {
   return (
     <ToastProvider>
-      <DesktopApp />
+      <BootShell />
     </ToastProvider>
   );
 }

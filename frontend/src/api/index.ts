@@ -27,6 +27,7 @@ import type {
   CommitInfo,
   ReauthorResult,
   CloneEntry,
+  SetupAccountSelection,
 } from './types';
 
 declare global {
@@ -300,6 +301,8 @@ async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
   return previewDispatch<T>(method, args);
 }
 
+let previewInstallStep = 0;
+
 async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
   const defaultPath = 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images';
   switch (method) {
@@ -320,6 +323,32 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return undefined as T;
     case 'ShouldShowInstaller':
       return false as T;
+    case 'GetBootMode':
+      return (new URLSearchParams(window.location.search).get('setup') === '1'
+        ? 'installer'
+        : 'workbench') as T;
+    case 'GetDefaultInstallDir':
+      return 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse' as T;
+    case 'DiscoverSetupAccounts':
+      return [...previewState.accounts] as T;
+    case 'RunInstallation':
+    case 'RunInstallationWithAccounts':
+      previewInstallStep = 0;
+      return undefined as T;
+    case 'GetInstallProgress': {
+      previewInstallStep += 1;
+      if (previewInstallStep >= 4) {
+        return { step: 10, totalSteps: 10, message: 'Setup complete!', percent: 100, done: true, error: '' } as T;
+      }
+      const steps = [
+        { step: 2, totalSteps: 10, message: 'Creating installation directories...', percent: 25, done: false, error: '' },
+        { step: 5, totalSteps: 10, message: 'Importing selected Git identities (deduplicated)...', percent: 55, done: false, error: '' },
+        { step: 8, totalSteps: 10, message: 'Updating PATH and shell integration...', percent: 85, done: false, error: '' },
+      ];
+      return steps[previewInstallStep - 1] as T;
+    }
+    case 'LaunchInstalledAppAndQuit':
+      return true as T;
     case 'GetDashboardStats':
       return {
         totalAccounts: previewState.accounts.length,
@@ -664,7 +693,14 @@ export const openExternalURL = (url: string) => callGo<void>('OpenExternalURL', 
 // Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
 export const shouldShowInstaller = () => callGo<boolean>('ShouldShowInstaller');
+export const getBootMode = () => callGo<'installer' | 'workbench'>('GetBootMode');
+export const getDefaultInstallDir = () => callGo<string>('GetDefaultInstallDir');
+export const discoverSetupAccounts = () => callGo<Account[]>('DiscoverSetupAccounts');
 export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);
+export const runInstallationWithAccounts = (targetDir: string, accounts: SetupAccountSelection[]) =>
+  callGo<void>('RunInstallationWithAccounts', targetDir, accounts);
+export const launchInstalledAppAndQuit = (targetDir = '') =>
+  callGo<boolean>('LaunchInstalledAppAndQuit', targetDir);
 export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
 
 // 403 Rescue & Config Precedence Waterfall
