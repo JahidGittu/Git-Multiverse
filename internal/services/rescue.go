@@ -188,11 +188,11 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 			out.Issues = append(out.Issues, RescueDiagnosis{
 				ID:          "wrong-folder-init",
 				Severity:    "warning",
-				Title:       "Git initialized inside a subfolder (" + filepath.Base(out.RepoPath) + ")",
+				Title:       ".git is inside subfolder '" + filepath.Base(out.RepoPath) + "/' instead of project root",
 				RootCause:   out.WrongFolder.Reason,
-				Explanation: "Only files inside " + filepath.Base(out.RepoPath) + " are tracked; parent project files like index.html/src will be left out.",
+				Explanation: "Parent folder '" + filepath.Base(out.WrongFolder.SuggestedParent) + "/' has project files that won't be tracked.",
 				FixID:       "move-repo-up",
-				FixLabel:    "Move .git up to parent folder (" + filepath.Base(out.WrongFolder.SuggestedParent) + ")",
+				FixLabel:    "Move .git Up to " + filepath.Base(out.WrongFolder.SuggestedParent),
 				FixCommand:  fmt.Sprintf("gitm repo move-up --path \"%s\"", out.RepoPath),
 			})
 		}
@@ -206,6 +206,9 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 
 	// Analyze remotes + insteadOf rules + transport auth compatibility
 	analyzeRemotes(out, accounts, hasPATMap)
+
+	// Detect remote vs active account mismatch cleanly (syncs Explorer warning with Workspace fix card)
+	detectRemoteAccountMismatch(out, accounts)
 
 	// Check credential helper health for HTTPS push
 	detectCredentialHelperRisks(out, accounts, hasPATMap)
@@ -308,25 +311,39 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 		strings.Contains(strings.ToLower(localEmail), "example.com")
 
 	if isPlaceholder {
+		fixID := "unset-local-identity"
+		fixLabel := "Remove Placeholder"
+		var params map[string]string
+		if len(accounts) > 0 {
+			defAcct := accounts[0].Name
+			for _, a := range accounts {
+				if a.IsDefault {
+					defAcct = a.Name
+					break
+				}
+			}
+			_ = defAcct
+		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "local-placeholder-override",
 			Severity:    "critical",
-			Title:       fmt.Sprintf("Local placeholder identity ('%s <%s>') overrides global profile", localName, localEmail),
-			RootCause:   "Placeholder git config values in .git/config override your ~/.gitconfig and includeIf rules.",
-			Explanation: "Unsetting local user.name and user.email lets your global or directory-matched profile take effect immediately.",
-			FixID:       "unset-local-identity",
-			FixLabel:    "Unset local placeholder overrides",
+			Title:       fmt.Sprintf("Placeholder '%s <%s>' overrides your real profile", localName, localEmail),
+			RootCause:   "Local placeholder git config hides your real profile.",
+			Explanation: "Remove placeholder settings so your real Git account takes over.",
+			FixID:       fixID,
+			FixLabel:    fixLabel,
 			FixCommand:  "git config --unset user.name && git config --unset user.email",
+			Params:      params,
 		})
 	} else if localEmail != "" && (includeIfEmail != "" && !strings.EqualFold(localEmail, includeIfEmail)) {
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "local-shadows-includeif",
 			Severity:    "warning",
-			Title:       fmt.Sprintf("Local config (%s) overrides directory rule (%s)", localEmail, includeIfEmail),
-			RootCause:   "Repository .git/config sits at highest precedence above includeIf.",
-			Explanation: "If you want your directory rule (" + includeIfEmail + ") to govern this folder automatically, unset the local keys.",
+			Title:       fmt.Sprintf("Local email (%s) overrides folder rule (%s)", localEmail, includeIfEmail),
+			RootCause:   "Local repo config overrides your folder auto-switch rule.",
+			Explanation: "Clear local override so this folder's auto-rule applies automatically.",
 			FixID:       "unset-local-identity",
-			FixLabel:    "Remove local override so includeIf takes effect",
+			FixLabel:    "Use Folder Rule",
 			FixCommand:  "git config --unset user.name && git config --unset user.email",
 		})
 	} else if out.EffectiveEmail == "" {
@@ -497,49 +514,131 @@ func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT
 	}
 }
 
+func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Account) {
+	if !out.IsGitRepo || len(accounts) == 0 || out.EffectiveEmail == "" {
+		return
+	}
+	lowerEmail := strings.ToLower(out.EffectiveEmail)
+	if strings.Contains(lowerEmail, "your.email@") || strings.Contains(lowerEmail, "example.com") {
+		return
+	}
+
+	// Check if active email matches a saved account
+	var emailOwner *models.Account
+	for i := range accounts {
+		if strings.EqualFold(accounts[i].Email, out.EffectiveEmail) {
+			emailOwner = &accounts[i]
+			break
+		}
+	}
+
+	// Check if remote expects a specific account
+	var expectedAcct *models.Account
+	var expectedOwnerLabel string
+	for _, r := range out.Remotes {
+		if r.ExpectedAccount != "" {
+			for i := range accounts {
+				if strings.EqualFold(accounts[i].Name, r.ExpectedAccount) {
+					expectedAcct = &accounts[i]
+					expectedOwnerLabel = r.Owner
+					if expectedOwnerLabel == "" {
+						expectedOwnerLabel = r.Host
+					}
+					break
+				}
+			}
+			if expectedAcct != nil {
+				break
+			}
+		}
+	}
+
+	if expectedAcct != nil && (emailOwner == nil || emailOwner.ID != expectedAcct.ID) {
+		currentLabel := out.EffectiveEmail
+		if emailOwner != nil {
+			currentLabel = emailOwner.Name
+		}
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "remote-account-mismatch",
+			Severity:    "warning",
+			Title:       fmt.Sprintf("Wrong account: using %s on a %s repo", currentLabel, expectedAcct.Name),
+			RootCause:   fmt.Sprintf("Remote (%s) expects %s, not %s.", expectedOwnerLabel, expectedAcct.Name, currentLabel),
+			Explanation: fmt.Sprintf("Switch this repo to %s <%s> so commits and auth stay aligned.", expectedAcct.Name, expectedAcct.Email),
+			FixID:       "bind-account-https",
+			FixLabel:    "Switch to " + expectedAcct.Name,
+			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", expectedAcct.Name),
+			Params:      map[string]string{"account": expectedAcct.Name},
+		})
+		return
+	}
+
+	if emailOwner == nil && len(accounts) > 0 {
+		suggested := accounts[0]
+		for _, a := range accounts {
+			if a.IsDefault {
+				suggested = a
+				break
+			}
+		}
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "unknown-active-email",
+			Severity:    "warning",
+			Title:       fmt.Sprintf("Active email (%s) isn't in GitMultiverse", out.EffectiveEmail),
+			RootCause:   "Current git user.email doesn't match any saved account profile.",
+			Explanation: fmt.Sprintf("Bind %s <%s> to manage credentials & identity for this repo.", suggested.Name, suggested.Email),
+			FixID:       "bind-account-https",
+			FixLabel:    "Bind " + suggested.Name,
+			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested.Name),
+			Params:      map[string]string{"account": suggested.Name},
+		})
+	}
+}
+
 func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool) {
 	hasHTTPSRemote := false
+	hasBypassRisk := false
+	bypassOwner := ""
 	for _, r := range out.Remotes {
 		if r.Protocol == "https" || r.Protocol == "http" {
 			hasHTTPSRemote = true
 			if r.ConflictingRule != "" && strings.Contains(r.ConflictingRule, "falling back to cached HTTPS credentials") {
-				out.Issues = append(out.Issues, RescueDiagnosis{
-					ID:          "insteadof-bypass-" + r.Name,
-					Severity:    "warning",
-					Title:       "Org URL bypasses personal insteadOf SSH rewrite",
-					RootCause:   r.ConflictingRule,
-					Explanation: fmt.Sprintf("Because remote '%s' points to org '%s', Git falls back to cached HTTPS credentials (which may be signed in to a different GitHub user!).", r.Name, r.Owner),
-					FixID:       "enable-gitm-credential",
-					FixLabel:    "Route HTTPS auth through GitMultiverse + enable useHttpPath",
-					FixCommand:  "git config --global --replace-all credential.helper \"!gitm credential\" && git config --global credential.useHttpPath true",
-				})
+				hasBypassRisk = true
+				bypassOwner = r.Owner
 			}
 		}
 	}
 
 	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
-	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && len(accounts) > 1 {
+	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && (len(accounts) > 1 || hasBypassRisk) {
+		desc := "Shared Windows/OS Git login can cause 403 Push Denied when using multiple accounts."
+		if bypassOwner != "" {
+			desc = fmt.Sprintf("Pushing HTTPS to '%s' uses shared OS credentials (403 risk). Isolate with GitMultiverse.", bypassOwner)
+		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "multi-account-https-risk",
 			Severity:    "warning",
-			Title:       "HTTPS push lacks multi-account isolation (403 risk)",
-			RootCause:   "You have multiple accounts configured, but Git credential.helper is not using GitMultiverse's scoped credential helper.",
-			Explanation: "OS credential managers cache one global login for github.com; pushing to an org or secondary account will return 403 Permission Denied.",
+			Title:       "HTTPS push uses shared OS login (403 risk)",
+			RootCause:   "Git credential helper is not isolated per account.",
+			Explanation: desc,
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Enable !gitm credential helper & useHttpPath=true",
+			FixLabel:    "Isolate Push Auth",
 			FixCommand:  "git config --global --replace-all credential.helper \"!gitm credential\" && git config --global credential.useHttpPath true",
 		})
-	} else if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") && !out.UseHttpPath {
+		return
+	}
+
+	if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") && !out.UseHttpPath {
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "usehttppath-disabled",
 			Severity:    "warning",
-			Title:       "credential.useHttpPath is disabled",
-			RootCause:   "Without credential.useHttpPath=true, Git omits repository owner/path when asking the credential helper.",
-			Explanation: "Org repos (e.g. PTTABD vs personal) cannot be distinguished cleanly until useHttpPath=true is set.",
+			Title:       "HTTPS per-repo path isolation is off",
+			RootCause:   "credential.useHttpPath is disabled.",
+			Explanation: "Enable useHttpPath so org repos can use separate tokens on github.com.",
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Enable credential.useHttpPath=true",
+			FixLabel:    "Enable useHttpPath",
 			FixCommand:  "git config --global credential.useHttpPath true",
 		})
+		return
 	}
 
 	// Warn if HTTPS remote uses gitm credential helper but matched/active account lacks a stored token
@@ -553,15 +652,15 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 				out.Issues = append(out.Issues, RescueDiagnosis{
 					ID:          "missing-pat-for-https",
 					Severity:    "warning",
-					Title:       fmt.Sprintf("Account '%s' has no stored PAT/OAuth token for HTTPS push", a.Name),
-					RootCause:   "gitm credential helper is enabled, but no token is stored in the local credential vault for this account.",
-					Explanation: "Store a Personal Access Token or authenticate via Device Flow OAuth so HTTPS pushes succeed automatically.",
+					Title:       fmt.Sprintf("No HTTPS token saved for '%s'", a.Name),
+					RootCause:   "gitm credential is active, but no PAT/OAuth token is stored for this account.",
+					Explanation: "Save a PAT/OAuth token in Accounts & SSH, or switch this remote to SSH.",
 					FixID:       "switch-remote-ssh",
-					FixLabel:    "Or switch remote URL to SSH",
+					FixLabel:    "Switch Remote to SSH",
 					FixCommand:  fmt.Sprintf("gitm account credential set %s  (or switch remote to SSH)", a.Name),
 					Params:      map[string]string{"account": a.Name},
 				})
-				break
+				return
 			}
 		}
 	}
@@ -571,11 +670,11 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "os-cached-credential",
 			Severity:    "info",
-			Title:       "Cached OS GitHub credential detected: " + target,
-			RootCause:   "A cached OS credential entry overrides account switching unless GitMultiverse credential helper or SSH alias is active.",
-			Explanation: "Clearing this cached entry or enabling !gitm credential stops Git from authenticating as the wrong GitHub user.",
+			Title:       "Shared OS login found (" + target + ")",
+			RootCause:   "Cached Windows credential can override account switches on HTTPS push.",
+			Explanation: "Clear this cached login or enable !gitm credential isolation.",
 			FixID:       "clear-os-credential",
-			FixLabel:    "Clear cached credential (" + target + ")",
+			FixLabel:    "Clear Cached Login",
 			FixCommand:  "cmdkey /delete:" + target,
 			Params:      map[string]string{"target": target},
 		})

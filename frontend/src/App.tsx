@@ -239,6 +239,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [audits, setAudits] = useState<AuditLog[]>([]);
   const [showInstaller, setShowInstaller] = useState(false);
   const [importingFromPC, setImportingFromPC] = useState(false);
+  const [repoFilter, setRepoFilter] = useState<'all' | 'warn'>('all');
 
   const [activeRepoPath, setActiveRepoPath] = useState(initialState.activeRepo || '');
   const activeRepoRef = useRef(initialState.activeRepo || '');
@@ -453,6 +454,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       addLog('import', `Auto-import scanned PC: ${n} new profile(s)`, n > 0 ? 'ok' : 'info');
       await refreshAll();
       if (activeRepoPath) await inspectRepo(activeRepoPath);
+      await scanRepos();
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -467,6 +469,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       addLog('switch', `Switched ${res.scope} -> ${res.account} <${res.email}>`, 'ok');
       await refreshAll();
       if (activeRepoPath) await inspectRepo(activeRepoPath);
+      await scanRepos();
     } catch (err) {
       toast(String(err), 'error');
     }
@@ -505,6 +508,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       setInspection(updated);
       toast(`Unset ${scope} ${key}`, 'success');
       await refreshAll();
+      await scanRepos();
     } catch (err) {
       toast(String(err), 'error');
     }
@@ -553,6 +557,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   }, [accounts, activeRepoPath, theme, zoomIn, zoomOut, zoomReset]);
 
   const issueCount = inspection?.issues?.length || 0;
+  const warnRepoCount = repos.filter((r) => r.hasIssue).length;
+  const visibleRepos = repoFilter === 'warn' && warnRepoCount > 0 ? repos.filter((r) => r.hasIssue) : repos;
   const repoLabel = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : 'Select Repo';
   const activeTabMeta = NAV_TABS.find((t) => t.id === page) || NAV_TABS[0];
   const credActive = Boolean(
@@ -721,9 +727,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           </div>
         </aside>
 
-        {/* 3. Calm 240px Explorer Side Panel */}
+        {/* 3. Calm 240px Explorer Side Panel (Scrollbar strictly scoped to Projects list) */}
         {explorerOpen && (
-          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 select-none shrink-0">
+          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-hidden select-none shrink-0">
             <div className="h-9 px-3 border-b border-app-border flex items-center justify-between shrink-0">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-app-muted">
                 Explorer
@@ -737,91 +743,104 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-app-border">
-              {/* Active Identity Card */}
-              <div className="p-3 space-y-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
-                  Active Identity
+            {/* Active Identity Card (Fixed top) */}
+            <div className="p-3 space-y-2 border-b border-app-border shrink-0">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
+                Active Identity
+              </div>
+              <button
+                onClick={() => setPaletteOpen(true)}
+                className="w-full p-2.5 rounded-md bg-app-surface hover:bg-app-hover border border-app-border-strong text-left transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-app-text truncate">
+                    {activeIdentityName}
+                  </span>
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      credActive ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
                 </div>
+                <div className="text-[11px] font-mono text-app-muted truncate mt-0.5">
+                  {inspection?.effectiveEmail || stats?.activeEmail || 'Click to configure'}
+                </div>
+              </button>
+            </div>
+
+            {/* Profiles Quick Tree (Fixed top with bounded scroll if many) */}
+            <div className="py-2 border-b border-app-border shrink-0">
+              <div className="px-3 py-1 flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
+                  Profiles ({accounts.length})
+                </span>
                 <button
-                  onClick={() => setPaletteOpen(true)}
-                  className="w-full p-2.5 rounded-md bg-app-surface hover:bg-app-hover border border-app-border-strong text-left transition-colors"
+                  onClick={() => setPage('accounts')}
+                  className="text-[10px] text-app-muted hover:text-app-text"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-app-text truncate">
-                      {activeIdentityName}
-                    </span>
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        credActive ? 'bg-emerald-500' : 'bg-amber-500'
-                      }`}
-                    />
-                  </div>
-                  <div className="text-[11px] font-mono text-app-muted truncate mt-0.5">
-                    {inspection?.effectiveEmail || stats?.activeEmail || 'Click to configure'}
-                  </div>
+                  Manage
                 </button>
               </div>
-
-              {/* Profiles Quick Tree */}
-              <div className="py-2">
-                <div className="px-3 py-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
-                    Profiles ({accounts.length})
-                  </span>
+              <div className="mt-1 space-y-0.5 px-1.5 max-h-32 overflow-y-auto">
+                {accounts.length === 0 ? (
                   <button
-                    onClick={() => setPage('accounts')}
-                    className="text-[10px] text-app-muted hover:text-app-text"
+                    onClick={handleImportFromPC}
+                    disabled={importingFromPC}
+                    className="w-full px-2.5 py-2 rounded-md border border-dashed border-app-border-strong text-left text-[11px] text-app-accent-soft hover:bg-app-hover flex items-center gap-1.5 transition-colors disabled:opacity-50"
                   >
-                    Manage
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>{importingFromPC ? 'Scanning PC...' : 'Auto-Import from PC'}</span>
                   </button>
-                </div>
-                <div className="mt-1 space-y-0.5 px-1.5">
-                  {accounts.length === 0 ? (
-                    <button
-                      onClick={handleImportFromPC}
-                      disabled={importingFromPC}
-                      className="w-full px-2.5 py-2 rounded-md border border-dashed border-app-border-strong text-left text-[11px] text-app-accent-soft hover:bg-app-hover flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>{importingFromPC ? 'Scanning PC...' : 'Auto-Import from PC'}</span>
-                    </button>
-                  ) : (
-                    accounts.map((acc) => {
-                      const isActive =
-                        activeIdentityName.toLowerCase() === acc.name.toLowerCase() ||
-                        (inspection?.effectiveEmail &&
-                          inspection.effectiveEmail.toLowerCase() === acc.email.toLowerCase());
-                      return (
-                        <button
-                          key={acc.id}
-                          onClick={() =>
-                            handleSwitchProfile(acc.name, activeRepoPath ? 'local' : 'global')
-                          }
-                          title={`Switch active repo to ${acc.name} (${acc.email})`}
-                          className={`w-full px-2 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
-                            isActive
-                              ? 'bg-app-selected text-app-selected-text font-medium'
-                              : 'text-app-muted hover:bg-app-hover hover:text-app-text'
-                          }`}
-                        >
-                          <span className="truncate font-medium">{acc.name}</span>
-                          <span className="text-[10px] font-mono opacity-75 shrink-0">
-                            {acc.provider}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+                ) : (
+                  accounts.map((acc) => {
+                    const isActive =
+                      activeIdentityName.toLowerCase() === acc.name.toLowerCase() ||
+                      (inspection?.effectiveEmail &&
+                        inspection.effectiveEmail.toLowerCase() === acc.email.toLowerCase());
+                    return (
+                      <button
+                        key={acc.id}
+                        onClick={() =>
+                          handleSwitchProfile(acc.name, activeRepoPath ? 'local' : 'global')
+                        }
+                        title={`Switch active repo to ${acc.name} (${acc.email})`}
+                        className={`w-full px-2 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                          isActive
+                            ? 'bg-app-selected text-app-selected-text font-medium'
+                            : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+                        }`}
+                      >
+                        <span className="truncate font-medium">{acc.name}</span>
+                        <span className="text-[10px] font-mono opacity-75 shrink-0">
+                          {acc.provider}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
+            </div>
 
-              {/* Clean Projects Tree (SDK/Cache dirs pre-filtered on backend) */}
-              <div className="py-2">
-                <div className="px-3 py-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
-                    Projects ({repos.length})
-                  </span>
+            {/* Clean Projects Tree (ONLY this list scrolls!) */}
+            <div className="flex-1 min-h-0 flex flex-col py-2">
+              <div className="px-3 py-1 flex items-center justify-between gap-1 shrink-0">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
+                  Projects ({repos.length})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {warnRepoCount > 0 && (
+                    <button
+                      onClick={() => setRepoFilter((f) => (f === 'warn' ? 'all' : 'warn'))}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                        repoFilter === 'warn'
+                          ? 'bg-amber-500 text-white'
+                          : 'text-amber-500 hover:bg-app-hover'
+                      }`}
+                      title="Show only projects with warnings"
+                    >
+                      {warnRepoCount} Warn
+                    </button>
+                  )}
                   <button
                     onClick={() => scanRepos()}
                     className="text-[10px] text-app-muted hover:text-app-text"
@@ -829,40 +848,43 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     {scanning ? '...' : 'Rescan'}
                   </button>
                 </div>
-                <div className="mt-1 space-y-0.5 px-1.5">
-                  {repos.length === 0 ? (
-                    <div className="px-2 py-2 text-[11px] text-app-dim">No project repos found</div>
-                  ) : (
-                    repos.map((repo) => {
-                      const base = repo.path.split(/[\\/]/).filter(Boolean).pop() || repo.path;
-                      const selected =
-                        activeRepoPath &&
-                        activeRepoPath.toLowerCase() === repo.path.toLowerCase();
-                      return (
-                        <button
-                          key={repo.path}
-                          onClick={() => {
-                            inspectRepo(repo.path);
-                            setPage('workspace');
-                          }}
-                          title={`${repo.path}${repo.hasIssue ? ` (${repo.issueReason || 'Needs attention'})` : ''}`}
-                          className={`w-full px-2 py-1.5 rounded flex items-center gap-2 text-left text-xs transition-colors ${
-                            selected
-                              ? 'bg-app-selected text-app-selected-text font-medium'
-                              : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto mt-1 space-y-0.5 px-1.5">
+                {visibleRepos.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-app-dim">
+                    {repoFilter === 'warn' ? 'No warnings found' : 'No project repos found'}
+                  </div>
+                ) : (
+                  visibleRepos.map((repo) => {
+                    const base = repo.path.split(/[\\/]/).filter(Boolean).pop() || repo.path;
+                    const selected =
+                      activeRepoPath &&
+                      activeRepoPath.toLowerCase() === repo.path.toLowerCase();
+                    return (
+                      <button
+                        key={repo.path}
+                        onClick={() => {
+                          inspectRepo(repo.path);
+                          setPage('workspace');
+                        }}
+                        title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueReason || 'Needs attention'}` : ''}`}
+                        className={`w-full px-2 py-1.5 rounded flex items-center gap-2 text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-app-selected text-app-selected-text font-medium'
+                            : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            repo.hasIssue ? 'bg-amber-500' : 'bg-emerald-500'
                           }`}
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              repo.hasIssue ? 'bg-amber-500' : 'bg-emerald-500'
-                            }`}
-                          />
-                          <span className="truncate font-mono text-[11px]">{base}</span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+                        />
+                        <span className="truncate font-mono text-[11px]">{base}</span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
           </aside>

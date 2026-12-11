@@ -164,19 +164,35 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		}
 	}
 
+	isPlaceholder := strings.Contains(strings.ToLower(result.UserName), "your name") ||
+		strings.Contains(strings.ToLower(result.UserEmail), "your.email@") ||
+		strings.Contains(strings.ToLower(result.UserEmail), "example.com")
+	wrongFolder := detectWrongFolderInit(repoPath)
+
 	switch {
 	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
-		result.IssueReason = "No effective user.email configured"
-	case matchedAccount == nil:
+		result.IssueReason = "No Git email configured"
+	case isPlaceholder:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
-		result.IssueReason = "Active user.email does not match any saved GitMultiverse account"
-	case patternExpected != nil && patternExpected.ID != matchedAccount.ID:
+		result.IssueReason = "Placeholder 'Your Name' overrides your Git profile"
+	case wrongFolder.Detected:
+		result.Status = "wrong-folder"
+		result.HasIssue = true
+		result.IssueReason = "Git initialized inside subfolder '" + filepath.Base(repoPath) + "/'"
+	case len(accounts) > 0 && matchedAccount == nil:
+		result.Status = "unknown-identity"
+		result.HasIssue = true
+		result.IssueReason = "Email '" + result.UserEmail + "' does not match any saved profile"
+	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID:
 		result.Status = "remote-mismatch"
 		result.HasIssue = true
-		result.IssueReason = "Active email matches " + matchedAccount.Name + ", but remote URL pattern expects " + patternExpected.Name
+		result.IssueReason = "Remote belongs to " + patternExpected.Name + ", currently using " + matchedAccount.Name
+	case len(accounts) == 0:
+		result.Status = "unlinked"
+		result.HasIssue = false
 	default:
 		result.Status = "ok"
 	}

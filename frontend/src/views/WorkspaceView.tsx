@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Edit3,
   FolderOpen,
-  FolderUp,
   GitCommitHorizontal,
   KeyRound,
   Lock,
@@ -172,9 +171,23 @@ export default function WorkspaceView({
   }, [mismatched]);
 
   const emailScopeLabel = useMemo(() => {
-    const emailEntry = waterfall.find((w) => w.key === 'user.email');
-    return emailEntry?.scope || 'global';
+    const entries = waterfall.filter((w) => w.key.toLowerCase() === 'user.email');
+    const activeEntry = entries.find((w) => !w.overriddenBy) || entries[entries.length - 1];
+    return activeEntry?.scope || 'global';
   }, [waterfall]);
+
+  const isPlaceholderEmail = (em: string) => {
+    const low = (em || '').toLowerCase();
+    return !low || low.includes('your.email@') || low.includes('example.com');
+  };
+
+  const alertCommitCount = useMemo(() => {
+    const flagged = new Set<string>(mismatched.map((m) => m.hash));
+    commits.forEach((c) => {
+      if (isPlaceholderEmail(c.authorEmail)) flagged.add(c.hash);
+    });
+    return flagged.size;
+  }, [commits, mismatched]);
 
   const activeAcctChoice =
     selectedAcct || inspection?.matchedAccount || accounts[0]?.name || '';
@@ -277,8 +290,36 @@ export default function WorkspaceView({
         </div>
       </div>
 
-      {/* Progressive Setup Strip: Only appears while core protections are unconfigured */}
-      {showProtectionChecklist && (
+      {/* Actionable Fixes First (Single clear card per real problem, zero duplicate banner) */}
+      {issues.length > 0 && (
+        <div className="space-y-2">
+          {issues.map((iss) => (
+            <div
+              key={iss.id}
+              className="surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-amber-500/40"
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className={iss.severity === 'critical' ? 'pill-err' : 'pill-warn'}>
+                    {iss.severity === 'critical' ? 'FIX NEEDED' : 'WARNING'}
+                  </span>
+                  <span className="text-xs font-semibold text-app-text">{iss.title}</span>
+                </div>
+                <p className="text-xs text-app-muted">{iss.explanation}</p>
+              </div>
+              <button
+                onClick={() => onApplyFix(iss.fixId, iss.params)}
+                className="btn-primary shrink-0"
+              >
+                {iss.fixLabel}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Progressive Setup Strip: Shown when repo has no urgent blockers and global setup is incomplete */}
+      {issues.length === 0 && showProtectionChecklist && (
         <div className="surface p-4 border-app-accent/35 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -442,64 +483,18 @@ export default function WorkspaceView({
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
             <span>Commit Audit</span>
-            <span className={mismatched.length > 0 ? 'pill-warn' : 'pill-ok'}>
-              {mismatched.length > 0 ? `${mismatched.length} Alert` : 'Verified'}
+            <span className={alertCommitCount > 0 ? 'pill-warn' : 'pill-ok'}>
+              {alertCommitCount > 0 ? `${alertCommitCount} Alert` : 'Verified'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
-            {mismatched.length > 0
-              ? `${mismatched.length} Mismatched Author`
+            {alertCommitCount > 0
+              ? `${alertCommitCount} Wrong / Placeholder`
               : `${commits.length} Checked Clean`}
           </div>
           <div className="text-[10px] font-mono text-app-muted truncate">gitm fix --apply</div>
         </div>
       </div>
-
-      {/* Wrong Asset Subfolder Warning */}
-      {inspection?.wrongFolder?.detected && (
-        <div className="surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-amber-500/40">
-          <div className="flex items-start gap-3">
-            <FolderUp className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-            <div>
-              <div className="text-xs font-semibold text-app-text">
-                Git Initialized Inside a Subfolder
-              </div>
-              <p className="text-xs text-app-muted mt-0.5">{inspection.wrongFolder.reason}</p>
-            </div>
-          </div>
-          <button onClick={() => onApplyFix('move-repo-up')} className="btn-primary shrink-0">
-            Move .git to Parent (gitm rescue move-up)
-          </button>
-        </div>
-      )}
-
-      {/* Actionable Issues */}
-      {issues.length > 0 && (
-        <div className="space-y-2">
-          {issues.map((iss) => (
-            <div
-              key={iss.id}
-              className="surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-amber-500/35"
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={iss.severity === 'critical' ? 'pill-err' : 'pill-warn'}>
-                    {iss.severity.toUpperCase()}
-                  </span>
-                  <span className="text-xs font-semibold text-app-text">{iss.title}</span>
-                </div>
-                <p className="text-xs text-app-muted">{iss.explanation}</p>
-              </div>
-              <button
-                onClick={() => onApplyFix(iss.fixId, iss.params)}
-                className="btn-primary shrink-0"
-              >
-                {iss.fixLabel}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Core 2-Card Developer Control Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -659,8 +654,8 @@ export default function WorkspaceView({
           <div className="flex items-center gap-2">
             <GitCommitHorizontal className="w-4 h-4 text-app-muted" />
             <span className="text-xs font-semibold text-app-text">Recent Commits &amp; Author Check</span>
-            {mismatched.length > 0 ? (
-              <span className="pill-warn">{mismatched.length} Author Mismatch</span>
+            {alertCommitCount > 0 ? (
+              <span className="pill-warn">{alertCommitCount} Author Issue{alertCommitCount > 1 ? 's' : ''}</span>
             ) : (
               commits.length > 0 && <span className="pill-ok">All Authors Match</span>
             )}
@@ -702,6 +697,12 @@ export default function WorkspaceView({
                         <span className="pill-warn" title={`Expected ${mismatch.expectedEmail}`}>
                           <AlertTriangle className="w-2.5 h-2.5" />
                           Mismatch
+                        </span>
+                      )}
+                      {!mismatch && isPlaceholderEmail(c.authorEmail) && (
+                        <span className="pill-warn" title="Placeholder commit author email">
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          Placeholder
                         </span>
                       )}
                     </div>
