@@ -226,10 +226,9 @@ var accountListCmd = &cobra.Command{
 			return fmt.Errorf("failed to initialize database: %w", err)
 		}
 
-		// Get user (for now, get the first guest user)
-		var user models.User
-		result := db.Where("is_guest = ?", true).First(&user)
-		if result.Error != nil {
+		// Get primary guest user deterministically
+		user, uErr := repository.NewUserRepository(db).FindGuest(context.Background())
+		if uErr != nil {
 			// No users yet
 			fmt.Println("No accounts configured yet.")
 			fmt.Println("\nUse 'gitm account add' to add your first account.")

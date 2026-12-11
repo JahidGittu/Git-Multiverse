@@ -175,7 +175,7 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 		Theme:        "light",
 		ExplorerOpen: false,
 		OutputOpen:   true,
-		ActiveTab:    "repos",
+		ActiveTab:    "rules",
 		ActiveRepo:   `C:\Projects\Demo`,
 		ReposSub:     "clone",
 	}); err != nil {
@@ -189,7 +189,7 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 	if loaded.ZoomLevel != 1.60 {
 		t.Fatalf("expected clamped zoom 1.60, got %v", loaded.ZoomLevel)
 	}
-	if loaded.ExplorerOpen || !loaded.OutputOpen || loaded.ActiveTab != "repos" || loaded.ReposSub != "clone" || loaded.SystemSub != "general" {
+	if loaded.ExplorerOpen || !loaded.OutputOpen || loaded.ActiveTab != "rules" || loaded.ReposSub != "clone" || loaded.SystemSub != "general" {
 		t.Fatalf("expected persisted layout/tab/subtab, got %+v", loaded)
 	}
 }

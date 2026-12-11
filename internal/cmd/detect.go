@@ -184,9 +184,8 @@ Example:
 		accountRepo := repository.NewAccountRepository(db)
 		ctx := context.Background()
 
-		var user models.User
-		result := db.Where("is_guest = ?", true).First(&user)
-		if result.Error != nil {
+		user, uErr := repository.NewUserRepository(db).FindGuest(ctx)
+		if uErr != nil {
 			fmt.Println("⚠️  No user configured yet.")
 			fmt.Println("\nUse 'gitm account add' to add your first account.")
 			return nil

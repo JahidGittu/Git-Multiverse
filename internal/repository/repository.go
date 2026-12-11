@@ -165,13 +165,20 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models
 	return &user, nil
 }
 
+// FindGuest finds the primary guest user deterministically (oldest created_at first).
+func (r *UserRepository) FindGuest(ctx context.Context) (*models.User, error) {
+	var user models.User
+	if err := r.db.WithContext(ctx).Where("is_guest = ?", true).Order("created_at ASC").First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // FindOrCreateGuest finds an existing guest user or creates a new one.
 // Uses deterministic ordering so we always get the same user.
 func (r *UserRepository) FindOrCreateGuest(ctx context.Context, fullName string) (*models.User, error) {
-	var user models.User
-	result := r.db.WithContext(ctx).Where("is_guest = ?", true).Order("created_at ASC").First(&user)
-	if result.Error == nil {
-		return &user, nil
+	if user, err := r.FindGuest(ctx); err == nil {
+		return user, nil
 	}
 
 	guest := &models.User{

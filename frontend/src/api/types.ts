@@ -400,9 +400,9 @@ export interface WorkbenchUIState {
   theme: 'dark' | 'light';
   explorerOpen: boolean;
   outputOpen: boolean;
-  activeTab: 'workspace' | 'accounts' | 'repos' | 'system';
+  activeTab: 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'oauth';
   reposSub: 'clone' | 'rules';
-  systemSub: 'general' | 'backup';
+  systemSub: 'general' | 'cli' | 'backup';
 }

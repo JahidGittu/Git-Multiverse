@@ -178,10 +178,9 @@ var sshKeyListCmd = &cobra.Command{
 			return fmt.Errorf("failed to initialize database: %w", err)
 		}
 
-		// Get user
-		var user models.User
-		result := db.Where("is_guest = ?", true).First(&user)
-		if result.Error != nil {
+		// Get primary guest user deterministically
+		user, uErr := repository.NewUserRepository(db).FindGuest(context.Background())
+		if uErr != nil {
 			fmt.Println("No SSH keys found.")
 			return nil
 		}
@@ -249,8 +248,8 @@ var sshKeyDeleteCmd = &cobra.Command{
 				return fmt.Errorf("SSH key not found: %w", err)
 			}
 		} else {
-			var user models.User
-			if db.Where("is_guest = ?", true).First(&user).Error != nil {
+			user, uErr := repository.NewUserRepository(db).FindGuest(ctx)
+			if uErr != nil {
 				return fmt.Errorf("no user found")
 			}
 			keys, kErr := sshKeyRepo.FindByUserID(ctx, user.ID)
@@ -319,8 +318,8 @@ var sshKeyShowCmd = &cobra.Command{
 				return fmt.Errorf("SSH key not found: %w", err)
 			}
 		} else {
-			var user models.User
-			if db.Where("is_guest = ?", true).First(&user).Error != nil {
+			user, uErr := repository.NewUserRepository(db).FindGuest(ctx)
+			if uErr != nil {
 				return fmt.Errorf("no user found")
 			}
 			keys, kErr := sshKeyRepo.FindByUserID(ctx, user.ID)

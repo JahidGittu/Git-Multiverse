@@ -70,7 +70,9 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 	if st.Theme != "light" {
 		st.Theme = "dark"
 	}
-	if st.ActiveTab == "" || st.ActiveTab == "overview" {
+	switch st.ActiveTab {
+	case "workspace", "accounts", "repos", "rules", "guard", "system":
+	default:
 		st.ActiveTab = def.ActiveTab
 	}
 	if st.AccountsSub == "" {

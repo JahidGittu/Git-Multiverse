@@ -6,6 +6,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GitFork,
   KeyRound,
   Layers,
   Minus,
@@ -29,6 +30,8 @@ import ErrorBoundary from './components/ErrorBoundary';
 import WorkspaceView, { type NavPage } from './views/WorkspaceView';
 import AccountsView from './views/AccountsView';
 import RepositoriesView from './views/RepositoriesView';
+import AutoRulesView from './views/AutoRulesView';
+import GuardHealthView from './views/GuardHealthView';
 import SystemView from './views/SystemView';
 import SetupWizardView from './views/SetupWizardView';
 import UninstallWizardView from './views/UninstallWizardView';
@@ -95,7 +98,15 @@ function clampZoom(z: number): number {
 }
 
 function normalizePage(tab?: string): NavPage {
-  if (tab === 'accounts' || tab === 'repos' || tab === 'system') return tab;
+  if (
+    tab === 'accounts' ||
+    tab === 'repos' ||
+    tab === 'rules' ||
+    tab === 'guard' ||
+    tab === 'system'
+  ) {
+    return tab;
+  }
   return 'workspace';
 }
 
@@ -186,13 +197,15 @@ export default function App() {
 
 const NAV_MAIN: { id: NavPage; label: string; icon: typeof Layers }[] = [
   { id: 'workspace', label: 'Workspace', icon: Layers },
-  { id: 'accounts', label: 'Accounts', icon: KeyRound },
+  { id: 'accounts', label: 'Accounts & SSH', icon: KeyRound },
   { id: 'repos', label: 'Clone & Init', icon: FolderPlus },
+  { id: 'rules', label: 'Auto-Rules', icon: GitFork },
+  { id: 'guard', label: 'Guard & Health', icon: ShieldCheck },
 ];
 
 const NAV_TABS: { id: NavPage; label: string; icon: typeof Layers }[] = [
   ...NAV_MAIN,
-  { id: 'system', label: 'Settings', icon: Sliders },
+  { id: 'system', label: 'Settings & CLI', icon: Sliders },
 ];
 
 function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
@@ -500,18 +513,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const commandItems = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
       { id: 'nav-workspace', group: 'Navigate', label: 'Workspace (Identity, 403 & Commits)', kind: 'view', run: () => setPage('workspace') },
-      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & PAT Vault', kind: 'view', run: () => setPage('accounts') },
-      {
-        id: 'nav-repos',
-        group: 'Navigate',
-        label: 'Smart Clone, Safe Init & Rules',
-        kind: 'repo',
-        run: () => {
-          setReposSub('clone');
-          setPage('repos');
-        },
-      },
-      { id: 'nav-system', group: 'Navigate', label: 'Settings, Theme & CLI', kind: 'view', run: () => setPage('system') },
+      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts, SSH Keys & OAuth', kind: 'view', run: () => setPage('accounts') },
+      { id: 'nav-repos', group: 'Navigate', label: 'Smart Clone & Safe Git Init', kind: 'repo', run: () => setPage('repos') },
+      { id: 'nav-rules', group: 'Navigate', label: 'Auto-Rules (Folder includeIf & URL Matching)', kind: 'repo', run: () => setPage('rules') },
+      { id: 'nav-guard', group: 'Navigate', label: 'Guard, System Doctor & Vault Backup', kind: 'rescue', run: () => setPage('guard') },
+      { id: 'nav-system', group: 'Navigate', label: 'Settings, Theme & gitm CLI Reference', kind: 'view', run: () => setPage('system') },
       { id: 'act-open', group: 'Action', label: 'Open Local Repository Folder...', kind: 'repo', run: handleBrowseRepo },
       { id: 'act-import', group: 'Action', label: 'Auto-Import Git Accounts from PC', kind: 'switch', run: handleImportFromPC },
       {
@@ -927,6 +933,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   repoPath={activeRepoPath}
                   stats={stats}
                   accounts={accounts}
+                  rules={rules}
                   inspection={inspection}
                   loading={inspecting}
                   showInstaller={showInstaller}
@@ -959,31 +966,42 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               {page === 'repos' && (
                 <RepositoriesView
                   accounts={accounts}
-                  rules={rules}
-                  patterns={patterns}
                   history={history}
-                  subTab={reposSub}
-                  onSubTabChange={setReposSub}
                   onSelectRepo={(p) => {
                     inspectRepo(p);
                     setPage('workspace');
                   }}
                   onRefresh={refreshAll}
                   onScan={scanRepos}
+                  onOpenRules={() => setPage('rules')}
+                />
+              )}
+
+              {page === 'rules' && (
+                <AutoRulesView
+                  accounts={accounts}
+                  rules={rules}
+                  patterns={patterns}
+                  onRefresh={refreshAll}
+                  onNavigateAccounts={() => setPage('accounts')}
+                />
+              )}
+
+              {page === 'guard' && (
+                <GuardHealthView
+                  activeRepoPath={activeRepoPath}
+                  onRefresh={refreshAll}
                 />
               )}
 
               {page === 'system' && (
                 <SystemView
-                  activeRepoPath={activeRepoPath}
                   theme={theme}
                   onThemeChange={setTheme}
                   zoomLevel={zoomLevel}
                   onZoomIn={zoomIn}
                   onZoomOut={zoomOut}
                   onZoomReset={zoomReset}
-                  subTab={systemSub}
-                  onSubTabChange={setSystemSub}
                   onRefresh={refreshAll}
                 />
               )}
