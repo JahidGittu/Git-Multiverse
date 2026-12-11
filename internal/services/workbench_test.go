@@ -448,3 +448,62 @@ func TestUninstallCleanup_RemovesManagedPreservesPersonal(t *testing.T) {
 		t.Fatalf(".bashrc cleanup wrong:\n%s", string(bashAfterBytes))
 	}
 }
+
+func TestImportGitAccounts_MultiSourceAndPlaceholderFilter(t *testing.T) {
+	_, userID, tmpHome := setupTestEnvAndDB(t)
+
+	// 1. Global identity
+	runGitTestCmd(t, "", "config", "--global", "user.name", "JahidGittu")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "jahid@real.dev")
+
+	// 2. Second account via .gitconfig-work & includeIf
+	workCfg := filepath.Join(tmpHome, ".gitconfig-work")
+	if err := os.WriteFile(workCfg, []byte("[user]\n\tname = Work Dev\n\temail = work@company.org\n"), 0644); err != nil {
+		t.Fatalf("write work cfg: %v", err)
+	}
+	runGitTestCmd(t, "", "config", "--global", "includeIf.gitdir/i:"+filepath.ToSlash(filepath.Join(tmpHome, "Work"))+"/.path", filepath.ToSlash(workCfg))
+
+	// 3. Real per-repo account & placeholder repo account
+	realRepo := filepath.Join(tmpHome, "Projects", "MetaApp")
+	_ = os.MkdirAll(realRepo, 0755)
+	runGitTestCmd(t, realRepo, "init")
+	runGitTestCmd(t, realRepo, "config", "--local", "user.name", "metainfinitybd")
+	runGitTestCmd(t, realRepo, "config", "--local", "user.email", "ceo.metainfinity@gmail.com")
+
+	placeholderRepo := filepath.Join(tmpHome, "Projects", "Placeholder")
+	_ = os.MkdirAll(placeholderRepo, 0755)
+	runGitTestCmd(t, placeholderRepo, "init")
+	runGitTestCmd(t, placeholderRepo, "config", "--local", "user.name", "Your Name")
+	runGitTestCmd(t, placeholderRepo, "config", "--local", "user.email", "your.email@example.com")
+
+	// 4. SSH pub keys (1 real email, 1 placeholder email, 1 machine hostname without TLD)
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	_ = os.MkdirAll(sshDir, 0700)
+	_ = os.WriteFile(filepath.Join(sshDir, "id_rsa_msjanata.pub"), []byte("ssh-rsa AAAAB3Nza janata.ceo@gmail.com\n"), 0644)
+	_ = os.WriteFile(filepath.Join(sshDir, "id_rsa_personal.pub"), []byte("ssh-rsa AAAAB3Nza your_personal_email@email.com\n"), 0644)
+	_ = os.WriteFile(filepath.Join(sshDir, "id_rsa.pub"), []byte("ssh-rsa AAAAB3Nza usama@DESKTOP-HOST\n"), 0644)
+
+	accounts, err := ImportGitAccounts(userID)
+	if err != nil {
+		t.Fatalf("ImportGitAccounts: %v", err)
+	}
+
+	gotEmails := map[string]bool{}
+	for _, a := range accounts {
+		gotEmails[strings.ToLower(a.Email)] = true
+	}
+
+	for _, want := range []string{"jahid@real.dev", "work@company.org", "ceo.metainfinity@gmail.com", "janata.ceo@gmail.com"} {
+		if !gotEmails[want] {
+			t.Fatalf("expected discovered account email %s, got %+v", want, accounts)
+		}
+	}
+	for _, unwanted := range []string{"your.email@example.com", "your_personal_email@email.com", "usama@desktop-host"} {
+		if gotEmails[unwanted] {
+			t.Fatalf("did not expect placeholder/hostname email %s in %+v", unwanted, accounts)
+		}
+	}
+	if len(accounts) != 4 {
+		t.Fatalf("expected exactly 4 deduplicated real accounts, got %d: %+v", len(accounts), accounts)
+	}
+}

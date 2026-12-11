@@ -10,11 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"embed"
 	"syscall"
 
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/lxn/walk"
@@ -98,33 +100,56 @@ func testDirWritable(dir string) bool {
 	return true
 }
 
-// RunInstaller runs the installation wizard (standalone or first-run).
+const (
+	wizardCancel = 0
+	wizardNext   = 1
+	wizardBack   = 2
+)
+
+// RunInstaller runs the 5-step installation wizard with full Back/Next/Cancel support.
 func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
 	targetDir := DefaultInstallDir()
+	step := 1
+	licenseAccepted := false
 
-	// Step 1: Welcome
-	if showWelcomeDialog() != 1 {
-		return
-	}
-
-	// Step 2: License
-	if result, accepted := showLicenseDialog(); result != 1 || !accepted {
-		return
-	}
-
-	// Step 3: Import & Settings
-	if showImportDialog(db) != 1 {
-		return
-	}
-
-	// Step 4: Installation Progress
-	showInstallingDialog(targetDir, embeddedBinaries, version)
-
-	// Step 5: Finish
-	if showCompleteDialog() == 1 {
-		// Launch the professional GUI (detached, so it survives installer exit)
-		targetPath := filepath.Join(targetDir, "GitMultiverse.exe")
-		launchInstalledApp(targetPath, targetDir)
+	for {
+		switch step {
+		case 1:
+			if showWelcomeDialog() != wizardNext {
+				return
+			}
+			step = 2
+		case 2:
+			res, accepted := showLicenseDialog(licenseAccepted)
+			licenseAccepted = accepted
+			switch res {
+			case wizardBack:
+				step = 1
+			case wizardNext:
+				if !accepted {
+					continue
+				}
+				step = 3
+			default:
+				return
+			}
+		case 3:
+			switch showImportDialog(db) {
+			case wizardBack:
+				step = 2
+			case wizardNext:
+				step = 4
+			default:
+				return
+			}
+		case 4:
+			showInstallingDialog(targetDir, embeddedBinaries, version)
+			if showCompleteDialog() == wizardNext {
+				targetPath := filepath.Join(targetDir, "GitMultiverse.exe")
+				launchInstalledApp(targetPath, targetDir)
+			}
+			return
+		}
 	}
 }
 
@@ -250,9 +275,9 @@ func showWelcomeDialog() int {
 }
 
 // showLicenseDialog shows the license agreement (light theme)
-func showLicenseDialog() (int, bool) {
+func showLicenseDialog(initialAccepted bool) (int, bool) {
 	var dlg *walk.Dialog
-	var accepted bool
+	accepted := initialAccepted
 
 	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
@@ -275,7 +300,8 @@ func showLicenseDialog() (int, bool) {
 			},
 			declarative.VSpacer{Size: 15},
 			declarative.CheckBox{
-				Text: "I accept the terms of the license agreement",
+				Text:    "I accept the terms of the license agreement",
+				Checked: initialAccepted,
 				OnCheckedChanged: func() {
 					accepted = !accepted
 				},
@@ -286,9 +312,15 @@ func showLicenseDialog() (int, bool) {
 				Children: []declarative.Widget{
 					declarative.HSpacer{},
 					declarative.PushButton{
+						Text: "< Back",
+						OnClicked: func() {
+							dlg.Close(wizardBack)
+						},
+					},
+					declarative.PushButton{
 						Text: "Cancel",
 						OnClicked: func() {
-							dlg.Close(0)
+							dlg.Close(wizardCancel)
 						},
 					},
 					declarative.PushButton{
@@ -299,14 +331,14 @@ func showLicenseDialog() (int, bool) {
 								walk.MsgBox(dlg, "License", "You must accept the license agreement to continue.", walk.MsgBoxIconWarning)
 								return
 							}
-							dlg.Close(1)
+							dlg.Close(wizardNext)
 						},
 					},
 				},
 			},
 		},
 	}.Create(nil)); err != nil {
-		return 0, false
+		return wizardCancel, accepted
 	}
 	centerFormOnScreen(dlg)
 	return dlg.Run(), accepted
@@ -314,8 +346,12 @@ func showLicenseDialog() (int, bool) {
 
 func showImportDialog(db *gorm.DB) int {
 	var dlg *walk.Dialog
-	result := 0
-	var accountsLabel *walk.Label
+	result := wizardCancel
+	var statusLabel *walk.Label
+	var accountsBox *walk.TextEdit
+	var mu sync.Mutex
+	var discovered []models.Account
+	scanDone := false
 
 	// Get Guest User ID
 	userRepo := repository.NewUserRepository(db)
@@ -328,24 +364,27 @@ func showImportDialog(db *gorm.DB) int {
 		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Size:       declarative.Size{Width: wizardWidth, Height: wizardHeight},
 		Background: declarative.SolidColorBrush{Color: walk.RGB(240, 240, 240)},
-		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 35, Right: 35, Top: 35, Bottom: 25}},
+		Layout:     declarative.VBox{Margins: declarative.Margins{Left: 35, Right: 35, Top: 30, Bottom: 25}},
 		Children: []declarative.Widget{
 			declarative.Label{
 				Text:      "Import Existing Git Accounts",
 				Font:      declarative.Font{PointSize: 18, Bold: true},
 				TextColor: walk.RGB(0, 0, 0),
 			},
-			declarative.VSpacer{Size: 20},
+			declarative.VSpacer{Size: 12},
 			declarative.Label{
-				Text:      "Scanning your system for Git identities to import...",
+				AssignTo:  &statusLabel,
+				Text:      "Scanning your system for Git identities (~/.gitconfig, repositories, ~/.ssh)...",
 				TextColor: walk.RGB(80, 80, 80),
 			},
-			declarative.VSpacer{Size: 15},
-			declarative.Label{
-				AssignTo:  &accountsLabel,
-				Text:      "Initializing...",
-				Font:      declarative.Font{PointSize: 10, Italic: true},
-				TextColor: walk.RGB(80, 80, 80),
+			declarative.VSpacer{Size: 10},
+			declarative.TextEdit{
+				AssignTo: &accountsBox,
+				ReadOnly: true,
+				VScroll:  true,
+				MinSize:  declarative.Size{Height: 230},
+				Font:     declarative.Font{Family: "Consolas", PointSize: 10},
+				Text:     "Scanning...\r\n",
 			},
 			declarative.VSpacer{},
 			declarative.Composite{
@@ -353,15 +392,31 @@ func showImportDialog(db *gorm.DB) int {
 				Children: []declarative.Widget{
 					declarative.HSpacer{},
 					declarative.PushButton{
-						Text: "Back",
+						Text: "< Back",
 						OnClicked: func() {
-							dlg.Close(0)
+							result = wizardBack
+							dlg.Close(wizardBack)
+						},
+					},
+					declarative.PushButton{
+						Text: "Cancel",
+						OnClicked: func() {
+							result = wizardCancel
+							dlg.Close(wizardCancel)
 						},
 					},
 					declarative.PushButton{
 						Text:    "Next >",
 						MinSize: declarative.Size{Width: 120, Height: 40},
 						OnClicked: func() {
+							mu.Lock()
+							accounts := discovered
+							done := scanDone
+							mu.Unlock()
+							if !done {
+								accounts, _ = services.ImportGitAccounts(userID)
+							}
+
 							// Persist discovered accounts (deduplicated by email)
 							accRepo := repository.NewAccountRepository(db)
 							existingList, _ := accRepo.FindByUserID(context.Background(), userID)
@@ -369,15 +424,15 @@ func showImportDialog(db *gorm.DB) int {
 							for _, ex := range existingList {
 								existingEmails[strings.ToLower(ex.Email)] = true
 							}
-							accounts, _ := services.ImportGitAccounts(userID)
 							for _, acc := range accounts {
 								if acc.Email != "" && existingEmails[strings.ToLower(acc.Email)] {
 									continue
 								}
+								existingEmails[strings.ToLower(acc.Email)] = true
 								_ = accRepo.Create(context.Background(), &acc)
 							}
-							result = 1
-							dlg.Close(1)
+							result = wizardNext
+							dlg.Close(wizardNext)
 						},
 					},
 				},
@@ -387,23 +442,47 @@ func showImportDialog(db *gorm.DB) int {
 
 	if err == nil {
 		centerFormOnScreen(dlg)
+		closed := false
 		go func() {
-			time.Sleep(100 * time.Millisecond) // Wait for UI to settle
+			time.Sleep(80 * time.Millisecond)
 			accounts, _ := services.ImportGitAccounts(userID)
+			mu.Lock()
+			discovered = accounts
+			scanDone = true
+			isClosed := closed
+			mu.Unlock()
+			if isClosed {
+				return
+			}
+
 			dlg.Synchronize(func() {
+				mu.Lock()
+				stillClosed := closed
+				mu.Unlock()
+				if stillClosed {
+					return
+				}
 				if len(accounts) == 0 {
-					accountsLabel.SetText("No active Git identities detected. You can manually secure them in the Dashboard.")
+					statusLabel.SetText("No active Git identities detected.")
+					_ = accountsBox.SetText("No existing Git accounts found.\r\nYou can add accounts manually inside GitMultiverse after installation.")
 				} else {
-					text := fmt.Sprintf("Success! Detected %d active identities:\n\n", len(accounts))
-					for _, acc := range accounts {
-						text += fmt.Sprintf("✓ %s (%s)\n", acc.Username, acc.Email)
+					statusLabel.SetText(fmt.Sprintf("Success! Detected %d active identity account(s):", len(accounts)))
+					var lines []string
+					for i, acc := range accounts {
+						defTag := ""
+						if acc.IsDefault {
+							defTag = "  [default]"
+						}
+						lines = append(lines, fmt.Sprintf("%d. %s <%s>%s", i+1, acc.DisplayName, acc.Email, defTag))
 					}
-					accountsLabel.SetText(text)
-					accountsLabel.SetTextColor(walk.RGB(0, 0, 0))
+					_ = accountsBox.SetText(strings.Join(lines, "\r\n"))
 				}
 			})
 		}()
 		dlg.Run()
+		mu.Lock()
+		closed = true
+		mu.Unlock()
 	}
 
 	return result

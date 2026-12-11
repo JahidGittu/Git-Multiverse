@@ -6,12 +6,16 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-cross-platform:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -68,9 +72,11 @@ jobs:
           go build -o cmd/GitMultiverse/bin/gitmultiverse-server ./cmd/backend
           go build -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
 
-      - name: Build Cross-Platform Desktop App (macOS)
+      - name: Run macOS Go tests & Build Desktop App (macOS)
         if: runner.os == 'macOS'
-        run: go build -tags desktop,production -o bin/GitMultiverse ./cmd/GitMultiverse
+        run: |
+          go test ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
+          go build -tags desktop,production -o bin/GitMultiverse ./cmd/GitMultiverse
 
       - name: Build Cross-Platform Desktop App (Linux)
         if: runner.os == 'Linux'
