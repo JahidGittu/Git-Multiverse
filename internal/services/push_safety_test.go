@@ -241,22 +241,24 @@ func TestParseInitTargetDir_HandlesBranchFlagsAndCFlag(t *testing.T) {
 	}
 
 	// Regression: `git init -b main` must resolve to CWD (workRoot), NEVER `<CWD>/main`
-	got1 := parseInitTargetDir([]string{"init", "-b", "main"}, []string{"-b", "main"})
-	if filepath.Clean(got1) != filepath.Clean(workRoot) {
-		t.Fatalf("git init -b main resolved to %q, expected %q", got1, workRoot)
+	got1 := resolveRealPathWithAncestor(parseInitTargetDir([]string{"init", "-b", "main"}, []string{"-b", "main"}))
+	want1 := resolveRealPathWithAncestor(workRoot)
+	if filepath.Clean(got1) != filepath.Clean(want1) {
+		t.Fatalf("git init -b main resolved to %q, expected %q", got1, want1)
 	}
 
-	got2 := parseInitTargetDir([]string{"init", "--initial-branch=main", "my-app"}, []string{"--initial-branch=main", "my-app"})
-	want2 := filepath.Join(workRoot, "my-app")
+	got2 := resolveRealPathWithAncestor(parseInitTargetDir([]string{"init", "--initial-branch=main", "my-app"}, []string{"--initial-branch=main", "my-app"}))
+	want2 := resolveRealPathWithAncestor(filepath.Join(workRoot, "my-app"))
 	if filepath.Clean(got2) != filepath.Clean(want2) {
 		t.Fatalf("git init --initial-branch=main my-app resolved to %q, expected %q", got2, want2)
 	}
 
 	customDir := filepath.Join(tmpHome, "custom-c-dir")
 	_ = os.MkdirAll(customDir, 0755)
-	got3 := parseInitTargetDir([]string{"-C", customDir, "init", "-b", "develop"}, []string{"-b", "develop"})
-	if filepath.Clean(got3) != filepath.Clean(customDir) {
-		t.Fatalf("git -C %s init -b develop resolved to %q, expected %q", customDir, got3, customDir)
+	got3 := resolveRealPathWithAncestor(parseInitTargetDir([]string{"-C", customDir, "init", "-b", "develop"}, []string{"-b", "develop"}))
+	want3 := resolveRealPathWithAncestor(customDir)
+	if filepath.Clean(got3) != filepath.Clean(want3) {
+		t.Fatalf("git -C %s init -b develop resolved to %q, expected %q", customDir, got3, want3)
 	}
 }
 

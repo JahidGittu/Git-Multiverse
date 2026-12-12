@@ -44,10 +44,8 @@ func expandHomePath(p string) (string, error) {
 }
 
 func formatGitDirPattern(absDir string) string {
-	// Resolve symlinks/junctions when the folder already exists on disk so Git's gitdir matches real paths.
-	if resolved, err := filepath.EvalSymlinks(absDir); err == nil && resolved != "" {
-		absDir = resolved
-	}
+	// Resolve symlinks/junctions/8.3 short names (even via parent ancestor) so Git's gitdir matches real paths.
+	absDir = resolveRealPathWithAncestor(absDir)
 	gitdir := filepath.ToSlash(absDir)
 	// Escape Git wildmatch metacharacters (* ? [ ]) inside folder names
 	gitdir = strings.NewReplacer("[", `\[`, "]", `\]`, "*", `\*`, "?", `\?`).Replace(gitdir)
@@ -399,15 +397,35 @@ func PruneStaleDirectoryRules() (int, error) {
 	return removed, nil
 }
 
+// resolveRealPathWithAncestor resolves symlinks/junctions/Windows-8.3 segments
+// even when the deepest trailing child folder does not exist on disk yet.
+func resolveRealPathWithAncestor(p string) string {
+	clean := filepath.Clean(p)
+	var suffix []string
+	cur := clean
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "" {
+			return clean
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // FindMatchingDirectoryRule returns the most specific managed folder rule matching targetDir, if any.
 func FindMatchingDirectoryRule(targetDir string) (*DirectoryRule, error) {
 	absTarget, err := expandHomePath(targetDir)
 	if err != nil {
 		return nil, err
 	}
-	if resolved, rErr := filepath.EvalSymlinks(absTarget); rErr == nil && resolved != "" {
-		absTarget = resolved
-	}
+	absTarget = resolveRealPathWithAncestor(absTarget)
 	slashTarget := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(absTarget)), "/") + "/"
 
 	rules, err := ListDirectoryRules()
@@ -421,9 +439,7 @@ func FindMatchingDirectoryRule(targetDir string) (*DirectoryRule, error) {
 		if ruleDisk == "" {
 			continue
 		}
-		if resolvedRule, rErr := filepath.EvalSymlinks(ruleDisk); rErr == nil && resolvedRule != "" {
-			ruleDisk = resolvedRule
-		}
+		ruleDisk = resolveRealPathWithAncestor(ruleDisk)
 		slashRule := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(ruleDisk)), "/") + "/"
 		matched := strings.HasPrefix(slashTarget, slashRule)
 		if runtime.GOOS == "windows" {
