@@ -91,7 +91,7 @@ func VerifySessionToken(secret, token string) (uuid.UUID, uuid.UUID, error) {
 	_, _ = mac.Write([]byte(signingInput))
 	expectedSig := mac.Sum(nil)
 	gotSig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || hmac.Equal(gotSig, expectedSig) == false {
+	if err != nil || !hmac.Equal(gotSig, expectedSig) {
 		return uuid.Nil, uuid.Nil, errors.New("invalid token signature")
 	}
 

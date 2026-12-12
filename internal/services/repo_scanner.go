@@ -277,10 +277,6 @@ func scanIssueTier(status string) int {
 	}
 }
 
-func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHasHelper bool) RepoScanResult {
-	return scanSingleRepoWithDetector(context.Background(), repoPath, accounts, nil, sysHasHelper)
-}
-
 func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts []models.Account, sharedDet *detection.Detector, sysHasHelper bool) RepoScanResult {
 	result := RepoScanResult{
 		Path:   repoPath,

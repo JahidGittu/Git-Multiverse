@@ -78,13 +78,30 @@ func normalizeDirForPortableBackup(dir string) string {
 	if err != nil || home == "" {
 		return dir
 	}
-	slashHome := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(home)), "/")
-	slashDir := filepath.ToSlash(filepath.Clean(dir))
-	if strings.EqualFold(slashDir, slashHome) {
-		return "~"
+	homeCandidates := []string{home}
+	if resolvedHome, rErr := filepath.EvalSymlinks(home); rErr == nil && resolvedHome != "" && resolvedHome != home {
+		homeCandidates = append(homeCandidates, resolvedHome)
 	}
-	if len(slashDir) > len(slashHome) && strings.EqualFold(slashDir[:len(slashHome)], slashHome) && slashDir[len(slashHome)] == '/' {
-		return "~" + slashDir[len(slashHome):]
+	dirVariants := []string{filepath.ToSlash(filepath.Clean(dir))}
+	if rDir, rErr := filepath.EvalSymlinks(filepath.FromSlash(dir)); rErr == nil && rDir != "" {
+		rSlash := filepath.ToSlash(filepath.Clean(rDir))
+		if rSlash != dirVariants[0] {
+			dirVariants = append(dirVariants, rSlash)
+		}
+	}
+	for _, h := range homeCandidates {
+		slashHome := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(h)), "/")
+		if slashHome == "" {
+			continue
+		}
+		for _, slashDir := range dirVariants {
+			if strings.EqualFold(slashDir, slashHome) {
+				return "~"
+			}
+			if len(slashDir) > len(slashHome) && strings.EqualFold(slashDir[:len(slashHome)], slashHome) && slashDir[len(slashHome)] == '/' {
+				return "~" + slashDir[len(slashHome):]
+			}
+		}
 	}
 	return dir
 }

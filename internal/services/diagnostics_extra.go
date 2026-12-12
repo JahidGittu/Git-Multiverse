@@ -152,10 +152,10 @@ func BuildSupportBundle(db *gorm.DB, ctx context.Context, userID uuid.UUID, acti
 	var pass, warn, fail int
 	var sb strings.Builder
 	sb.WriteString("# GitMultiverse Support Diagnostic Bundle (Redacted)\n")
-	sb.WriteString(fmt.Sprintf("Generated: %s\n", time.Now().UTC().Format(time.RFC3339)))
-	sb.WriteString(fmt.Sprintf("Version:   %s (%s/%s)\n", appVersion, runtime.GOOS, runtime.GOARCH))
-	sb.WriteString(fmt.Sprintf("Go:        %s\n", runtime.Version()))
-	sb.WriteString(fmt.Sprintf("Git:       %s\n\n", gitVer))
+	fmt.Fprintf(&sb, "Generated: %s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&sb, "Version:   %s (%s/%s)\n", appVersion, runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&sb, "Go:        %s\n", runtime.Version())
+	fmt.Fprintf(&sb, "Git:       %s\n\n", gitVer)
 
 	sb.WriteString("## Environment Health Checks\n")
 	for _, d := range diags {
@@ -167,25 +167,25 @@ func BuildSupportBundle(db *gorm.DB, ctx context.Context, userID uuid.UUID, acti
 		case "fail":
 			fail++
 		}
-		sb.WriteString(fmt.Sprintf("- [%s] %s: %s\n", strings.ToUpper(d.Status), d.Name, sanitizeBundleText(d.Message)))
+		fmt.Fprintf(&sb, "- [%s] %s: %s\n", strings.ToUpper(d.Status), d.Name, sanitizeBundleText(d.Message))
 	}
 
 	if strings.TrimSpace(activeRepoPath) != "" {
 		if insp, err := InspectRepoConfig(db, ctx, userID, activeRepoPath); err == nil {
 			sb.WriteString("\n## Active Repository Snapshot\n")
-			sb.WriteString(fmt.Sprintf("Path:               %s\n", sanitizeBundleText(insp.RepoPath)))
-			sb.WriteString(fmt.Sprintf("ActiveAccount:      %s\n", insp.ActiveAccount))
-			sb.WriteString(fmt.Sprintf("MatchedAccount:     %s\n", insp.MatchedAccount))
-			sb.WriteString(fmt.Sprintf("CredentialNamespace:%s\n", insp.EffectiveNamespace))
-			sb.WriteString(fmt.Sprintf("UseHttpPath:        %v\n", insp.UseHttpPath))
-			sb.WriteString(fmt.Sprintf("GlobalHookInstalled:%v\n", insp.GlobalHookInstalled))
-			sb.WriteString(fmt.Sprintf("CredentialHelpers:  %s\n", strings.Join(insp.CredentialHelpers, ", ")))
+			fmt.Fprintf(&sb, "Path:               %s\n", sanitizeBundleText(insp.RepoPath))
+			fmt.Fprintf(&sb, "ActiveAccount:      %s\n", insp.ActiveAccount)
+			fmt.Fprintf(&sb, "MatchedAccount:     %s\n", insp.MatchedAccount)
+			fmt.Fprintf(&sb, "CredentialNamespace:%s\n", insp.EffectiveNamespace)
+			fmt.Fprintf(&sb, "UseHttpPath:        %v\n", insp.UseHttpPath)
+			fmt.Fprintf(&sb, "GlobalHookInstalled:%v\n", insp.GlobalHookInstalled)
+			fmt.Fprintf(&sb, "CredentialHelpers:  %s\n", strings.Join(insp.CredentialHelpers, ", "))
 			for _, r := range insp.Remotes {
 				parsed := pkgGit.ParseURL(r.URL)
-				sb.WriteString(fmt.Sprintf("Remote[%s]: host=%s protocol=%s auth=%s expected=%s\n", r.Name, parsed.Host, r.Protocol, r.AuthMechanism, r.ExpectedAccount))
+				fmt.Fprintf(&sb, "Remote[%s]: host=%s protocol=%s auth=%s expected=%s\n", r.Name, parsed.Host, r.Protocol, r.AuthMechanism, r.ExpectedAccount)
 			}
 			for _, iss := range insp.Issues {
-				sb.WriteString(fmt.Sprintf("Issue[%s]: %s — %s\n", iss.Severity, iss.ID, sanitizeBundleText(iss.Title)))
+				fmt.Fprintf(&sb, "Issue[%s]: %s — %s\n", iss.Severity, iss.ID, sanitizeBundleText(iss.Title))
 			}
 		}
 	}

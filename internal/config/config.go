@@ -219,7 +219,8 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 	}
 
 	// Configure SQLite concurrency & pragmas cleanly on a serialized pool
-	if cfg.Database.Driver == "sqlite" {
+	switch cfg.Database.Driver {
+	case "sqlite":
 		if sqlDB, sqlErr := db.DB(); sqlErr == nil {
 			sqlDB.SetMaxOpenConns(1)
 			sqlDB.SetMaxIdleConns(1)
@@ -236,7 +237,7 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 		if err := createSQLiteTables(db); err != nil {
 			return nil, fmt.Errorf("failed to create tables: %w", err)
 		}
-	} else if cfg.Database.Driver == "postgres" {
+	case "postgres":
 		if err := db.AutoMigrate(
 			&models.User{},
 			&models.Organization{},

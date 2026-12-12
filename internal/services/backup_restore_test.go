@@ -272,7 +272,12 @@ func TestBackupAndRestore_FullVaultCrossDevice(t *testing.T) {
 	if err != nil || len(rules) != 1 {
 		t.Fatalf("expected 1 restored directory rule on target PC, got %+v err=%v", rules, err)
 	}
-	if !strings.EqualFold(filepath.Clean(rules[0].Directory), filepath.Clean(filepath.Join(targetHome, "WorkRepos"))) {
-		t.Errorf("expected expanded target dir under new HOME, got %q", rules[0].Directory)
+	expectedBase := targetHome
+	if resolved, rErr := filepath.EvalSymlinks(targetHome); rErr == nil && resolved != "" {
+		expectedBase = resolved
+	}
+	expectedTarget := filepath.Join(expectedBase, "WorkRepos")
+	if !strings.EqualFold(filepath.Clean(filepath.FromSlash(rules[0].Directory)), filepath.Clean(expectedTarget)) {
+		t.Errorf("expected expanded target dir under new HOME (%q), got %q", expectedTarget, rules[0].Directory)
 	}
 }
