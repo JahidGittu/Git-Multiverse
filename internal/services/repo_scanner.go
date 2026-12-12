@@ -227,20 +227,20 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.Status = "no-identity"
 		result.HasIssue = true
 		result.IssueTag = "Missing Email"
-		result.IssueReason = "Git user.email is empty — commits cannot identify who authored them"
+		result.IssueReason = "Git email is empty — commits won't show who made them"
 		if target := result.ExpectedAccount; target != "" {
 			result.FixID = "bind-account-https"
-			result.FixLabel = "Bind " + target
+			result.FixLabel = "Use " + target
 		} else if defaultAcctName != "" {
 			result.ExpectedAccount = defaultAcctName
 			result.FixID = "bind-account-https"
-			result.FixLabel = "Bind " + defaultAcctName
+			result.FixLabel = "Use " + defaultAcctName
 		}
 	case isPlaceholder:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
 		result.IssueTag = "Fake Email"
-		result.IssueReason = "Dummy placeholder 'Your Name' overrides your real Git identity"
+		result.IssueReason = "Fake placeholder 'Your Name' overrides your real Git account"
 		result.FixID = "unset-local-identity"
 		result.FixLabel = "Remove Placeholder"
 	case wrongFolder.Detected:
@@ -261,14 +261,14 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.Status = "unknown-identity"
 		result.HasIssue = true
 		result.IssueTag = "Unlinked Email"
-		result.IssueReason = "Commit email '" + result.UserEmail + "' is not linked to any saved profile"
+		result.IssueReason = "Commit email '" + result.UserEmail + "' does not match any saved account"
 		if target := result.ExpectedAccount; target != "" {
 			result.FixID = "bind-account-https"
-			result.FixLabel = "Bind " + target
+			result.FixLabel = "Use " + target
 		} else if defaultAcctName != "" {
 			result.ExpectedAccount = defaultAcctName
 			result.FixID = "bind-account-https"
-			result.FixLabel = "Bind " + defaultAcctName
+			result.FixLabel = "Use " + defaultAcctName
 		}
 	case isHTTPSRemote && !credIsolated && len(accounts) > 1:
 		result.Status = "https-403-risk"
@@ -276,7 +276,7 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.IssueTag = "Shared Login"
 		result.IssueReason = "Shared Windows login across accounts may block pushes"
 		result.FixID = "enable-gitm-credential"
-		result.FixLabel = "Isolate Push Auth"
+		result.FixLabel = "Fix Push Login"
 	case len(accounts) == 0:
 		result.Status = "unlinked"
 		result.HasIssue = false

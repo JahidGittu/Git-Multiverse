@@ -262,7 +262,7 @@ export default function OverviewView({
             )}
           </div>
           <p className="text-xs text-app-muted max-w-2xl leading-relaxed">
-            Pick an account below to view its own <code className="font-mono text-app-text">.git</code> projects, isolate shared push logins, and keep commit emails accurate.
+            Pick an account below to see only its own project folders, separate shared push logins, and keep commit emails accurate.
           </p>
         </div>
 
@@ -284,7 +284,7 @@ export default function OverviewView({
             className="btn-primary"
           >
             <Wrench className="w-3.5 h-3.5" />
-            Troubleshoot Git Error
+            Fix a Git Error
           </button>
           <button
             onClick={onImportAccounts}
@@ -322,34 +322,34 @@ export default function OverviewView({
               className="p-3 rounded-md bg-app-input border border-app-border hover:border-app-border-strong text-left transition-colors space-y-1 cursor-pointer"
             >
               <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>1. Save Profiles &amp; Tokens</span>
-                <span className="pill-accent">Accounts &amp; SSH</span>
+                <span>1. Save Accounts &amp; Logins</span>
+                <span className="pill-accent">Accounts &amp; Logins</span>
               </div>
               <p className="text-[11px] text-app-muted leading-relaxed">
-                Keep personal, client &amp; work identities in the encrypted vault with separate HTTPS tokens (PAT) or SSH keys.
+                Keep personal, client &amp; work accounts safe in one place with separate access tokens or SSH keys.
               </p>
             </button>
 
             <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
               <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>2. Enable Login &amp; Email Guards</span>
+                <span>2. Turn On Login &amp; Email Safety</span>
                 <span className={credIsolated && globalHookOn ? 'pill-ok' : 'pill-warn'}>
                   {credIsolated && globalHookOn ? 'Protected' : '1-Click Below'}
                 </span>
               </div>
               <p className="text-[11px] text-app-muted leading-relaxed">
-                Turn on <code className="font-mono">Push Login Isolation</code> to stop blocked wrong-account pushes and{' '}
-                <code className="font-mono">Commit Guard</code> to block wrong emails.
+                Turn on <strong className="text-app-text">Separate Push Logins</strong> to stop wrong-account push blocks and{' '}
+                <strong className="text-app-text">Commit Blocker</strong> to stop wrong emails.
               </p>
             </div>
 
             <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
               <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>3. Filter &amp; Fix Per Account</span>
+                <span>3. View &amp; Fix Per Account</span>
                 <span className="pill-muted">Below</span>
               </div>
               <p className="text-[11px] text-app-muted leading-relaxed">
-                Click any account chip below to see <strong>only its own .git folders</strong>, fix wrong identities in batch, or inspect commits.
+                Click any account below to see <strong>only its own project folders</strong>, fix wrong emails together, or edit commits.
               </p>
             </div>
           </div>
@@ -363,10 +363,10 @@ export default function OverviewView({
             <Terminal className="w-4 h-4 text-app-accent-soft shrink-0 mt-0.5" />
             <div>
               <div className="text-xs font-semibold text-app-text">
-                Register <code className="font-mono">gitm</code> CLI in PATH
+                Add <code className="font-mono">gitm</code> Command to Terminal
               </div>
               <p className="text-xs text-app-muted mt-0.5">
-                Install the terminal companion and desktop shortcuts cleanly without Admin prompts.
+                Add the terminal command and desktop shortcuts without Admin popups.
               </p>
             </div>
           </div>
@@ -383,16 +383,16 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-500" />
-                Per-Account Push Login Isolation
+                Separate Push Logins
               </span>
               <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-                {credIsolated ? 'Isolated' : total403RiskCount > 0 ? `${total403RiskCount} Shared Logins` : 'Shared Login'}
+                {credIsolated ? 'Protected' : total403RiskCount > 0 ? `${total403RiskCount} Shared Logins` : 'Shared Login'}
               </span>
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
               {credIsolated
-                ? 'Active globally. Each Git repository uses its own encrypted account login instead of colliding inside Windows Credential Manager.'
-                : 'Windows Credential Manager shares one login across accounts, which blocks pushes with permission denied errors. Isolate all repositories in one click.'}
+                ? 'Active everywhere. Each Git project uses its own saved login instead of mixing up accounts in Windows Credential Manager.'
+                : 'Windows shares one login across accounts, which blocks pushes with a permission error. Separate all projects in one click.'}
             </p>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -404,14 +404,14 @@ export default function OverviewView({
               >
                 <Wrench className="w-3.5 h-3.5" />
                 {busyAction === 'isolate-global'
-                  ? 'Isolating...'
+                  ? 'Updating...'
                   : total403RiskCount > 0
-                  ? `Isolate All ${total403RiskCount} HTTPS Repos (1 Click)`
-                  : 'Isolate All HTTPS Auth'}
+                  ? `Separate All ${total403RiskCount} Logins (1 Click)`
+                  : 'Turn On Separate Logins'}
               </button>
             ) : (
               <button onClick={() => onNavigate('accounts')} className="btn-secondary">
-                Manage Tokens &amp; SSH Keys →
+                Manage Logins &amp; SSH Keys →
               </button>
             )}
             <span className="text-[11px] font-mono text-app-dim">gitm rescue</span>
@@ -423,7 +423,7 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-sky-500" />
-                Global Wrong-Email Commit Guard
+                Wrong-Email Commit Blocker
               </span>
               <span className={globalHookOn ? 'pill-ok' : 'pill-muted'}>
                 {globalHookOn ? 'Active' : 'Off'}
@@ -431,8 +431,8 @@ export default function OverviewView({
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
               {globalHookOn
-                ? 'Pre-commit safety hook verifies your author email before every commit across all projects so contribution graphs stay clean.'
-                : 'Off by default. Enable to automatically block accidental placeholder or personal-email commits inside work repos.'}
+                ? 'Checks your Git email before every commit so your work and personal projects never get mixed up.'
+                : 'Off right now. Turn on to automatically block commits using the wrong or placeholder email inside a project.'}
             </p>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -442,10 +442,10 @@ export default function OverviewView({
                 disabled={busyAction === 'toggle-hook'}
                 className={globalHookOn ? 'btn-secondary' : 'btn-primary'}
               >
-                {globalHookOn ? 'Disable Global Guard' : 'Enable Global Guard'}
+                {globalHookOn ? 'Turn Off Blocker' : 'Turn On Blocker'}
               </button>
               <button onClick={() => onNavigate('guard')} className="btn-ghost text-[11px]">
-                System Doctor →
+                Setup Checkup →
               </button>
             </div>
             <span className="text-[11px] font-mono text-app-dim">gitm hook install</span>
@@ -459,21 +459,21 @@ export default function OverviewView({
           <div>
             <div className="text-xs font-semibold text-app-text flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-app-accent-soft" />
-              Select Account Workspace ({accounts.length} Profiles)
+              Pick an Account ({accounts.length} Saved)
             </div>
             <p className="text-[11px] text-app-muted mt-0.5">
-              Click any profile to filter <code className="font-mono">.git</code> projects belonging to that account (synced with the sidebar).
+              Click an account to see only the project folders that belong to it (also updates the left sidebar).
             </p>
           </div>
           <button onClick={() => onNavigate('accounts')} className="text-xs text-app-accent-soft hover:underline shrink-0">
-            Manage Accounts, PATs &amp; SSH →
+            Manage Accounts &amp; Logins →
           </button>
         </div>
 
         {accounts.length === 0 ? (
           <div className="p-3 rounded-md bg-app-input border border-dashed border-app-border-strong flex items-center justify-between gap-3">
             <span className="text-xs text-app-muted">
-              No profiles saved yet. Auto-import from Git Config, GitHub CLI (<code className="font-mono">gh</code>), and SSH keys cleanly.
+              No accounts saved yet. Let GitMultiverse find and import your existing Git, GitHub CLI (<code className="font-mono">gh</code>), and SSH accounts.
             </span>
             <button onClick={onImportAccounts} disabled={importingFromPC} className="btn-primary shrink-0">
               {importingFromPC ? 'Scanning PC...' : 'Auto-Import from PC'}
@@ -543,16 +543,16 @@ export default function OverviewView({
                 </span>
                 <span className="text-xs font-mono text-app-muted">&lt;{selectedAccountObj.email}&gt;</span>
                 <span className={selectedAccountObj.has_token ? 'pill-ok' : 'pill-warn'}>
-                  {selectedAccountObj.has_token ? 'PAT Saved' : 'No PAT'}
+                  {selectedAccountObj.has_token ? 'Token Saved' : 'No Token'}
                 </span>
                 {selectedAccountObj.ssh_key_id && <span className="pill-accent">SSH Linked</span>}
               </div>
               <div className="text-[11px] text-app-muted">
-                Showing {scopedRepos.length} repository(s) belonging to <strong>{selectedAccountObj.name}</strong>
+                Showing {scopedRepos.length} project(s) belonging to <strong>{selectedAccountObj.name}</strong>
                 {accountMismatchRepos.length > 0
-                  ? ` · ${accountMismatchRepos.length} currently using a different or missing author email`
+                  ? ` · ${accountMismatchRepos.length} currently using a different or missing email`
                   : scopedRepos.length > 0
-                  ? ' · all identities aligned'
+                  ? ' · all project emails match'
                   : ''}
               </div>
             </div>
@@ -567,17 +567,17 @@ export default function OverviewView({
                   <Wrench className="w-3 h-3" />
                   {busyAction === 'batch-account'
                     ? 'Applying...'
-                    : `Bind ${selectedAccountObj.name} to All ${accountMismatchRepos.length} Repo(s)`}
+                    : `Switch All ${accountMismatchRepos.length} Repo(s) to ${selectedAccountObj.name}`}
                 </button>
               )}
               <button
                 onClick={() => onSwitchGlobal(selectedAccountObj.name)}
                 className="btn-secondary py-1 text-[11px]"
               >
-                Set as Global Default
+                Use as Default Account
               </button>
               <button onClick={() => onNavigate('accounts')} className="btn-ghost py-1 text-[11px]">
-                Edit / PAT
+                Edit / Add Token
               </button>
             </div>
           </div>
@@ -591,10 +591,10 @@ export default function OverviewView({
             <ShieldAlert className={`w-4 h-4 ${warnRepos.length > 0 ? 'text-amber-500' : 'text-emerald-500'}`} />
             <span className="text-xs font-semibold text-app-text">
               {selectedAccountObj
-                ? `${selectedAccountObj.name} Repositories (${scopedRepos.length})`
+                ? `${selectedAccountObj.name} Projects (${scopedRepos.length})`
                 : warnRepos.length > 0
-                ? `Repositories Needing Action (${warnRepos.length} of ${scopedRepos.length})`
-                : `All ${scopedRepos.length} Repositories Checked Clean`}
+                ? `Projects Needing Fixes (${warnRepos.length} of ${scopedRepos.length})`
+                : `All ${scopedRepos.length} Projects Look Good`}
             </span>
             {selectedAccountObj && (
               <button
@@ -604,7 +604,7 @@ export default function OverviewView({
                 }}
                 className="text-[11px] text-app-accent-soft hover:underline"
               >
-                Show All {repos.length} Accounts →
+                Show All Accounts ({repos.length}) →
               </button>
             )}
           </div>
@@ -640,9 +640,9 @@ export default function OverviewView({
               <div className="text-xs font-medium text-app-text">
                 {scopedRepos.length === 0
                   ? selectedAccountObj
-                    ? `No local .git repositories matched ${selectedAccountObj.name} yet.`
-                    : 'No local repositories scanned yet. Click Rescan or open any repository.'
-                  : 'All repositories in this view are healthy!'}
+                    ? `No local .git folders matched ${selectedAccountObj.name} yet.`
+                    : 'No projects found yet. Click Rescan or open any folder.'
+                  : 'All projects in this list look good!'}
               </div>
               <div className="flex items-center justify-center gap-2">
                 {scopedRepos.length === 0 && (
@@ -677,7 +677,7 @@ export default function OverviewView({
                       {repo.hasIssue ? (
                         <span className="pill-warn">{repo.issueTag || 'Warning'}</span>
                       ) : (
-                        <span className="pill-ok">Healthy</span>
+                        <span className="pill-ok">Good</span>
                       )}
                       {repo.accountName && (
                         <span className="pill-muted">Active: {repo.accountName}</span>
@@ -754,7 +754,7 @@ export default function OverviewView({
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Paste any Git failure (push denied, invalid token, SSH rejected, or pull conflict) to see what failed in plain English and fix it.
+              Paste any Git error (push blocked, login rejected, SSH key error, or pull needed) to see why in simple English and fix it.
             </p>
           </button>
 
@@ -765,12 +765,12 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-emerald-500" />
-                Encrypted PAT &amp; SSH Vault
+                Saved Accounts, Tokens &amp; SSH Keys
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Manage work, client, and personal accounts with AES-256 tokens, Ed25519 SSH keys, and GitHub Device OAuth.
+              Keep work, client, and personal accounts organized with saved access tokens, SSH keys, or browser sign-in.
             </p>
           </button>
 
@@ -781,12 +781,12 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <FolderPlus className="w-4 h-4 text-sky-500" />
-                Smart Clone &amp; Subfolder Guard
+                Clone &amp; Subfolder Warning
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Auto-detect account when cloning URLs and warn or move <code className="font-mono">.git</code> out of subfolders like <code className="font-mono">images/</code>.
+              Automatically pick the right account when cloning URLs and warn before creating <code className="font-mono">.git</code> inside subfolders like <code className="font-mono">images/</code>.
             </p>
           </button>
 
@@ -797,12 +797,12 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <GitCommitHorizontal className="w-4 h-4 text-app-accent-soft" />
-                Fix Commit Author History
+                Fix Commit Name &amp; Email
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Rewrite wrong emails or placeholder <code className="font-mono">Your Name</code> commits safely before pushing so contribution graphs stay green.
+              Fix wrong emails or placeholder <code className="font-mono">Your Name</code> commits safely before pushing so your GitHub chart stays accurate.
             </p>
           </button>
 
@@ -813,12 +813,12 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <GitFork className="w-4 h-4 text-purple-500" />
-                Folder &amp; URL Auto-Switch Rules
+                Auto-Switch by Folder or URL
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Bind folders like <code className="font-mono">~/Work</code> via <code className="font-mono">includeIf</code> and org patterns so Git chooses the right account automatically.
+              Connect folders like <code className="font-mono">~/Work</code> and org names so Git chooses the right account automatically.
             </p>
           </button>
 
@@ -829,26 +829,26 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Archive className="w-4 h-4 text-emerald-500" />
-                PC Migration &amp; Terminal CLI
+                New PC Backup &amp; Terminal CLI
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Export encrypted <code className="font-mono">.gmv2</code> vault backups for a new PC and run <code className="font-mono">gitm use</code>, <code className="font-mono">whoami</code> &amp; <code className="font-mono">doctor</code> in terminal.
+              Save a password-protected backup file for a new PC, or run simple <code className="font-mono">gitm use</code>, <code className="font-mono">whoami</code> &amp; <code className="font-mono">doctor</code> commands in terminal.
             </p>
           </button>
         </div>
       </div>
 
-      {/* Interactive Modal: Instant 403 Error Diagnosis & Fix */}
+      {/* Interactive Modal: Plain-English Error Diagnosis & Fix */}
       <Modal
         open={rescueOpen}
         onClose={() => setRescueOpen(false)}
-        title="Git Error Troubleshooter (Plain-English Fix)"
+        title="Fix a Git Error"
       >
         <form onSubmit={handleDiagnoseSubmit} className="space-y-3.5">
           <div>
-            <label className="field-label">Target Repository</label>
+            <label className="field-label">Project Folder</label>
             <select
               value={rescueRepo}
               onChange={(e) => setRescueRepo(e.target.value)}
@@ -867,12 +867,12 @@ export default function OverviewView({
           </div>
 
           <div>
-            <label className="field-label">Paste Any Terminal Error (Push Blocked, Auth Failed, SSH Rejected, etc.)</label>
+            <label className="field-label">Paste Your Terminal Error Here</label>
             <textarea
               rows={3}
               value={rescueErrorText}
               onChange={(e) => setRescueErrorText(e.target.value)}
-              placeholder="Paste raw git terminal error text here (e.g. Permission denied, Authentication failed, non-fast-forward, publickey)..."
+              placeholder="Paste the error Git printed (e.g. Permission denied, Authentication failed, SSH key error)..."
               className="input font-mono resize-none"
             />
           </div>
@@ -883,7 +883,7 @@ export default function OverviewView({
             </button>
             <button type="submit" disabled={busyAction === 'diagnose'} className="btn-primary">
               <FolderGit2 className="w-3.5 h-3.5" />
-              {busyAction === 'diagnose' ? 'Analyzing...' : 'Diagnose & Show Fix'}
+              {busyAction === 'diagnose' ? 'Checking...' : "Check What's Wrong"}
             </button>
           </div>
 

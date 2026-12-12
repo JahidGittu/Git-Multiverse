@@ -361,11 +361,11 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 			out.Issues = append(out.Issues, RescueDiagnosis{
 				ID:          "missing-identity",
 				Severity:    "critical",
-				Title:       "No Git author identity configured for this repository",
+				Title:       "No Git name or email set for this project",
 				RootCause:   "Neither local nor global user.email is set.",
-				Explanation: "Commits will fail with 'Author identity unknown' until an identity is bound.",
+				Explanation: "Commits will fail until an account email is set.",
 				FixID:       "bind-account-https",
-				FixLabel:    "Bind account '" + suggested + "' to this repo",
+				FixLabel:    "Use '" + suggested + "' here",
 				FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested),
 				Params:      map[string]string{"account": suggested},
 			})
@@ -563,7 +563,7 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 			Severity:    "warning",
 			Title:       fmt.Sprintf("Wrong account: using %s on a %s repo", currentLabel, expectedAcct.Name),
 			RootCause:   fmt.Sprintf("Remote (%s) expects %s, not %s.", expectedOwnerLabel, expectedAcct.Name, currentLabel),
-			Explanation: fmt.Sprintf("Switch this repo to %s <%s> so commits and auth stay aligned.", expectedAcct.Name, expectedAcct.Email),
+			Explanation: fmt.Sprintf("Switch this repo to %s <%s> so commits and logins match.", expectedAcct.Name, expectedAcct.Email),
 			FixID:       "bind-account-https",
 			FixLabel:    "Switch to " + expectedAcct.Name,
 			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", expectedAcct.Name),
@@ -583,11 +583,11 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "unknown-active-email",
 			Severity:    "warning",
-			Title:       fmt.Sprintf("Active email (%s) isn't in GitMultiverse", out.EffectiveEmail),
-			RootCause:   "Current git user.email doesn't match any saved account profile.",
-			Explanation: fmt.Sprintf("Bind %s <%s> to manage credentials & identity for this repo.", suggested.Name, suggested.Email),
+			Title:       fmt.Sprintf("Active email (%s) isn't saved in GitMultiverse", out.EffectiveEmail),
+			RootCause:   "Current git user.email doesn't match any saved account.",
+			Explanation: fmt.Sprintf("Use %s <%s> here to manage logins and commit emails for this project.", suggested.Name, suggested.Email),
 			FixID:       "bind-account-https",
-			FixLabel:    "Bind " + suggested.Name,
+			FixLabel:    "Use " + suggested.Name,
 			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested.Name),
 			Params:      map[string]string{"account": suggested.Name},
 		})
@@ -612,16 +612,16 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && (len(accounts) > 1 || hasBypassRisk) {
 		desc := "Shared Windows/OS login across multiple accounts can unexpectedly block pushes."
 		if bypassOwner != "" {
-			desc = fmt.Sprintf("Pushing HTTPS to '%s' currently uses your shared OS login instead of an isolated account token.", bypassOwner)
+			desc = fmt.Sprintf("Pushing HTTPS to '%s' currently uses your shared OS login instead of its own saved login.", bypassOwner)
 		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "multi-account-https-risk",
 			Severity:    "warning",
-			Title:       "Shared OS login may block HTTPS push",
-			RootCause:   "Git credential helper is not isolated per account.",
+			Title:       "Shared Windows login may block HTTPS push",
+			RootCause:   "Git is sharing one saved login across all your accounts.",
 			Explanation: desc,
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Isolate Push Auth",
+			FixLabel:    "Turn On Separate Logins",
 			FixCommand:  "git config --global --replace-all credential.helper \"!gitm credential\" && git config --global credential.useHttpPath true",
 		})
 		return
@@ -631,11 +631,11 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "usehttppath-disabled",
 			Severity:    "warning",
-			Title:       "HTTPS per-repo path isolation is off",
-			RootCause:   "credential.useHttpPath is disabled.",
-			Explanation: "Enable useHttpPath so org repos can use separate tokens on github.com.",
+			Title:       "Per-repo HTTPS login setting is off",
+			RootCause:   "Git is sharing one login across all repositories on the same host.",
+			Explanation: "Turn on per-repo matching so each project can use its own token on GitHub.",
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Enable useHttpPath",
+			FixLabel:    "Fix Setting",
 			FixCommand:  "git config --global credential.useHttpPath true",
 		})
 		return
@@ -652,9 +652,9 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 				out.Issues = append(out.Issues, RescueDiagnosis{
 					ID:          "missing-pat-for-https",
 					Severity:    "warning",
-					Title:       fmt.Sprintf("No HTTPS token saved for '%s'", a.Name),
-					RootCause:   "gitm credential is active, but no PAT/OAuth token is stored for this account.",
-					Explanation: "Save a PAT/OAuth token in Accounts & SSH, or switch this remote to SSH.",
+					Title:       fmt.Sprintf("No access token saved for '%s'", a.Name),
+					RootCause:   "Separate push logins are on, but no access token is saved for this account.",
+					Explanation: "Save an Access Token in Accounts & Logins, or switch this remote to SSH.",
 					FixID:       "switch-remote-ssh",
 					FixLabel:    "Switch Remote to SSH",
 					FixCommand:  fmt.Sprintf("gitm account credential set %s  (or switch remote to SSH)", a.Name),
@@ -671,8 +671,8 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 			ID:          "os-cached-credential",
 			Severity:    "info",
 			Title:       "Shared OS login found (" + target + ")",
-			RootCause:   "Cached Windows credential can override account switches on HTTPS push.",
-			Explanation: "Clear this cached login or enable !gitm credential isolation.",
+			RootCause:   "Cached Windows login can override account switches on HTTPS push.",
+			Explanation: "Clear this cached login or turn on separate push logins.",
 			FixID:       "clear-os-credential",
 			FixLabel:    "Clear Cached Login",
 			FixCommand:  "cmdkey /delete:" + target,
@@ -742,20 +742,20 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			}
 		}
 
-		rootCause := fmt.Sprintf("Git authenticated HTTPS push to '%s' as cached user '%s' instead of an account with write permission.", deniedRepo, deniedUser)
+		rootCause := fmt.Sprintf("Git tried pushing to '%s' using an old saved login ('%s') that does not have write access.", deniedRepo, deniedUser)
 		fixID := "enable-gitm-credential"
-		fixLabel := "Switch push transport to GitMultiverse credential isolation"
+		fixLabel := "Turn on separate push logins"
 		fixCmd := "gitm credential isolation + switch account"
 		params := map[string]string{"clearCached": "true"}
 		if targetAccount != "" {
 			params["account"] = targetAccount
 			if targetHasSSH {
 				fixID = "switch-remote-ssh"
-				fixLabel = fmt.Sprintf("Switch origin to isolated SSH alias & bind '%s'", targetAccount)
+				fixLabel = fmt.Sprintf("Switch remote to SSH for '%s'", targetAccount)
 				fixCmd = fmt.Sprintf("gitm switch \"%s\" && rewrite remote to SSH", targetAccount)
 			} else {
 				fixID = "bind-account-https"
-				fixLabel = fmt.Sprintf("Bind repo to '%s', enable !gitm credential & clear cached %s login", targetAccount, deniedUser)
+				fixLabel = fmt.Sprintf("Use '%s' here & clear old %s login", targetAccount, deniedUser)
 				fixCmd = fmt.Sprintf("gitm switch \"%s\" --scope local", targetAccount)
 			}
 		}
@@ -763,9 +763,9 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-403-wrong-transport-user",
 			Severity:    "critical",
-			Title:       fmt.Sprintf("Push blocked by wrong cached login ('%s' tried on '%s')", deniedUser, deniedRepo),
+			Title:       fmt.Sprintf("Push blocked: Windows used wrong saved login ('%s')", deniedUser),
 			RootCause:   rootCause,
-			Explanation: "Setting user.name/user.email only changes commit metadata — NOT HTTPS push auth. Clear or isolate cached credentials and bind a token or SSH key for the authorized account.",
+			Explanation: "Changing user.name or user.email only changes who shows on commits — Windows still sends the old saved HTTPS login when pushing. Turn on separate push logins and attach a token or SSH key for the right account.",
 			FixID:       fixID,
 			FixLabel:    fixLabel,
 			FixCommand:  fixCmd,
@@ -776,10 +776,10 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			ID:          "error-403-generic",
 			Severity:    "critical",
 			Title:       "Push blocked — active login lacks write access to this repo",
-			RootCause:   "Remote server denied push permission because cached credentials or token lack repo write scope.",
-			Explanation: "Bind this repository to an authorized account with a stored PAT or SSH key and clear stale Windows logins.",
+			RootCause:   "GitHub denied push permission because the saved login or token lacks write access to this repo.",
+			Explanation: "Attach this project to an account that has write access and clear old saved Windows logins.",
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Isolate Push Login & Clear Cache",
+			FixLabel:    "Turn On Separate Logins & Clear Cache",
 			FixCommand:  "gitm switch <authorized-account>",
 			Params:      map[string]string{"clearCached": "true"},
 		}}, insp.Issues...)
@@ -796,10 +796,10 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			ID:          "error-auth-rejected",
 			Severity:    "critical",
 			Title:       "Login rejected — invalid or expired token / password",
-			RootCause:   "Git server rejected the Personal Access Token (PAT) or password supplied for this repository.",
-			Explanation: "Save a valid token (or link an SSH key) for the repository profile in Accounts & SSH, then re-bind this repo.",
+			RootCause:   "Git server rejected the Access Token or password used for this repository.",
+			Explanation: "Save a valid token (or link an SSH key) for this account in Accounts & Logins, then apply it to this project.",
 			FixID:       "bind-account-https",
-			FixLabel:    "Re-Bind Account & Clear Stale Login",
+			FixLabel:    "Fix Account & Clear Old Login",
 			FixCommand:  "gitm switch <account>",
 			Params:      map[string]string{"clearCached": "true"},
 		}}, insp.Issues...)
@@ -810,10 +810,10 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			ID:          "error-repo-not-found",
 			Severity:    "critical",
 			Title:       "Repository not accessible — wrong account for private repo or bad URL",
-			RootCause:   "Git servers return 'Repository not found' when the active login lacks permission to view a private repo, or when the URL has a typo.",
-			Explanation: "Verify git remote URL spelling and make sure the repo is bound to the exact account that owns or has collaborator access.",
+			RootCause:   "Git servers return 'Repository not found' when the saved login cannot access a private repo, or when the URL has a typo.",
+			Explanation: "Check the remote URL spelling and make sure this repo uses the account that owns or has access to it.",
 			FixID:       "bind-account-https",
-			FixLabel:    "Bind Authorized Account",
+			FixLabel:    "Use Authorized Account",
 			FixCommand:  "gitm switch <authorized-account>",
 			Params:      map[string]string{"clearCached": "true"},
 		}}, insp.Issues...)
@@ -836,11 +836,11 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-ssh-publickey",
 			Severity:    "critical",
-			Title:       "SSH key rejected — wrong or missing SSH key for this host",
-			RootCause:   "OpenSSH offered either no key or the wrong account's SSH key (without IdentitiesOnly yes).",
-			Explanation: "Bind your account's SSH key with an isolated SSH Host alias and ensure the public key is uploaded to your Git provider.",
+			Title:       "SSH key rejected — wrong or missing SSH key",
+			RootCause:   "OpenSSH either found no SSH key or sent the wrong account's SSH key to the server.",
+			Explanation: "Set up this account's own SSH key here and make sure the public key is added on GitHub / GitLab.",
 			FixID:       "switch-remote-ssh",
-			FixLabel:    "Configure isolated SSH Host alias (IdentitiesOnly yes)",
+			FixLabel:    "Set Up Separate SSH Key",
 			FixCommand:  "gitm ssh add && update ~/.ssh/config",
 		}}, insp.Issues...)
 	}

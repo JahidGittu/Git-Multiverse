@@ -264,9 +264,9 @@ export default function AccountsView({
     <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-app-border">
         <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">Accounts &amp; Auth</h1>
+          <h1 className="text-lg font-semibold text-app-text tracking-tight">Accounts &amp; Logins</h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Git identities, encrypted HTTPS tokens, and SSH keys for pushing without 403 errors.
+            Save your Git accounts, access tokens, and SSH keys so every project uses the right login.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -282,9 +282,9 @@ export default function AccountsView({
       {/* Clean Segmented Switch */}
       <div className="inline-flex p-1 rounded-lg bg-app-sidebar border border-app-border">
         {[
-          ['profiles', `Profiles & PATs (${accounts.length})`],
+          ['profiles', `Saved Accounts (${accounts.length})`],
           ['ssh', `SSH Keys (${sshKeys.length})`],
-          ['oauth', 'GitHub / GitLab Import'],
+          ['oauth', 'Sign In / Import Token'],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -305,7 +305,7 @@ export default function AccountsView({
           {accounts.length === 0 ? (
             <div className="p-8 text-center space-y-3">
               <p className="text-xs text-app-muted">
-                No accounts saved yet. Auto-import from Git Config / GitHub CLI / SSH keys or add manually.
+                No accounts saved yet. Import existing accounts from your PC or add one manually.
               </p>
               <div className="flex justify-center gap-2">
                 <button onClick={handleAutoImportPC} disabled={busy} className="btn-primary">
@@ -326,10 +326,10 @@ export default function AccountsView({
                     <span className="pill-muted">{acc.provider}</span>
                     {acc.has_token ? (
                       <span className="pill-ok">
-                        <ShieldCheck className="w-3 h-3" /> HTTPS Token
+                        <ShieldCheck className="w-3 h-3" /> Token Saved
                       </span>
                     ) : (
-                      <span className="pill-warn">No PAT</span>
+                      <span className="pill-warn">No Token</span>
                     )}
                     {acc.ssh_key_id && <span className="pill-accent">SSH Linked</span>}
                   </div>
@@ -342,9 +342,9 @@ export default function AccountsView({
                   <button
                     onClick={() => onSwitchAccount(acc.name, hasActiveRepo ? 'local' : 'global')}
                     className="btn-secondary py-1.5"
-                    title={hasActiveRepo ? 'Bind this profile to active repository' : 'Apply globally (no active repository)'}
+                    title={hasActiveRepo ? 'Use this account in the active project' : 'Set as default account everywhere'}
                   >
-                    {hasActiveRepo ? 'Use in Repo' : 'Set Global'}
+                    {hasActiveRepo ? 'Use in Project' : 'Use Everywhere'}
                   </button>
                   <button
                     onClick={() => {
@@ -354,7 +354,7 @@ export default function AccountsView({
                     className="btn-secondary py-1.5"
                   >
                     <KeyRound className="w-3.5 h-3.5 text-emerald-500" />
-                    {acc.has_token ? 'Update PAT' : 'Store PAT'}
+                    {acc.has_token ? 'Update Token' : 'Add Token'}
                   </button>
                   {acc.has_token && (
                     <button
@@ -369,7 +369,7 @@ export default function AccountsView({
                       }}
                       className="btn-ghost"
                     >
-                      Clear PAT
+                      Remove Token
                     </button>
                   )}
                   {!acc.is_default && (
@@ -378,14 +378,14 @@ export default function AccountsView({
                         try {
                           await setDefaultAccount(acc.id);
                           await onRefresh();
-                          toast(`${acc.name} is now default`, 'success');
+                          toast(`${acc.name} is now your default account`, 'success');
                         } catch (err) {
                           toast(String(err), 'error');
                         }
                       }}
                       className="btn-ghost"
                     >
-                      Set Default
+                      Make Default
                     </button>
                   )}
                   <button onClick={() => openEdit(acc)} className="btn-ghost">
@@ -417,18 +417,18 @@ export default function AccountsView({
         <div className="space-y-4">
           <form onSubmit={handleGenerateSSH} className="surface p-4 flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-[200px]">
-              <label className="field-label">New Key Filename (~/.ssh/)</label>
+              <label className="field-label">New SSH Key Name (~/.ssh/)</label>
               <input required value={sshName} onChange={(e) => setSshName(e.target.value)} className="input font-mono" />
             </div>
             <div className="w-40">
-              <label className="field-label">Algorithm</label>
+              <label className="field-label">Key Type</label>
               <select value={sshType} onChange={(e) => setSshType(e.target.value as 'ed25519' | 'rsa')} className="select">
-                <option value="ed25519">Ed25519</option>
+                <option value="ed25519">Ed25519 (Recommended)</option>
                 <option value="rsa">RSA 4096</option>
               </select>
             </div>
             <button type="submit" disabled={busy} className="btn-primary">
-              Generate Key Pair
+              Create SSH Key
             </button>
             <button
               type="button"
@@ -443,7 +443,7 @@ export default function AccountsView({
               }}
               className="btn-secondary"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Scan ~/.ssh
+              <RefreshCw className="w-3.5 h-3.5" /> Find Existing Keys
             </button>
           </form>
 
@@ -501,13 +501,13 @@ export default function AccountsView({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="surface p-5 space-y-4">
             <div>
-              <h2 className="text-sm font-semibold text-app-text">GitHub Device Flow OAuth</h2>
+              <h2 className="text-sm font-semibold text-app-text">Sign In via Browser (GitHub)</h2>
               <p className="text-xs text-app-muted mt-1">
-                Sign in interactively via browser using an OAuth App Client ID with Device Flow enabled.
+                Sign in through your web browser using a GitHub App Client ID.
               </p>
             </div>
             <div>
-              <label className="field-label">GitHub OAuth App Client ID</label>
+              <label className="field-label">GitHub App Client ID</label>
               <input
                 value={clientID}
                 onChange={(e) => setClientID(e.target.value)}
@@ -518,7 +518,7 @@ export default function AccountsView({
 
             {!deviceResp ? (
               <button onClick={startDeviceFlow} disabled={busy} className="btn-primary w-full">
-                Start Device Flow
+                Start Browser Sign-In
               </button>
             ) : (
               <div className="p-4 rounded-md bg-app-input border border-app-border-strong text-center space-y-3">
@@ -556,13 +556,13 @@ export default function AccountsView({
 
           <form onSubmit={handlePATImport} className="surface p-5 space-y-4">
             <div>
-              <h2 className="text-sm font-semibold text-app-text">Quick Token Import (PAT)</h2>
+              <h2 className="text-sm font-semibold text-app-text">Import Using Access Token (PAT)</h2>
               <p className="text-xs text-app-muted mt-1">
-                Fetches your profile, verified emails, orgs, and stores the encrypted token in the vault.
+                Loads your name, verified emails, and organizations automatically and stores your token safely on this PC.
               </p>
             </div>
             <div>
-              <label className="field-label">Provider</label>
+              <label className="field-label">Platform</label>
               <select
                 value={patProvider}
                 onChange={(e) => setPatProvider(e.target.value as 'github' | 'gitlab')}
@@ -573,7 +573,7 @@ export default function AccountsView({
               </select>
             </div>
             <div>
-              <label className="field-label">Personal Access Token</label>
+              <label className="field-label">Access Token</label>
               <input
                 required
                 type="password"
@@ -584,26 +584,26 @@ export default function AccountsView({
               />
             </div>
             <button type="submit" disabled={busy} className="btn-primary w-full">
-              Import Accounts & Save Token
+              Import Account &amp; Save Token
             </button>
           </form>
         </div>
       )}
 
-      {/* Modal: Add/Edit Profile */}
+      {/* Modal: Add/Edit Account */}
       <Modal
         open={acctOpen}
         onClose={() => setAcctOpen(false)}
-        title={editing ? `Edit Profile: ${editing.name}` : 'Add Git Profile'}
+        title={editing ? `Edit Account: ${editing.name}` : 'Add Git Account'}
       >
         <form onSubmit={saveAccount} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="field-label">Profile Slug *</label>
+              <label className="field-label">Short Name *</label>
               <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="JahidGittu" className="input" />
             </div>
             <div>
-              <label className="field-label">Commit Author Name</label>
+              <label className="field-label">Name on Commits</label>
               <input value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="Jahid Hossen" className="input" />
             </div>
           </div>
@@ -613,13 +613,13 @@ export default function AccountsView({
               <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="jahid@example.com" className="input" />
             </div>
             <div>
-              <label className="field-label">Provider Username *</label>
+              <label className="field-label">GitHub / GitLab Username *</label>
               <input required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="JahidGittu" className="input" />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="field-label">Provider</label>
+              <label className="field-label">Platform</label>
               <select value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })} className="select">
                 <option value="github">GitHub</option>
                 <option value="gitlab">GitLab</option>
@@ -628,10 +628,10 @@ export default function AccountsView({
               </select>
             </div>
             <div>
-              <label className="field-label">Type</label>
+              <label className="field-label">Account Purpose</label>
               <select value={form.account_type} onChange={(e) => setForm({ ...form, account_type: e.target.value })} className="select">
                 <option value="personal">Personal</option>
-                <option value="work">Work / Org</option>
+                <option value="work">Work / Client</option>
                 <option value="shared">Shared</option>
               </select>
             </div>
@@ -643,7 +643,7 @@ export default function AccountsView({
               onChange={(e) => setForm({ ...form, ssh_key_id: e.target.value })}
               className="select font-mono"
             >
-              <option value="">None (HTTPS / system default)</option>
+              <option value="">None (Use HTTPS / Default)</option>
               {sshKeys.map((k) => (
                 <option key={k.id} value={k.id}>
                   {k.name} ({k.key_type})
@@ -653,38 +653,38 @@ export default function AccountsView({
           </div>
           {!editing && (
             <div>
-              <label className="field-label">HTTPS Personal Access Token (Optional)</label>
+              <label className="field-label">Access Token (Optional)</label>
               <input type="password" value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} placeholder="ghp_..." className="input font-mono" />
             </div>
           )}
           <label className="flex items-center gap-2 text-xs text-app-muted cursor-pointer">
             <input type="checkbox" checked={form.is_default} onChange={(e) => setForm({ ...form, is_default: e.target.checked })} />
-            <span>Set as default profile</span>
+            <span>Use as my default account</span>
           </label>
           <div className="flex justify-end gap-2 pt-2 border-t border-app-border">
             <button type="button" onClick={() => setAcctOpen(false)} className="btn-ghost">Cancel</button>
-            <button type="submit" disabled={busy} className="btn-primary">{editing ? 'Save Changes' : 'Create Profile'}</button>
+            <button type="submit" disabled={busy} className="btn-primary">{editing ? 'Save Changes' : 'Save Account'}</button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Store PAT */}
+      {/* Modal: Save Token */}
       <Modal
         open={Boolean(patAccount)}
         onClose={() => setPatAccount(null)}
-        title={`Store HTTPS Token: ${patAccount?.name || ''}`}
+        title={`Save Access Token: ${patAccount?.name || ''}`}
       >
         <form onSubmit={savePAT} className="space-y-4">
           <p className="text-xs text-app-muted">
-            Token is encrypted using AES-256-GCM + PBKDF2-SHA256 and supplied cleanly by <code className="font-mono">!gitm credential</code> whenever pushing from repositories bound to this profile.
+            Saved safely on your device and used automatically whenever you push from projects linked to this account.
           </p>
           <div>
-            <label className="field-label">Personal Access Token</label>
+            <label className="field-label">Access Token (PAT)</label>
             <input required type="password" value={patToken} onChange={(e) => setPatToken(e.target.value)} placeholder="ghp_..." className="input font-mono" />
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setPatAccount(null)} className="btn-ghost">Cancel</button>
-            <button type="submit" disabled={busy} className="btn-primary">Encrypt & Save</button>
+            <button type="submit" disabled={busy} className="btn-primary">Save Token</button>
           </div>
         </form>
       </Modal>

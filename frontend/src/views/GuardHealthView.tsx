@@ -89,10 +89,10 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
         <div>
           <h1 className="text-lg font-semibold text-app-text tracking-tight">
-            Security Guard, System Health &amp; Vault Backup
+            Commit Blocker, Health Check &amp; Backup
           </h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Block wrong-author commits globally, inspect Git/PATH health checks, and create encrypted vault backups for PC migration.
+            Block wrong-email commits everywhere, check your setup health, and save a backup for moving to a new computer.
           </p>
         </div>
         <button onClick={loadAll} disabled={loading} className="btn-secondary shrink-0">
@@ -108,14 +108,14 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
-                Global Pre-Commit Identity Guard
+                Wrong-Email Commit Blocker
               </span>
               <span className={hookStatus?.globalInstalled ? 'pill-ok' : 'pill-warn'}>
                 {hookStatus?.globalInstalled ? 'Active' : 'Off'}
               </span>
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Automatically checks <code className="font-mono">user.email</code> before every Git commit across all repositories and blocks accidental wrong-identity commits.
+              Automatically checks <code className="font-mono">user.email</code> before every Git commit across all your projects and stops commits with the wrong email.
             </p>
           </div>
           <div className="flex items-center justify-between gap-2 pt-1">
@@ -126,8 +126,8 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                   else await installHook('global', '');
                   toast(
                     hookStatus?.globalInstalled
-                      ? 'Global pre-commit guard disabled'
-                      : 'Global pre-commit guard activated',
+                      ? 'Wrong-email commit blocker turned off'
+                      : 'Wrong-email commit blocker turned on',
                     'success'
                   );
                   await loadAll();
@@ -138,7 +138,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
               }}
               className={hookStatus?.globalInstalled ? 'btn-danger' : 'btn-primary'}
             >
-              {hookStatus?.globalInstalled ? 'Disable Global Guard' : 'Enable Global Guard'}
+              {hookStatus?.globalInstalled ? 'Turn Off Blocker' : 'Turn On Blocker'}
             </button>
             <span className="text-[10px] font-mono text-app-dim">gitm hook install --global</span>
           </div>
@@ -147,7 +147,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
         <div className="surface p-5 space-y-3 flex flex-col justify-between">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text">Environment Health Score</span>
+              <span className="text-xs font-semibold text-app-text">Setup Checkup</span>
               {loading && diags.length === 0 ? (
                 <span className="pill-muted">Checking...</span>
               ) : (
@@ -158,10 +158,10 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
               {loading && diags.length === 0
-                ? 'Inspecting Git binaries, credential isolation, CLI PATH, and database health...'
+                ? 'Checking Git, separate push logins, terminal commands, and saved data...'
                 : fixable.length === 0
-                ? 'All Git binaries, credential isolation, CLI PATH, and encrypted database checks are healthy.'
-                : `${fixable.length} issue(s) can be automatically repaired cleanly.`}
+                ? 'Git, separate push logins, terminal command, and saved data all look good.'
+                : `${fixable.length} item(s) can be fixed automatically with one click.`}
             </p>
           </div>
           <div className="flex items-center justify-between gap-2 pt-1">
@@ -188,14 +188,14 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
       <div className="surface overflow-hidden">
         <div className="px-4 py-3 border-b border-app-border flex items-center justify-between">
           <span className="text-xs font-semibold text-app-text">
-            System Diagnostics ({diags.length} checks)
+            Setup Checks ({diags.length})
           </span>
           <span className="text-[11px] font-mono text-app-dim">gitm doctor</span>
         </div>
 
         <div className="divide-y divide-app-border">
           {diags.length === 0 ? (
-            <div className="p-6 text-center text-xs text-app-dim">Running diagnostics...</div>
+            <div className="p-6 text-center text-xs text-app-dim">Checking your setup...</div>
           ) : (
             diags.map((d) => {
               const Icon =
@@ -256,22 +256,22 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
             <h2 className="text-sm font-semibold text-app-text">
-              Encrypted Vault Backup &amp; Machine Migration
+              Save &amp; Restore Backup (New PC)
             </h2>
             <p className="text-xs text-app-muted mt-0.5">
-              Export accounts, encrypted PATs, SSH keys, folder rules &amp; URL patterns into a single PBKDF2 / AES-256-GCM archive when moving computers.
+              Save your accounts, access tokens, SSH keys, and folder rules into one password-protected backup file for moving to another computer.
             </p>
           </div>
           <span className="text-[10px] font-mono text-app-dim">gitm backup / restore</span>
         </div>
 
         <div>
-          <label className="field-label">Encryption / Decryption Passphrase</label>
+          <label className="field-label">Backup Password</label>
           <input
             type="password"
             value={backupPass}
             onChange={(e) => setBackupPass(e.target.value)}
-            placeholder="Passphrase for .gmv2 encrypted backup file"
+            placeholder="Password to lock/unlock your .gmv2 backup file"
             className="input font-mono"
           />
         </div>
@@ -294,7 +294,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
             }}
             className="btn-primary"
           >
-            <Download className="w-3.5 h-3.5" /> Export Encrypted Backup
+            <Download className="w-3.5 h-3.5" /> Save Backup File
           </button>
           <button
             disabled={busy}
@@ -314,7 +314,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
             }}
             className="btn-secondary"
           >
-            <Upload className="w-3.5 h-3.5" /> Restore From Backup
+            <Upload className="w-3.5 h-3.5" /> Restore Backup
           </button>
         </div>
       </div>
@@ -322,20 +322,20 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
       {/* Wipe Device Vault */}
       <div className="surface p-5 border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="text-xs font-semibold text-red-500">Wipe GitMultiverse Vault From Device</div>
+          <div className="text-xs font-semibold text-red-500">Clear All Saved App Data</div>
           <p className="text-xs text-app-muted mt-0.5">
-            Clears accounts, encrypted PATs, SSH entries, and cached OS logins without touching your repositories or source code.
+            Removes saved accounts, tokens, SSH entries, and cached Windows logins from this app without touching your projects or code.
           </p>
         </div>
         <button onClick={() => setWipeOpen(true)} className="btn-danger shrink-0">
-          <Trash2 className="w-3.5 h-3.5" /> Wipe Device Vault
+          <Trash2 className="w-3.5 h-3.5" /> Clear App Data
         </button>
       </div>
 
-      <Modal open={wipeOpen} onClose={() => setWipeOpen(false)} title="Confirm Device Reset">
+      <Modal open={wipeOpen} onClose={() => setWipeOpen(false)} title="Confirm Clear App Data">
         <div className="space-y-3">
           <p className="text-xs text-app-muted">
-            Type <strong className="font-mono text-red-500">DELETE</strong> to confirm removing all GitMultiverse vault profiles &amp; cached logins. Local Git repositories remain untouched.
+            Type <strong className="font-mono text-red-500">DELETE</strong> to confirm removing all saved accounts and logins from GitMultiverse. Your code and project folders will stay untouched.
           </p>
           <input value={wipeConfirm} onChange={(e) => setWipeConfirm(e.target.value)} placeholder="Type DELETE" className="input font-mono" />
           <div className="flex justify-end gap-2 pt-2">
@@ -355,7 +355,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
               }}
               className="btn-danger"
             >
-              Permanently Wipe
+              Delete Everything Saved
             </button>
           </div>
         </div>

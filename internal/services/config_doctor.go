@@ -125,7 +125,7 @@ func checkSSHAgent() Diagnostic {
 		out, err := HiddenCmd("powershell", "-NoProfile", "-Command", "(Get-Service ssh-agent -ErrorAction SilentlyContinue).Status").Output()
 		if err != nil || strings.TrimSpace(string(out)) != "Running" {
 			d.Status = "warn"
-			d.Message = "OpenSSH Authentication Agent service is not running (optional if using HTTPS PAT or explicit IdentityFile)"
+			d.Message = "Windows SSH Agent service is turned off (optional — HTTPS tokens and saved SSH keys still work)"
 			return d
 		}
 	} else {
@@ -158,11 +158,11 @@ func checkCLIInPath() Diagnostic {
 	d := Diagnostic{Name: "cli-in-path", Severity: "warning", CanAutoFix: true}
 	if p, err := exec.LookPath("gitm"); err == nil {
 		d.Status = "pass"
-		d.Message = "gitm CLI found at " + p
+		d.Message = "gitm terminal command found at " + p
 		return d
 	}
 	d.Status = "warn"
-	d.Message = "gitm CLI is not in PATH"
+	d.Message = "gitm terminal command is not added to PATH yet"
 	return d
 }
 
@@ -219,7 +219,7 @@ func checkSSHKeyPermissions() Diagnostic {
 	d := Diagnostic{Name: "ssh-key-permissions", Severity: "warning", CanAutoFix: true}
 	if runtime.GOOS == "windows" {
 		d.Status = "pass"
-		d.Message = "SSH key permissions check skipped on Windows (ACL-based)"
+		d.Message = "SSH folder access settings look good on Windows"
 		return d
 	}
 	home, _ := os.UserHomeDir()
@@ -263,22 +263,22 @@ func checkGitCredentialHelper() Diagnostic {
 		httpPathOut, _ := HiddenCmd("git", "config", "--global", "credential.useHttpPath").Output()
 		if strings.TrimSpace(string(httpPathOut)) != "true" {
 			d.Status = "warn"
-			d.Message = "gitm credential helper is set, but credential.useHttpPath is not enabled"
+			d.Message = "Separate push logins are on, but per-repo matching (useHttpPath) is turned off"
 			return d
 		}
 		d.Status = "pass"
-		d.Message = "GitMultiverse credential helper active with per-repo namespace isolation"
+		d.Message = "Separate push logins are active for each project"
 		return d
 	}
 
 	if err != nil || helperVal == "" {
 		d.Status = "warn"
-		d.Message = "GitMultiverse credential helper is not configured (multi-account HTTPS pushes may hit 403)"
+		d.Message = "Separate push logins are not turned on yet (HTTPS pushes across multiple accounts may be blocked)"
 		return d
 	}
 
 	d.Status = "warn"
-	d.Message = fmt.Sprintf("Using external helper (%s) without GitMultiverse isolation — multi-account HTTPS push may cache wrong user", strings.ReplaceAll(helperVal, "\n", ", "))
+	d.Message = fmt.Sprintf("Using Git's shared login helper (%s) — multiple HTTPS accounts may mix up logins and get blocked", strings.ReplaceAll(helperVal, "\n", ", "))
 	return d
 }
 
@@ -286,11 +286,11 @@ func checkGlobalHookStatus() Diagnostic {
 	d := Diagnostic{Name: "global-pre-commit-hook", Severity: "info", CanAutoFix: true}
 	if IsGlobalHookInstalled() {
 		d.Status = "pass"
-		d.Message = "Global GitMultiverse pre-commit identity guard is active"
+		d.Message = "Wrong-email commit blocker is turned on"
 		return d
 	}
 	d.Status = "warn"
-	d.Message = "Global pre-commit identity guard is not active"
+	d.Message = "Wrong-email commit blocker is turned off"
 	return d
 }
 

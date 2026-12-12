@@ -25,7 +25,7 @@ export function humanizeError(rawInput: unknown): string {
     lower.includes('logon failed') ||
     lower.includes('bad credentials')
   ) {
-    return 'Login rejected: Your Personal Access Token (PAT) or saved password is invalid or expired. Update it in Accounts & SSH.';
+    return 'Login rejected: Your Access Token (PAT) or saved password is invalid or expired. Update it in Accounts & Logins.';
   }
 
   if (lower.includes('repository not found') || lower.includes('404')) {
@@ -33,23 +33,23 @@ export function humanizeError(rawInput: unknown): string {
   }
 
   if (lower.includes('permission denied (publickey)') || lower.includes('publickey')) {
-    return 'SSH key rejected: OpenSSH could not match a valid SSH key to this Git host. Check your SSH keys in Accounts & SSH.';
+    return 'SSH key rejected: OpenSSH could not match a valid SSH key to this Git host. Check your SSH keys in Accounts & Logins.';
   }
 
   if (lower.includes('author identity unknown') || lower.includes('please tell me who you are')) {
-    return 'Missing commit author: Configure your Git name and email (select a profile and apply to repo or globally).';
+    return 'Missing commit author: Choose your Git name and email (pick an account and apply it to this project or everywhere).';
   }
 
   if (lower.includes('non-fast-forward') || lower.includes('fetch first') || lower.includes('[rejected]')) {
-    return 'Push rejected because the remote branch has newer commits. Pull or rebase remote changes first, then push again.';
+    return 'Push rejected because GitHub has newer commits you do not have yet. Pull changes first, then push again.';
   }
 
   if (lower.includes('gitmultiverse') && (lower.includes('pre-commit') || lower.includes('blocked commit'))) {
-    return 'Blocked by Pre-Commit Safety Guard: Your active Git email does not match this repository profile.';
+    return 'Blocked by Wrong-Email Commit Blocker: Your active Git email does not match this project.';
   }
 
   if (lower.includes('exit status 128') || lower.includes('not a git repository')) {
-    return 'Not a Git repository: This folder does not contain a valid .git directory or has broken Git configuration.';
+    return 'Not a Git repository: This folder does not contain a valid .git folder or has broken Git settings.';
   }
 
   if (

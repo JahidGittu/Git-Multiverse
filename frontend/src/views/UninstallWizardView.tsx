@@ -224,9 +224,9 @@ export default function UninstallWizardView() {
                 </span>
               </div>
               <div className="grid grid-cols-[110px_1fr] gap-2">
-                <span className="font-medium text-[#1A1A1A]">Integrations:</span>
+                <span className="font-medium text-[#1A1A1A]">Also removes:</span>
                 <span className="text-[#444444]">
-                  Shortcuts, PATH entries, Apps &amp; Features entry, hooks &amp; !gitm credential helper
+                  Shortcuts, terminal command (PATH), Apps &amp; Features entry, and Git helpers
                 </span>
               </div>
             </div>
@@ -282,7 +282,7 @@ export default function UninstallWizardView() {
             ) : (
               <div className="space-y-2">
                 <p className="text-[12px] text-[#1A1A1A]">
-                  Uninstallation completed. Locked paths scheduled for post-exit removal:
+                  Uninstall finished. Remaining files will be cleaned up automatically after you click Finish:
                 </p>
                 <div className="bg-white border border-[#ADADAD] p-2.5 font-mono text-[11px] text-[#333333] space-y-1 break-all">
                   {remainingPaths.map((p) => (

@@ -286,7 +286,7 @@ export default function WorkspaceView({
             {issues.length > 0 ? (
               <span className="pill-warn">
                 <ShieldAlert className="w-3 h-3" />
-                {issues.length} Issue{issues.length > 1 ? 's' : ''} Detected
+                {issues.length} Need{issues.length > 1 ? '' : 's'} Attention
               </span>
             ) : (
               <span className="pill-ok">
@@ -363,23 +363,23 @@ export default function WorkspaceView({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold text-app-text">
-                Complete Workspace Protection
+                Finish Safety Setup
               </div>
               <p className="text-[11px] text-app-muted mt-0.5">
-                Activate these three safeguards so wrong-account commits and HTTP 403 collisions never happen again.
+                Turn on these 3 steps so wrong commit emails and blocked pushes never happen again.
               </p>
             </div>
             <button onClick={() => onNavigate('guard')} className="text-[11px] text-app-accent-soft hover:underline shrink-0">
-              Open Guard &amp; Health →
+              Open Safety &amp; Backup →
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">1. Account Profiles</div>
+                <div className="text-[11px] font-medium text-app-text truncate">1. Saved Accounts</div>
                 <div className="text-[10px] text-app-dim truncate">
-                  {accounts.length > 0 ? `${accounts.length} profile(s) active` : 'Import from Git / gh / SSH'}
+                  {accounts.length > 0 ? `${accounts.length} account(s) ready` : 'Import from PC / GitHub / SSH'}
                 </div>
               </div>
               {accounts.length > 0 ? (
@@ -393,9 +393,9 @@ export default function WorkspaceView({
 
             <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">2. Push Token Isolation</div>
+                <div className="text-[11px] font-medium text-app-text truncate">2. Separate Push Logins</div>
                 <div className="text-[10px] text-app-dim truncate">
-                  {credIsolated ? '!gitm credential / SSH active' : 'Prevent 403 collisions'}
+                  {credIsolated ? 'Separate login helper on' : 'Stop wrong-account push blocks'}
                 </div>
               </div>
               {credIsolated ? (
@@ -409,16 +409,16 @@ export default function WorkspaceView({
                   }
                   className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
                 >
-                  {activeAcctChoice ? 'Enable' : 'Add Acct'}
+                  {activeAcctChoice ? 'Turn On' : 'Add Acct'}
                 </button>
               )}
             </div>
 
             <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">3. Global Email Guard</div>
+                <div className="text-[11px] font-medium text-app-text truncate">3. Wrong-Email Blocker</div>
                 <div className="text-[10px] text-app-dim truncate">
-                  {globalHookOn ? 'Blocks wrong-author commits' : 'Pre-commit safety hook'}
+                  {globalHookOn ? 'Checks email before every commit' : 'Stop wrong-email commits'}
                 </div>
               </div>
               {globalHookOn ? (
@@ -430,7 +430,7 @@ export default function WorkspaceView({
                     setHookBusy(true);
                     try {
                       await installHook('global', '');
-                      toast('Enabled Global Pre-Commit Identity Guard', 'success');
+                      toast('Turned on Wrong-Email Commit Blocker', 'success');
                       onRefresh();
                     } catch (err) {
                       toast(String(err), 'error');
@@ -440,7 +440,7 @@ export default function WorkspaceView({
                   }}
                   className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
                 >
-                  Enable
+                  Turn On
                 </button>
               )}
             </div>
@@ -455,10 +455,10 @@ export default function WorkspaceView({
             <Sparkles className="w-4 h-4 text-app-accent-soft shrink-0 mt-0.5" />
             <div>
               <div className="text-xs font-semibold text-app-text">
-                CLI (<code className="font-mono">gitm</code>) is not yet registered in user PATH
+                Add <code className="font-mono">gitm</code> command to your terminal
               </div>
               <p className="text-[11px] text-app-muted mt-0.5">
-                Register <code className="font-mono">gitm</code> and shortcuts cleanly with zero Admin prompts.
+                Add <code className="font-mono">gitm</code> and shortcuts cleanly with zero Admin popups.
               </p>
             </div>
           </div>
@@ -485,20 +485,20 @@ export default function WorkspaceView({
 
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Push Auth Safety</span>
+            <span>Push Login Safety</span>
             <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-              {credIsolated ? 'Isolated' : 'Shared Login'}
+              {credIsolated ? 'Protected' : 'Shared Login'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
             {remotes[0]?.protocol === 'ssh'
-              ? 'SSH Key Isolated'
+              ? 'Separate SSH Key'
               : credIsolated
-              ? 'Per-Repo Token (!gitm)'
+              ? 'Separate Repo Login'
               : 'Shared Windows Login'}
           </div>
           <div className="text-[11px] text-app-muted truncate">
-            {credIsolated ? 'Protected against token mix-ups' : 'Use Isolate Push Auth below'}
+            {credIsolated ? 'Safe from account mix-ups' : 'Click Fix Push Login below'}
           </div>
         </div>
 
@@ -507,16 +507,16 @@ export default function WorkspaceView({
           disabled={hookBusy}
           onClick={handleToggleRepoOrGlobalHook}
           className="surface p-3 space-y-1.5 text-left hover:border-app-border-strong transition-colors cursor-pointer"
-          title="Click to toggle Pre-Commit Identity Guard"
+          title="Click to turn the Wrong-Email Blocker on or off"
         >
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Pre-Commit Guard</span>
+            <span>Commit Blocker</span>
             <span className={hookProtected ? 'pill-ok' : 'pill-muted'}>
-              {hookProtected ? 'Active' : 'Off'}
+              {hookProtected ? 'On' : 'Off'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
-            {repoHookOn ? 'Repo Guard Active' : globalHookOn ? 'Global Guard Active' : 'Click to Enable'}
+            {repoHookOn ? 'On for This Repo' : globalHookOn ? 'On Everywhere' : 'Click to Turn On'}
           </div>
           <div className="text-[11px] text-app-muted truncate">
             {hookProtected ? 'Blocks wrong commit emails' : 'Protect against wrong emails'}
@@ -525,13 +525,13 @@ export default function WorkspaceView({
 
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Commit History</span>
+            <span>Recent Commits</span>
             {alertCommitCount > 0 ? (
-              <span className="pill-warn">{alertCommitCount} Unpushed</span>
+              <span className="pill-warn">{alertCommitCount} Need Fix</span>
             ) : remoteMismatchIssue ? (
-              <span className="pill-warn">Wrong Profile</span>
+              <span className="pill-warn">Wrong Account</span>
             ) : (
-              <span className="pill-ok">Clean</span>
+              <span className="pill-ok">Good</span>
             )}
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
@@ -542,7 +542,7 @@ export default function WorkspaceView({
               : `${commits.length} Commit${commits.length === 1 ? '' : 's'} Clean`}
           </div>
           <div className="text-[11px] text-app-muted truncate">
-            {remoteMismatchIssue ? 'Active author differs from remote' : 'Reword or fix unpushed commits'}
+            {remoteMismatchIssue ? 'Current email does not match repo' : 'Edit message or fix author before push'}
           </div>
         </div>
       </div>
@@ -555,7 +555,7 @@ export default function WorkspaceView({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-app-accent-soft" />
-                Switch Commit Identity
+                Switch Commit Account
               </div>
               <button onClick={() => onNavigate('accounts')} className="text-[11px] text-app-accent-soft hover:underline">
                 Manage Accounts →
@@ -565,7 +565,7 @@ export default function WorkspaceView({
             <div className="p-3 rounded-md bg-app-input border border-app-border">
               <div className="flex items-center justify-between text-[11px] text-app-dim">
                 <span>Currently committing as</span>
-                <span>{emailScopeLabel} scope</span>
+                <span>{emailScopeLabel} rule</span>
               </div>
               <div className="text-xs font-semibold text-app-text mt-1 truncate">
                 {inspection?.effectiveName || stats?.activeAccount || 'Not configured'}
@@ -594,20 +594,20 @@ export default function WorkspaceView({
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'local')}
                   className="btn-primary"
                 >
-                  Apply to This Repo
+                  Use in This Project
                 </button>
                 <button
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'global')}
                   className="btn-secondary"
                 >
-                  Apply Globally
+                  Use Everywhere
                 </button>
                 <button
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'dir')}
                   className="btn-secondary"
-                  title="Bind this profile automatically for all repos in this folder tree"
+                  title="Always use this account for all projects inside this parent folder"
                 >
-                  Save Folder Rule
+                  Always for This Folder
                 </button>
               </div>
             </div>
@@ -629,7 +629,7 @@ export default function WorkspaceView({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-500" />
-                Push Login &amp; Error Rescue
+                Push Login &amp; Error Fix
               </div>
               <span className="text-[10px] font-mono text-app-dim">gitm rescue</span>
             </div>
@@ -637,14 +637,14 @@ export default function WorkspaceView({
             <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
               <div className="text-xs font-medium text-app-text">
                 {credIsolated
-                  ? 'Push credentials are isolated for this project.'
-                  : 'Push may be blocked if cached Windows credentials belong to another account.'}
+                  ? 'Separate push logins are set up for this project.'
+                  : 'Push may fail if Windows holds a saved login from another account.'}
               </div>
               <div className="text-[11px] text-app-muted">
                 {remotes.length > 0
                   ? `Remote: ${remotes[0].protocol.toUpperCase()} · ${remotes[0].owner ? `@${remotes[0].owner}` : remotes[0].host}`
-                  : 'No Git remote configured yet.'}
-                {osCached.length > 0 ? ` · ${osCached.length} OS cached host(s)` : ''}
+                  : 'No remote URL set yet.'}
+                {osCached.length > 0 ? ` · ${osCached.length} saved Windows login(s)` : ''}
               </div>
             </div>
           </div>
@@ -662,7 +662,7 @@ export default function WorkspaceView({
                   className="btn-primary"
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                  Isolate Push Auth
+                  Fix Push Login
                 </button>
               )}
               <button
@@ -670,14 +670,14 @@ export default function WorkspaceView({
                 onClick={() => setPasteOpen((v) => !v)}
                 className="btn-secondary"
               >
-                {pasteOpen ? 'Hide Error Box' : 'Diagnose Git Error'}
+                {pasteOpen ? 'Hide Error Box' : 'Fix Git Error'}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('rules')}
                 className="btn-ghost text-app-accent-soft"
               >
-                Auto-Rules →
+                Auto-Switch Rules →
               </button>
             </div>
 
@@ -687,12 +687,12 @@ export default function WorkspaceView({
                   rows={2}
                   value={errText}
                   onChange={(e) => setErrText(e.target.value)}
-                  placeholder="Paste terminal error (e.g. remote: Permission to user/repo.git denied to other-user, HTTP 403)..."
+                  placeholder="Paste the error printed in terminal (e.g. Permission denied, Authentication failed, SSH error)..."
                   className="input font-mono resize-none"
                 />
                 <div className="flex justify-end">
                   <button type="submit" disabled={analyzing || !errText.trim()} className="btn-primary">
-                    {analyzing ? 'Diagnosing...' : 'Diagnose & Fix'}
+                    {analyzing ? 'Checking...' : "Check What's Wrong"}
                   </button>
                 </div>
               </form>
@@ -706,24 +706,24 @@ export default function WorkspaceView({
         <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <GitCommitHorizontal className="w-4 h-4 text-app-muted" />
-            <span className="text-xs font-semibold text-app-text">Recent Commits &amp; Author Check</span>
+            <span className="text-xs font-semibold text-app-text">Recent Commits &amp; Email Check</span>
             {alertCommitCount > 0 ? (
               <span className="pill-warn">{alertCommitCount} Unpushed Issue{alertCommitCount > 1 ? 's' : ''}</span>
             ) : remoteMismatchIssue && expectedRemoteAcct ? (
               <span className="pill-warn">Repo expects {expectedRemoteAcct}</span>
             ) : (
-              commits.length > 0 && <span className="pill-ok">Authors Match</span>
+              commits.length > 0 && <span className="pill-ok">Emails Match</span>
             )}
           </div>
           <div className="flex items-center gap-1.5">
             {unpushedMismatched.length > 0 && (
               <button onClick={fixAllUnpushed} disabled={commitsLoading} className="btn-primary py-1 text-[11px]">
-                Fix Unpushed Authors
+                Fix Unpushed Emails
               </button>
             )}
             <button onClick={() => setBulkOpen(true)} className="btn-secondary py-1 text-[11px]">
               <UserCog className="w-3 h-3" />
-              Bulk Reauthor
+              Fix Multiple Commits
             </button>
           </div>
         </div>
@@ -774,7 +774,7 @@ export default function WorkspaceView({
                       className="btn-ghost py-1 text-[11px]"
                     >
                       <Edit3 className="w-3 h-3" />
-                      Reword
+                      Edit Message
                     </button>
                     <button
                       onClick={() => {
@@ -784,7 +784,7 @@ export default function WorkspaceView({
                       }}
                       className="btn-secondary py-1 px-2.5 text-[11px]"
                     >
-                      Reauthor
+                      Change Author
                     </button>
                   </div>
                 </div>
@@ -803,9 +803,9 @@ export default function WorkspaceView({
         >
           <div className="flex items-center gap-2 text-xs font-medium text-app-text">
             {advancedOpen ? <ChevronDown className="w-4 h-4 text-app-muted" /> : <ChevronRight className="w-4 h-4 text-app-muted" />}
-            <span>Git Config Precedence Waterfall &amp; Remotes</span>
+            <span>Technical Details: Remotes &amp; Git Settings Order</span>
             <span className="text-[11px] font-normal text-app-dim hidden sm:inline">
-              (local → includeIf → global overrides)
+              (this folder → folder rule → global)
             </span>
           </div>
           <span className="text-[11px] font-mono text-app-dim shrink-0">
@@ -838,7 +838,7 @@ export default function WorkspaceView({
                           }
                           className="btn-secondary py-1 text-[11px]"
                         >
-                          Switch to SSH Alias
+                          Switch Remote to SSH
                         </button>
                       )}
                     </div>
@@ -849,7 +849,7 @@ export default function WorkspaceView({
 
             <div className="space-y-2">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-app-dim">
-                Git Config Precedence
+                Active Git Settings (In Priority Order)
               </div>
               <div className="divide-y divide-app-border border border-app-border rounded-md">
                 {waterfall.length === 0 ? (
@@ -892,7 +892,7 @@ export default function WorkspaceView({
       <Modal
         open={Boolean(rewordTarget)}
         onClose={() => setRewordTarget(null)}
-        title={`Reword ${rewordTarget?.shortHash || ''}`}
+        title={`Edit Commit Message (${rewordTarget?.shortHash || ''})`}
       >
         <form
           onSubmit={async (e) => {
@@ -930,7 +930,7 @@ export default function WorkspaceView({
       <Modal
         open={Boolean(reauthorTarget)}
         onClose={() => setReauthorTarget(null)}
-        title={`Reauthor ${reauthorTarget?.shortHash || ''}`}
+        title={`Change Commit Author (${reauthorTarget?.shortHash || ''})`}
       >
         <form
           onSubmit={async (e) => {
@@ -966,7 +966,7 @@ export default function WorkspaceView({
         </form>
       </Modal>
 
-      <Modal open={bulkOpen} onClose={() => setBulkOpen(false)} title="Bulk Reauthor Commits">
+      <Modal open={bulkOpen} onClose={() => setBulkOpen(false)} title="Fix Multiple Commits at Once">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -974,7 +974,7 @@ export default function WorkspaceView({
             if (!acc) return;
             try {
               const res = await bulkReauthor(effectiveRepo, oldEmail.trim(), acc.display_name || acc.name, acc.email, forcePushed);
-              toast(`Reauthored ${res.commitsChanged} commit(s)`, 'success');
+              toast(`Updated ${res.commitsChanged} commit(s)`, 'success');
               setBulkOpen(false);
               await loadCommits(effectiveRepo);
             } catch (err) {
@@ -984,11 +984,11 @@ export default function WorkspaceView({
           className="space-y-3"
         >
           <div>
-            <label className="field-label">Old Email Filter (leave empty for all commits)</label>
+            <label className="field-label">Only Fix This Old Email (leave empty for all commits)</label>
             <input value={oldEmail} onChange={(e) => setOldEmail(e.target.value)} placeholder="your.email@example.com" className="input font-mono" />
           </div>
           <div>
-            <label className="field-label">Target Profile</label>
+            <label className="field-label">Update To This Account</label>
             <select value={bulkAcct} onChange={(e) => setBulkAcct(e.target.value)} className="select">
               {accounts.map((a) => (
                 <option key={a.id} value={a.name}>
@@ -999,14 +999,14 @@ export default function WorkspaceView({
           </div>
           <label className="flex items-center gap-2 text-xs text-app-muted cursor-pointer">
             <input type="checkbox" checked={forcePushed} onChange={(e) => setForcePushed(e.target.checked)} />
-            <span>Include pushed commits (requires force push)</span>
+            <span>Also update commits already pushed (requires force push)</span>
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setBulkOpen(false)} className="btn-ghost">
               Cancel
             </button>
             <button type="submit" className="btn-primary">
-              Rewrite Commits
+              Update Commits
             </button>
           </div>
         </form>

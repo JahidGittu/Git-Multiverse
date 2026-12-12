@@ -204,12 +204,12 @@ export default function App() {
 
 const NAV_ITEMS: { id: NavPage; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Control Center', icon: LayoutDashboard },
-  { id: 'workspace', label: 'Project Inspector', icon: GitBranch },
-  { id: 'accounts', label: 'Accounts & SSH', icon: KeyRound },
-  { id: 'repos', label: 'Clone & Safe Init', icon: FolderPlus },
-  { id: 'rules', label: 'Auto-Rules', icon: GitFork },
-  { id: 'guard', label: 'Guard & Backup', icon: ShieldCheck },
-  { id: 'system', label: 'CLI & Settings', icon: Terminal },
+  { id: 'workspace', label: 'Project Details', icon: GitBranch },
+  { id: 'accounts', label: 'Accounts & Logins', icon: KeyRound },
+  { id: 'repos', label: 'Clone & New Project', icon: FolderPlus },
+  { id: 'rules', label: 'Auto-Switch Rules', icon: GitFork },
+  { id: 'guard', label: 'Safety & Backup', icon: ShieldCheck },
+  { id: 'system', label: 'Settings & CLI', icon: Terminal },
 ];
 
 function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
@@ -522,27 +522,27 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
   const commandItems = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
-      { id: 'nav-overview', group: 'Navigate', label: 'Control Center (PC Health, Warnings & Tools)', kind: 'view', run: () => setPage('overview') },
-      { id: 'nav-workspace', group: 'Navigate', label: 'Project Inspector (Identity, 403 & Commits)', kind: 'view', run: () => setPage('workspace') },
-      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts, SSH Keys & OAuth', kind: 'view', run: () => setPage('accounts') },
-      { id: 'nav-repos', group: 'Navigate', label: 'Smart Clone & Safe Git Init', kind: 'repo', run: () => setPage('repos') },
-      { id: 'nav-rules', group: 'Navigate', label: 'Auto-Rules (Folder includeIf & URL Matching)', kind: 'repo', run: () => setPage('rules') },
-      { id: 'nav-guard', group: 'Navigate', label: 'Guard, System Doctor & Vault Backup', kind: 'rescue', run: () => setPage('guard') },
-      { id: 'nav-system', group: 'Navigate', label: 'Settings, Theme & gitm CLI Reference', kind: 'view', run: () => setPage('system') },
-      { id: 'act-open', group: 'Action', label: 'Open Local Repository Folder...', kind: 'repo', run: handleBrowseRepo },
-      { id: 'act-import', group: 'Action', label: 'Auto-Import Git Accounts from PC', kind: 'switch', run: handleImportFromPC },
+      { id: 'nav-overview', group: 'Navigate', label: 'Control Center (Overview & Quick Fixes)', kind: 'view', run: () => setPage('overview') },
+      { id: 'nav-workspace', group: 'Navigate', label: 'Project Details (Email, Login & Commits)', kind: 'view', run: () => setPage('workspace') },
+      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts, Tokens & SSH Keys', kind: 'view', run: () => setPage('accounts') },
+      { id: 'nav-repos', group: 'Navigate', label: 'Clone & Create New Project', kind: 'repo', run: () => setPage('repos') },
+      { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (By Folder & URL)', kind: 'repo', run: () => setPage('rules') },
+      { id: 'nav-guard', group: 'Navigate', label: 'Commit Blocker, Checkup & Backup', kind: 'rescue', run: () => setPage('guard') },
+      { id: 'nav-system', group: 'Navigate', label: 'Settings, Theme & Terminal Commands', kind: 'view', run: () => setPage('system') },
+      { id: 'act-open', group: 'Action', label: 'Open Project Folder...', kind: 'repo', run: handleBrowseRepo },
+      { id: 'act-import', group: 'Action', label: 'Find & Import Accounts from PC', kind: 'switch', run: handleImportFromPC },
       {
         id: 'view-theme',
         group: 'Appearance',
-        label: theme === 'dark' ? 'Switch to Clean Daylight (Light Theme)' : 'Switch to Midnight Slate (Dark Theme)',
+        label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
         kind: 'view',
         run: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
       },
       { id: 'view-zoom-in', group: 'View', label: 'Zoom In (Ctrl + =)', kind: 'view', run: zoomIn },
       { id: 'view-zoom-out', group: 'View', label: 'Zoom Out (Ctrl + -)', kind: 'view', run: zoomOut },
       { id: 'view-zoom-reset', group: 'View', label: 'Reset Zoom to 100% (Ctrl + 0)', kind: 'view', run: zoomReset },
-      { id: 'view-sidebar', group: 'View', label: 'Toggle Explorer Sidebar (Ctrl + B)', kind: 'view', run: () => setExplorerOpen((v) => !v) },
-      { id: 'view-output', group: 'View', label: 'Toggle Output Panel (Ctrl + J)', kind: 'view', run: () => setDrawerOpen((v) => !v) },
+      { id: 'view-sidebar', group: 'View', label: 'Show / Hide Left Sidebar (Ctrl + B)', kind: 'view', run: () => setExplorerOpen((v) => !v) },
+      { id: 'view-output', group: 'View', label: 'Show / Hide Activity Panel (Ctrl + J)', kind: 'view', run: () => setDrawerOpen((v) => !v) },
       {
         id: 'act-uninstall',
         group: 'Maintenance',
@@ -759,7 +759,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             {/* Compact Current Identity Strip */}
             <div className="px-3 py-2 border-b border-app-border shrink-0">
               <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-app-dim mb-1">
-                <span>Active Identity</span>
+                <span>Current Account</span>
                 <button
                   onClick={() => setPaletteOpen(true)}
                   className="text-app-accent-soft hover:underline normal-case font-medium"
@@ -787,7 +787,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                       className={`w-2 h-2 rounded-full shrink-0 ${
                         credActive ? 'bg-emerald-500' : 'bg-amber-500'
                       }`}
-                      title={credActive ? 'Push auth isolated' : 'Push auth using shared OS login'}
+                      title={credActive ? 'Separate push logins are on' : 'Using shared Windows login (may block pushes)'}
                     />
                   </div>
                   <div className="text-[11px] font-mono text-app-muted truncate">
@@ -1099,15 +1099,15 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           <button
             onClick={() => setPage('overview')}
             className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1 transition-colors shrink-0"
-            title="HTTPS Push Authentication Protection"
+            title="HTTPS Push Login Protection"
           >
             {credActive ? (
               <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--pill-ok-text)' }}>
-                <ShieldCheck className="w-3 h-3" /> Push Isolation Active
+                <ShieldCheck className="w-3 h-3" /> Separate Push Logins
               </span>
             ) : (
               <span className="font-medium" style={{ color: 'var(--pill-warn-text)' }}>
-                Shared Login Risk
+                Shared Login Warning
               </span>
             )}
           </button>
@@ -1151,7 +1151,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           <button
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             className="h-full px-2 hover:bg-app-hover flex items-center gap-1 text-app-muted hover:text-app-text transition-colors"
-            title={theme === 'dark' ? 'Switch to Clean Light Theme' : 'Switch to Midnight Dark Theme'}
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           >
             {theme === 'dark' ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
             <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>

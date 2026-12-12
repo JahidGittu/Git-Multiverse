@@ -312,8 +312,8 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       subtitle: 'Please read the following important information before continuing.',
     },
     3: {
-      title: 'Select Destination Location & Accounts',
-      subtitle: 'Choose where GitMultiverse should be installed and confirm accounts.',
+      title: 'Choose Install Folder & Accounts',
+      subtitle: 'Pick where to install GitMultiverse and confirm your Git accounts.',
     },
     4: {
       title: 'Installing',
@@ -386,9 +386,9 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                     This will install GitMultiverse 2.0.0 on your computer.
                   </p>
                   <p className="text-[12px] text-[#333333] leading-[1.6] mt-3">
-                    Setup installs the GitMultiverse Desktop Workbench, the{' '}
-                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> CLI, and
-                    multi-account Git identity &amp; credential helpers.
+                    Setup installs the GitMultiverse Desktop app, the{' '}
+                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> terminal tool, and
+                    automatic multi-account Git helpers.
                   </p>
                 </div>
 
@@ -506,8 +506,8 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[12px] text-[#1A1A1A]">
                         {scanning
-                          ? 'Scanning Git configs, SSH keys & credentials...'
-                          : `Git identities to import (${selectedCount} of ${accounts.length} selected):`}
+                          ? 'Searching this PC for saved Git accounts...'
+                          : `Git accounts found on this PC (${selectedCount} of ${accounts.length} selected):`}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button

@@ -33,16 +33,16 @@ const SHELL_SNIPPETS = [
 ];
 
 const CLI_REFERENCE = [
-  { group: 'Switch & Verify', cmd: 'gitm use <account> --global', desc: 'Switch active author, token helper & SSH host' },
-  { group: 'Switch & Verify', cmd: 'gitm whoami', desc: 'Show effective author email, token source & scope' },
-  { group: '403 & Rescue', cmd: 'gitm rescue', desc: 'Diagnose & isolate 403 push denials automatically' },
-  { group: '403 & Rescue', cmd: 'gitm rescue move-up', desc: 'Move .git initialized inside a subfolder up to root' },
-  { group: 'Automation', cmd: 'gitm rule add --dir ~/work --account work', desc: 'Auto-switch identity whenever entering folder' },
-  { group: 'Automation', cmd: 'gitm clone <url>', desc: 'Clone with auto-matched account & isolated transport' },
-  { group: 'Commits & Guard', cmd: 'gitm fix --apply', desc: 'Fix mismatched author on unpushed commits' },
-  { group: 'Commits & Guard', cmd: 'gitm hook install --global', desc: 'Block wrong-email commits before they happen' },
-  { group: 'Health & Backup', cmd: 'gitm doctor', desc: 'Run environment, PATH, SSH & vault health checks' },
-  { group: 'Health & Backup', cmd: 'gitm backup', desc: 'Create encrypted vault backup for PC migration' },
+  { group: 'Switch & Check', cmd: 'gitm use <account> --global', desc: 'Switch active email, login token & SSH key everywhere' },
+  { group: 'Switch & Check', cmd: 'gitm whoami', desc: 'Show which email, token & scope this folder uses' },
+  { group: 'Fix Push Errors', cmd: 'gitm rescue', desc: 'Find why a push was blocked and separate repo logins' },
+  { group: 'Fix Push Errors', cmd: 'gitm rescue move-up', desc: 'Move .git out of a subfolder up to the main project folder' },
+  { group: 'Auto-Switch', cmd: 'gitm rule add --dir ~/work --account work', desc: 'Always use the right account inside a specific folder' },
+  { group: 'Auto-Switch', cmd: 'gitm clone <url>', desc: 'Clone a project using the matching account automatically' },
+  { group: 'Commits & Safety', cmd: 'gitm fix --apply', desc: 'Fix wrong email on commits you have not pushed yet' },
+  { group: 'Commits & Safety', cmd: 'gitm hook install --global', desc: 'Block commits automatically when the email does not match' },
+  { group: 'Checkup & Backup', cmd: 'gitm doctor', desc: 'Check Git, push logins, SSH keys & saved accounts' },
+  { group: 'Checkup & Backup', cmd: 'gitm backup', desc: 'Save a password-protected backup for a new PC' },
 ];
 
 export default function SystemView({
@@ -128,10 +128,10 @@ export default function SystemView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
         <div>
           <h1 className="text-lg font-semibold text-app-text tracking-tight">
-            Settings, Shell &amp; <code className="font-mono text-app-accent-soft">gitm</code> CLI
+            Settings, Terminal &amp; <code className="font-mono text-app-accent-soft">gitm</code> CLI
           </h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Theme preferences, zoom ergonomics, PATH registration, shell prompts, and every <code className="font-mono">gitm</code> CLI command in one place.
+            Switch light or dark theme, adjust text size, add <code className="font-mono">gitm</code> to your terminal, and view commands.
           </p>
         </div>
         <button onClick={loadInfo} className="btn-secondary shrink-0">
@@ -145,7 +145,7 @@ export default function SystemView({
           <div className="space-y-2">
             <div className="text-xs font-semibold text-app-text">Color Theme</div>
             <p className="text-[11px] text-app-muted">
-              Switch between Midnight Slate Dark and Clean Daylight Light. Saved automatically.
+              Switch between Dark and Light mode. Saved automatically.
             </p>
             <div className="flex gap-2 pt-1">
               <button
@@ -158,7 +158,7 @@ export default function SystemView({
                 }`}
               >
                 <Moon className="w-3.5 h-3.5" />
-                Midnight Dark
+                Dark Mode
               </button>
               <button
                 type="button"
@@ -170,13 +170,13 @@ export default function SystemView({
                 }`}
               >
                 <Sun className="w-3.5 h-3.5" />
-                Clean Light
+                Light Mode
               </button>
             </div>
           </div>
 
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-app-text">Interface Zoom</div>
+            <div className="text-xs font-semibold text-app-text">Text &amp; Window Zoom</div>
             <p className="text-[11px] text-app-muted">
               Use <span className="kbd">Ctrl+=</span> / <span className="kbd">Ctrl+-</span> / <span className="kbd">Ctrl+0</span> or adjust below.
             </p>
@@ -201,12 +201,12 @@ export default function SystemView({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text">
-                Install <code className="font-mono">gitm</code> CLI &amp; PATH
+                Add <code className="font-mono">gitm</code> Command to Terminal
               </span>
               {sysInfo && <span className="pill-muted">{sysInfo.os}/{sysInfo.arch}</span>}
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Registers <code className="font-mono">gitm</code> in your user PATH, repairs shell prompt profiles, and updates shortcuts cleanly.
+              Adds <code className="font-mono">gitm</code> so you can run it from any terminal, and repairs desktop shortcuts.
             </p>
           </div>
           <div className="space-y-2">
@@ -223,7 +223,7 @@ export default function SystemView({
 
         <div className="surface lg:col-span-2 divide-y divide-app-border">
           <div className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-dim">
-            Live Terminal Identity Prompt Snippets
+            Show Active Account in Terminal Prompt (Optional)
           </div>
           {SHELL_SNIPPETS.map((s) => (
             <div key={s.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
@@ -248,7 +248,7 @@ export default function SystemView({
           <div className="flex items-center gap-2 text-xs font-semibold text-app-text">
             <Terminal className="w-4 h-4 text-app-accent-soft" />
             <span>
-              <code className="font-mono">gitm</code> CLI Quick Reference
+              <code className="font-mono">gitm</code> Terminal Commands
             </span>
           </div>
           <span className="text-[11px] text-app-dim">Click Copy to run in any terminal</span>
@@ -277,8 +277,8 @@ export default function SystemView({
           <div className="text-xs font-semibold text-app-text">Uninstall GitMultiverse</div>
           <p className="text-xs text-app-muted">
             {sysInfo
-              ? `Version v${sysInfo.appVersion} · ${sysInfo.gitVersion} · Config: ${sysInfo.configPath}`
-              : 'Launches the Uninstaller to cleanly remove binaries, PATH, shortcuts & hooks while keeping repos safe.'}
+              ? `Version v${sysInfo.appVersion} · ${sysInfo.gitVersion} · Settings folder: ${sysInfo.configPath}`
+              : 'Opens the Uninstaller to cleanly remove the app, shortcuts, and helpers without touching your projects.'}
           </p>
         </div>
         <button

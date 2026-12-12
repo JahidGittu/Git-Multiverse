@@ -118,14 +118,14 @@ export default function RepositoriesView({
     <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
         <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">Smart Clone &amp; Safe Init</h1>
+          <h1 className="text-lg font-semibold text-app-text tracking-tight">Clone &amp; New Project</h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Automatically detects the right account for every URL and prevents <code className="font-mono">git init</code> mistakes inside asset subfolders.
+            Automatically picks the right account for any URL and warns you before running <code className="font-mono">git init</code> inside a subfolder.
           </p>
         </div>
         {onOpenRules && (
           <button onClick={onOpenRules} className="btn-secondary shrink-0">
-            Configure Auto-Rules →
+            Auto-Switch Rules →
           </button>
         )}
       </div>
@@ -135,7 +135,7 @@ export default function RepositoriesView({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-app-text">
               <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
-              Smart Clone
+              Clone a Repository
             </div>
             <span className="text-[10px] font-mono text-app-dim">gitm clone</span>
           </div>
@@ -177,7 +177,7 @@ export default function RepositoriesView({
             </div>
           </div>
           <div>
-            <label className="field-label">Account Profile</label>
+            <label className="field-label">Account to Use</label>
             <select value={cloneAcct} onChange={(e) => setCloneAcct(e.target.value)} className="select">
               <option value="">Auto-detect from URL</option>
               {accounts.map((a) => (
@@ -197,12 +197,12 @@ export default function RepositoriesView({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold text-app-text">
                 <FolderPlus className="w-4 h-4 text-sky-500" />
-                Safe Git Init
+                Start a New Git Repo
               </div>
               <span className="text-[10px] font-mono text-app-dim">gitm init</span>
             </div>
             <div>
-              <label className="field-label">Project Root Folder</label>
+              <label className="field-label">Main Project Folder</label>
               <div className="flex gap-2">
                 <input
                   value={initDir}
@@ -227,8 +227,8 @@ export default function RepositoriesView({
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                   <span>
-                    <code className="font-mono">{initBase}/</code> looks like an asset subfolder. Use parent{' '}
-                    <code className="font-mono">{parentSuggestion}</code>?
+                    <code className="font-mono">{initBase}/</code> looks like a subfolder inside a project. Do you want to use the main folder{' '}
+                    <code className="font-mono">{parentSuggestion}</code> instead?
                   </span>
                 </div>
                 <button type="button" onClick={() => setInitDir(parentSuggestion)} className="btn-secondary py-1">
@@ -237,7 +237,7 @@ export default function RepositoriesView({
               </div>
             )}
             <div>
-              <label className="field-label">Bind Identity Profile</label>
+              <label className="field-label">Account for This Project</label>
               <select
                 value={initAcct || accounts[0]?.name || ''}
                 onChange={(e) => setInitAcct(e.target.value)}
@@ -256,7 +256,7 @@ export default function RepositoriesView({
             </div>
           </div>
           <button type="button" disabled={busy || !initDir.trim()} onClick={handleInit} className="btn-primary w-full">
-            Initialize &amp; Bind
+            Create Repo &amp; Set Account
           </button>
         </div>
       </div>

@@ -110,10 +110,10 @@ export default function AutoRulesView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
         <div>
           <h1 className="text-lg font-semibold text-app-text tracking-tight">
-            Auto-Switch Rules &amp; URL Matching
+            Auto-Switch by Folder or URL
           </h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Automatically apply the right Git account by project folder (<code className="font-mono">includeIf</code>) or remote URL when cloning.
+            Automatically use the right Git account based on which folder a project lives in, or its repository URL when cloning.
           </p>
         </div>
         <span className="pill-accent shrink-0 font-mono">gitm rule add · gitm detect</span>
@@ -135,13 +135,13 @@ export default function AutoRulesView({
         <div className="surface p-3.5 flex items-start gap-3">
           <FolderGit2 className="w-4 h-4 text-app-accent-soft shrink-0 mt-0.5" />
           <div className="text-xs text-app-muted leading-relaxed">
-            <strong className="text-app-text">Folder Rules ({rules.length}):</strong> Any new or existing Git repo inside a matching parent directory automatically inherits its bound author identity &amp; namespace.
+            <strong className="text-app-text">Folder Rules ({rules.length}):</strong> Any Git project inside a matching parent folder automatically gets that account&apos;s name, email, and login.
           </div>
         </div>
         <div className="surface p-3.5 flex items-start gap-3">
           <Link2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
           <div className="text-xs text-app-muted leading-relaxed">
-            <strong className="text-app-text">URL Patterns ({patterns.length}):</strong> Matching org, domain, or regex rules automatically bind the right credential whenever you run{' '}
+            <strong className="text-app-text">URL Rules ({patterns.length}):</strong> Matching org names or hosts automatically pick the right login whenever you run{' '}
             <code className="font-mono text-app-text">gitm clone</code>.
           </div>
         </div>
@@ -153,7 +153,7 @@ export default function AutoRulesView({
           <div className="px-4 py-3 border-b border-app-border flex items-center justify-between">
             <span className="text-xs font-semibold text-app-text flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-app-accent-soft" />
-              Directory Auto-Switch Rules
+              Switch Automatically by Folder
             </span>
             <span className="text-[10px] font-mono text-app-dim">gitm rule add</span>
           </div>
@@ -244,7 +244,7 @@ export default function AutoRulesView({
           <div className="px-4 py-3 border-b border-app-border flex items-center justify-between">
             <span className="text-xs font-semibold text-app-text flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-500" />
-              Clone URL Detection Patterns
+              Match Account by Repo URL
             </span>
             <span className="text-[10px] font-mono text-app-dim">gitm detect</span>
           </div>
@@ -267,10 +267,10 @@ export default function AutoRulesView({
                 )}
               </select>
               <select value={patType} onChange={(e) => setPatType(e.target.value)} className="select">
-                <option value="org">org (Org / User)</option>
-                <option value="domain">domain (Host)</option>
-                <option value="url_regex">url_regex</option>
-                <option value="path">path</option>
+                <option value="org">Org / Username</option>
+                <option value="domain">Website / Host</option>
+                <option value="url_regex">URL Pattern</option>
+                <option value="path">Folder Path</option>
               </select>
             </div>
             <div className="flex gap-2">
@@ -289,7 +289,7 @@ export default function AutoRulesView({
           <div className="divide-y divide-app-border max-h-52 overflow-y-auto">
             {patterns.length === 0 ? (
               <div className="p-6 text-center text-xs text-app-dim">
-                No URL patterns defined. Auto-import or add accounts to populate org matchers automatically.
+                No URL rules added yet. Import accounts from your PC to add org rules automatically.
               </div>
             ) : (
               patterns.map((p) => (
@@ -325,7 +325,7 @@ export default function AutoRulesView({
           <div className="p-3.5 border-t border-app-border bg-app-input/40 space-y-2">
             <div className="text-[11px] font-medium text-app-muted flex items-center gap-1.5">
               <Search className="w-3 h-3" />
-              Test Any Repository URL Live
+              Test Any Repo URL Right Now
             </div>
             <input
               value={testURL}

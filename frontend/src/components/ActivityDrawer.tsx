@@ -42,7 +42,7 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
             }`}
           >
             <Shield className="w-3 h-3 text-emerald-500" />
-            <span>Audit Trail</span>
+            <span>Activity History</span>
             <span className="font-mono text-[10px] text-app-dim">({audits.length})</span>
           </button>
         </div>
@@ -61,7 +61,7 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
         {tab === 'output' ? (
           logs.length === 0 ? (
             <div className="py-8 text-center text-app-dim">
-              No operations recorded in this session yet.
+              No actions run in this session yet.
             </div>
           ) : (
             logs.map((l) => (
@@ -85,7 +85,7 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
             ))
           )
         ) : audits.length === 0 ? (
-          <div className="py-8 text-center text-app-dim">No persistent audit entries yet.</div>
+          <div className="py-8 text-center text-app-dim">No saved history yet.</div>
         ) : (
           audits.slice(0, 20).map((a) => (
             <div
