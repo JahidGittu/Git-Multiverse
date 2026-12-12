@@ -37,6 +37,8 @@ import type {
   UpdateCheckResult,
   UpdateApplyResult,
   ConfigPreviewResult,
+  RepoSafetyReport,
+  AuthPickerContext,
 } from './types';
 
 declare global {
@@ -350,10 +352,53 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ShouldShowInstaller':
       return false as T;
     case 'GetBootMode': {
-      const m = new URLSearchParams(window.location.search).get('setup');
+      const q = new URLSearchParams(window.location.search);
+      const m = q.get('setup');
       if (m === '1') return 'installer' as T;
       if (m === 'uninstall') return 'uninstaller' as T;
+      if (q.get('authpicker') === '1') return 'auth-picker' as T;
       return 'workbench' as T;
+    }
+    case 'GetInitialRepo':
+      return '' as T;
+    case 'GetAuthPickerContext':
+      return {
+        repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\Git-Multiverse',
+        host: 'github.com',
+      } satisfies AuthPickerContext as T;
+    case 'SubmitAuthPickerSelection':
+    case 'CancelAuthPicker':
+      return undefined as T;
+    case 'InspectRepoSafety':
+      return {
+        envFiles: [],
+        largeFiles: [],
+        secretFindings: [],
+        indexLocked: false,
+        indexLockStale: false,
+        detachedHead: false,
+        upstreamTracking: true,
+        currentBranch: 'main',
+        unpushedTagNames: [],
+        phantomDiffCount: 0,
+        missingLongPaths: false,
+      } satisfies RepoSafetyReport as T;
+    case 'ClearRepoIndexLock':
+      return '.git/index.lock' as T;
+    case 'ScrubRepoUnpushedFile':
+    case 'ToggleRepoSSHSigning': {
+      const rp = String(args[0] || defaultPath);
+      const insp = previewState.inspectionByRepo[rp] || previewState.inspectionByRepo[defaultPath];
+      return {
+        fixId: method === 'ScrubRepoUnpushedFile' ? 'scrub-unpushed-secret' : 'enable-ssh-signing',
+        success: true,
+        summary:
+          method === 'ScrubRepoUnpushedFile'
+            ? 'Scrubbed sensitive file from unpushed commits cleanly.'
+            : 'Updated SSH commit signing config cleanly.',
+        actionsTaken: ['Updated local config cleanly'],
+        updatedInspection: structuredClone(insp),
+      } satisfies RescueFixResult as T;
     }
     case 'GetDefaultInstallDir':
       return 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse' as T;
@@ -755,7 +800,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.2.0',
+        appVersion: '2.3.0',
         installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -815,9 +860,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.2.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.3.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.2.0',
+        appVersion: '2.3.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -942,6 +987,37 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           undoNote: 'You can switch back to SSH anytime under Project Details -> Remotes & Config.',
         } satisfies ConfigPreviewResult as T;
       }
+      if (kind === 'enable-ssh-signing') {
+        return {
+          actionTitle: 'Enable SSH Commit Signing (Verified Badge)',
+          summary: 'Signs commits with your account SSH key and uploads signing key to GitHub if available.',
+          changes: [
+            { targetFile: cfgFile, key: 'gpg.format', before: '(unset)', after: 'ssh' },
+            { targetFile: cfgFile, key: 'user.signingkey', before: '(unset)', after: '~/.ssh/id_ed25519_jahid.pub' },
+            { targetFile: cfgFile, key: 'commit.gpgsign', before: 'false', after: 'true' },
+          ],
+          undoNote: 'Toggle off anytime without rewriting commit history.',
+        } satisfies ConfigPreviewResult as T;
+      }
+      if (kind === 'disable-ssh-signing') {
+        return {
+          actionTitle: 'Disable SSH Commit Signing',
+          summary: 'Turns off automatic SSH commit signing in this repository.',
+          changes: [{ targetFile: cfgFile, key: 'commit.gpgsign', before: 'true', after: 'false' }],
+          undoNote: 'Re-enable anytime in Identity & Auth.',
+        } satisfies ConfigPreviewResult as T;
+      }
+      if (kind === 'enable-longpaths-crlf-fix') {
+        return {
+          actionTitle: 'Fix Long Paths & Ghost File-Mode Diffs',
+          summary: 'Enables core.longpaths=true globally and core.filemode=false locally.',
+          changes: [
+            { targetFile: '~/.gitconfig', key: 'core.longpaths', before: 'false', after: 'true' },
+            { targetFile: cfgFile, key: 'core.filemode', before: 'true', after: 'false' },
+          ],
+          undoNote: 'Never modifies or discards uncommitted code.',
+        } satisfies ConfigPreviewResult as T;
+      }
       return {
         actionTitle:
           scope === 'global'
@@ -1011,7 +1087,25 @@ export const previewConfigAction = (
 // Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
 export const shouldShowInstaller = () => callGo<boolean>('ShouldShowInstaller');
-export const getBootMode = () => callGo<'installer' | 'uninstaller' | 'workbench'>('GetBootMode');
+export const getBootMode = () =>
+  callGo<'installer' | 'uninstaller' | 'auth-picker' | 'workbench'>('GetBootMode');
+export const getInitialRepo = () => callGo<string>('GetInitialRepo');
+export const getAuthPickerContext = () => callGo<AuthPickerContext>('GetAuthPickerContext');
+export const submitAuthPickerSelection = (
+  repoPath: string,
+  host: string,
+  accountName: string,
+  patToken = ''
+) => callGo<void>('SubmitAuthPickerSelection', repoPath, host, accountName, patToken);
+export const cancelAuthPicker = () => callGo<void>('CancelAuthPicker');
+export const inspectRepoSafety = (repoPath: string) =>
+  callGo<RepoSafetyReport>('InspectRepoSafety', repoPath);
+export const clearRepoIndexLock = (repoPath: string) =>
+  callGo<string>('ClearRepoIndexLock', repoPath);
+export const scrubRepoUnpushedFile = (repoPath: string, relPath: string) =>
+  callGo<RescueFixResult>('ScrubRepoUnpushedFile', repoPath, relPath);
+export const toggleRepoSSHSigning = (repoPath: string, enable: boolean, accountName = '') =>
+  callGo<RescueFixResult>('ToggleRepoSSHSigning', repoPath, enable, accountName);
 export const getDefaultInstallDir = () => callGo<string>('GetDefaultInstallDir');
 export const discoverSetupAccounts = () => asList(callGo<Account[]>('DiscoverSetupAccounts'));
 export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);

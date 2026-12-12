@@ -76,6 +76,10 @@ type RepoScanResult struct {
 	DirtyCount            int    `json:"dirtyCount"`
 	UnpushedCount         int    `json:"unpushedCount"`
 	UnpushedMismatchCount int    `json:"unpushedMismatchCount"`
+	HasIndexLock          bool   `json:"hasIndexLock"`
+	StagedSensitiveCount  int    `json:"stagedSensitiveCount"`
+	OversizedCount        int    `json:"oversizedCount"`
+	SSHSigningEnabled     bool   `json:"sshSigningEnabled"`
 }
 
 // ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files and bare repos),
@@ -556,6 +560,13 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 	if result == nil || repoPath == "" {
 		return
 	}
+	if locked, _, _, _ := CheckRepoIndexLock(repoPath); locked {
+		result.HasIndexLock = true
+	}
+	if readGitConfigValue(repoPath, "commit.gpgsign") == "true" && readGitConfigValue(repoPath, "gpg.format") == "ssh" {
+		result.SSHSigningEnabled = true
+	}
+
 	if bOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
 		b := strings.TrimSpace(string(bOut))
 		if b != "" && b != "HEAD" {
@@ -564,9 +575,24 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 	}
 
 	if stOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no").Output(); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(stOut)), "\n") {
-			if strings.TrimSpace(line) != "" {
-				result.DirtyCount++
+		for _, line := range strings.Split(strings.ReplaceAll(string(stOut), "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			result.DirtyCount++
+			if len(line) > 3 && (line[0] == 'A' || line[0] == 'M' || line[0] == 'R') {
+				rel := strings.TrimSpace(line[3:])
+				if line[0] == 'R' && strings.Contains(rel, " -> ") {
+					parts := strings.SplitN(rel, " -> ", 2)
+					rel = strings.TrimSpace(parts[1])
+				}
+				rel = strings.Trim(rel, `"`)
+				if isSensitiveEnvOrKeyPath(rel) {
+					result.StagedSensitiveCount++
+				}
+				if stagedOrDiskSize(repoPath, rel) >= largeBlobWarningBytes {
+					result.OversizedCount++
+				}
 			}
 		}
 	}

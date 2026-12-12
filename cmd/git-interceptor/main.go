@@ -12,6 +12,17 @@ import (
 )
 
 func main() {
+	if os.Getenv("GITM_PASSTHROUGH") == "1" {
+		if err := services.PassthroughGitBinary(os.Args[1:]); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				os.Exit(exitErr.ExitCode())
+			}
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfg := config.NewConfig()
 	var db *gorm.DB
 	if services.NeedsDBForCommand(os.Args[1:]) {

@@ -130,6 +130,42 @@ export interface RepoScanResult {
   dirtyCount?: number;
   unpushedCount?: number;
   unpushedMismatchCount?: number;
+  hasIndexLock?: boolean;
+  stagedSensitiveCount?: number;
+  oversizedCount?: number;
+  sshSigningEnabled?: boolean;
+}
+
+export interface SecretMatch {
+  file: string;
+  lineNum: number;
+  ruleName: string;
+  snippet: string;
+}
+
+export interface LargeFileWarning {
+  file: string;
+  sizeBytes: number;
+}
+
+export interface RepoSafetyReport {
+  envFiles?: string[];
+  largeFiles?: LargeFileWarning[];
+  secretFindings?: SecretMatch[];
+  indexLocked: boolean;
+  indexLockStale: boolean;
+  indexLockPath?: string;
+  detachedHead: boolean;
+  upstreamTracking: boolean;
+  currentBranch?: string;
+  unpushedTagNames?: string[];
+  phantomDiffCount: number;
+  missingLongPaths: boolean;
+}
+
+export interface AuthPickerContext {
+  repoPath: string;
+  host: string;
 }
 
 export interface ConfigChangeEntry {

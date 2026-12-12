@@ -16,37 +16,47 @@ import (
 
 var initCmd = &cobra.Command{
 	Use:   "init [path]",
-	Short: "Initialize a new Git repository with a bound identity and credential scope",
-	Long: `Initialize a new Git repository, guard against initializing inside asset subfolders
-(such as images/ or assets/), and bind the chosen GitMultiverse profile (user.name,
-user.email, credential.namespace, credential.username).
+	Short: "Initialize a new Git repository with your chosen account in any folder",
+	Long: `Initialize a Git repository in any folder, pick your preferred GitMultiverse
+account (creating or importing one inline if none exist yet), guard against
+initializing inside asset subfolders or nested repos, seed a clean .gitignore,
+configure ergonomic defaults (-b main, core.longpaths, push.autoSetupRemote),
+and optionally verify push auth or attach an origin remote.
 
 Examples:
   gitm init
-  gitm init .`,
+  gitm init .
+  gitm init ./my-app --account work --remote https://github.com/org/my-app.git`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		db, err := initDB()
 		if err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
 		}
 
+		ctx := context.Background()
 		userRepo := repository.NewUserRepository(db)
-		user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
+		user, err := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
 		if err != nil {
-			return fmt.Errorf("no user found. please add an account first (gitm account add)")
-		}
-
-		accountRepo := repository.NewAccountRepository(db)
-		accounts, err := accountRepo.FindByUserID(context.Background(), user.ID)
-		if err != nil {
-			return fmt.Errorf("failed to list accounts: %w", err)
-		}
-		if len(accounts) == 0 {
-			return fmt.Errorf("no accounts configured. use 'gitm account add' first")
+			return fmt.Errorf("failed to initialize user profile: %w", err)
 		}
 
 		accountArg, _ := cmd.Flags().GetString("account")
+		remoteFlag, _ := cmd.Flags().GetString("remote")
+		authFlag, _ := cmd.Flags().GetString("auth")
+		branchFlag, _ := cmd.Flags().GetString("branch")
 		yesFlag, _ := cmd.Flags().GetBool("yes")
+		if strings.TrimSpace(branchFlag) == "" {
+			branchFlag = "main"
+		}
+
+		accounts, err := ensureAccountsAvailableInteractive(ctx, db, user, yesFlag || accountArg != "")
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
 
 		targetPath := "."
 		if len(args) >= 1 && strings.TrimSpace(args[0]) != "" {
@@ -65,11 +75,27 @@ Examples:
 		switch base {
 		case "images", "img", "assets", "css", "js", "styles", "fonts", "media", "public", "static", "icons", "node_modules":
 			parent := filepath.Dir(absTarget)
-			if _, statErr := os.Stat(filepath.Join(parent, ".git")); os.IsNotExist(statErr) && !yesFlag {
+			if _, statErr := os.Stat(filepath.Join(parent, ".git")); os.IsNotExist(statErr) && !yesFlag && !services.IsNonInteractiveEnv() {
 				fmt.Printf("\n  ⚠️  Notice: '%s' looks like an asset/resource subfolder of '%s'.\n", absTarget, parent)
 				ok, cErr := Confirm(fmt.Sprintf("Initialize Git in parent folder '%s' instead?", parent), true)
 				if cErr == nil && ok {
-					targetPath = parent
+					absTarget = parent
+				}
+			}
+		}
+
+		// Warn if target directory sits inside an existing tracked Git repository.
+		if !yesFlag && !services.IsNonInteractiveEnv() {
+			parent := filepath.Dir(absTarget)
+			if out, rErr := services.HiddenCmd("git", "-C", parent, "rev-parse", "--show-toplevel").Output(); rErr == nil {
+				outerRoot := strings.TrimSpace(string(out))
+				if outerRoot != "" && !strings.EqualFold(filepath.Clean(outerRoot), filepath.Clean(absTarget)) {
+					fmt.Printf("\n  ⚠️  Notice: This folder is already inside an existing Git repository (%s).\n", outerRoot)
+					ok, cErr := Confirm("Create an embedded Git repository here anyway?", false)
+					if cErr != nil || !ok {
+						fmt.Println("\n  Cancelled.")
+						return nil
+					}
 				}
 			}
 		}
@@ -77,7 +103,7 @@ Examples:
 		var selectedAcc *models.Account
 		if accountArg != "" {
 			var rErr error
-			selectedAcc, rErr = resolveAccountByArg(context.Background(), db, accountArg)
+			selectedAcc, rErr = resolveAccountByArg(ctx, db, accountArg)
 			if rErr != nil {
 				return rErr
 			}
@@ -109,24 +135,71 @@ Examples:
 			}
 		}
 
-		fmt.Printf("\n  Initializing '%s' with %s (%s)...\n", targetPath, selectedAcc.Name, selectedAcc.AuthorName())
-		gitInit := exec.Command("git", "init", "--", targetPath)
+		if err := os.MkdirAll(absTarget, 0755); err != nil {
+			return fmt.Errorf("create target folder: %w", err)
+		}
+
+		fmt.Printf("\n  Initializing '%s' (branch: %s) with %s (%s)...\n", absTarget, branchFlag, selectedAcc.Name, selectedAcc.AuthorName())
+		gitInit := exec.Command("git", "init", "-b", branchFlag, "--", absTarget)
 		gitInit.Stdout = os.Stdout
 		gitInit.Stderr = os.Stderr
 		if err := gitInit.Run(); err != nil {
-			return fmt.Errorf("git init failed: %w", err)
+			// Fallback for older Git binaries without `-b <branch>`
+			fallbackInit := exec.Command("git", "init", "--", absTarget)
+			fallbackInit.Stdout = os.Stdout
+			fallbackInit.Stderr = os.Stderr
+			if fbErr := fallbackInit.Run(); fbErr != nil {
+				return fmt.Errorf("git init failed: %w", fbErr)
+			}
 		}
 
-		res, err := services.SwitchProfile(db, context.Background(), user.ID, selectedAcc.Name, services.ScopeLocal, targetPath)
+		applyRepoErgonomicDefaults(absTarget)
+		createdGitignore := seedMinimalGitignore(absTarget)
+
+		hasPAT, hasSSH := ensureAccountAuthInInit(ctx, db, user, selectedAcc, authFlag, yesFlag)
+
+		res, err := services.SwitchProfile(db, ctx, user.ID, selectedAcc.Name, services.ScopeLocal, absTarget)
 		if err != nil {
 			return fmt.Errorf("failed to bind local identity: %w", err)
 		}
 
+		remoteURL := strings.TrimSpace(remoteFlag)
+		if remoteURL == "" && !yesFlag && !services.IsNonInteractiveEnv() {
+			if inputRemote, rErr := InputString("Remote origin URL (optional, press Enter to skip):", "", false); rErr == nil {
+				remoteURL = strings.TrimSpace(inputRemote)
+			}
+		}
+		if remoteURL != "" {
+			if strings.HasPrefix(strings.ToLower(remoteURL), "git@") && res.SSHHostAlias != "" {
+				if rewritten, rwErr := services.RewriteRemoteToSSH(remoteURL, res.SSHHostAlias); rwErr == nil {
+					remoteURL = rewritten
+				}
+			}
+			if _, rErr := services.HiddenCmd("git", "-C", absTarget, "remote", "get-url", "origin").Output(); rErr == nil {
+				_ = services.HiddenCmd("git", "-C", absTarget, "remote", "set-url", "origin", remoteURL).Run()
+			} else {
+				_ = services.HiddenCmd("git", "-C", absTarget, "remote", "add", "origin", remoteURL).Run()
+			}
+		}
+
 		fmt.Println("\n✅ Repository initialized & profile bound!")
-		fmt.Printf("   Path:     %s\n", targetPath)
-		fmt.Printf("   Identity: %s <%s>\n", res.DisplayName, res.Email)
-		if res.CredentialHelper {
-			fmt.Println("   HTTPS:    !gitm credential helper configured")
+		fmt.Printf("   Path:       %s\n", absTarget)
+		fmt.Printf("   Identity:   %s <%s> (%s)\n", res.DisplayName, res.Email, selectedAcc.Name)
+		if createdGitignore {
+			fmt.Println("   Safeguard:  Seeded clean .gitignore (.env* protected)")
+		}
+		if remoteURL != "" {
+			fmt.Printf("   Remote:     origin -> %s\n", remoteURL)
+		}
+		switch {
+		case hasPAT && hasSSH:
+			fmt.Println("   Push Auth:  Ready (HTTPS PAT + SSH key configured)")
+		case hasPAT || res.CredentialHelper:
+			fmt.Println("   Push Auth:  Ready (HTTPS via !gitm credential helper)")
+		case hasSSH:
+			fmt.Printf("   Push Auth:  Ready (SSH key %s bound)\n", res.SSHKey)
+		default:
+			fmt.Println("   Push Auth:  Will prompt automatically on your first git push")
 		}
 		return nil
 	},
@@ -134,6 +207,9 @@ Examples:
 
 func init() {
 	initCmd.Flags().StringP("account", "a", "", "Account profile name or email to bind")
-	initCmd.Flags().BoolP("yes", "y", false, "Skip prompts and use default account / given folder")
+	initCmd.Flags().String("remote", "", "Optional origin remote URL to attach immediately")
+	initCmd.Flags().String("auth", "", "Auth setup preference during init (auto, pat, ssh, oauth)")
+	initCmd.Flags().StringP("branch", "b", "main", "Initial branch name")
+	initCmd.Flags().BoolP("yes", "y", false, "Skip interactive prompts and use default account / given folder")
 	RootCmd.AddCommand(initCmd)
 }

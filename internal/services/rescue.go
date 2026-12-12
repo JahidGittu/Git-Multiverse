@@ -979,6 +979,10 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		}}, insp.Issues...)
 	}
 
+	if extra := DiagnoseExtendedGitErrors(trimmed, lowerTrim); len(extra) > 0 {
+		insp.Issues = append(extra, insp.Issues...)
+	}
+
 	return insp, nil
 }
 
@@ -1231,7 +1235,13 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		res.Summary = "Trusted this folder layout (warning dismissed)."
 
 	default:
-		return nil, fmt.Errorf("unknown rescue fix ID: %s", fixID)
+		handled, extErr := ApplyExtendedRescueFix(db, ctx, userID, absPath, fixID, params, res)
+		if !handled {
+			return nil, fmt.Errorf("unknown rescue fix ID: %s", fixID)
+		}
+		if extErr != nil {
+			return nil, extErr
+		}
 	}
 
 	res.Success = true
@@ -1483,6 +1493,9 @@ func PreviewConfigMutation(db *gorm.DB, ctx context.Context, userID uuid.UUID, r
 		)
 
 	default:
+		if extPreview, ok := PreviewExtendedConfigMutation(absRepo, localCfgFile, actionKind, readBeforeLocal, readBeforeGlobal); ok {
+			return extPreview, nil
+		}
 		res.ActionTitle = "Preview Git Config Change"
 		res.Summary = "Modifies Git configuration cleanly for the selected scope."
 	}

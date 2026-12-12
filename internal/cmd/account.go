@@ -16,47 +16,51 @@ import (
 	"gorm.io/gorm"
 )
 
-// runAccountAddInteractive prompts for account details (arrow keys, input fields).
-func runAccountAddInteractive() (name, email, username, provider string, isDefault bool, err error) {
+// runAccountAddInteractive prompts for account details (arrow keys, input fields, and optional inline PAT).
+func runAccountAddInteractive() (name, email, username, provider string, isDefault bool, token string, err error) {
 	fmt.Println("\n  Add Git Account (use arrow keys ↑↓ to select, Enter to confirm)")
 
 	if err := survey.AskOne(&survey.Input{
 		Message: "Profile name:",
 		Help:    "e.g. personal, work, github-org",
 	}, &name, survey.WithValidator(survey.Required)); err != nil {
-		return "", "", "", "", false, err
+		return "", "", "", "", false, "", err
 	}
 
 	if err := survey.AskOne(&survey.Input{
 		Message: "Email:",
 		Help:    "Git commit author email",
 	}, &email, survey.WithValidator(survey.Required)); err != nil {
-		return "", "", "", "", false, err
+		return "", "", "", "", false, "", err
 	}
 
 	if err := survey.AskOne(&survey.Input{
 		Message: "Username:",
 		Help:    "Git provider username",
 	}, &username, survey.WithValidator(survey.Required)); err != nil {
-		return "", "", "", "", false, err
+		return "", "", "", "", false, "", err
 	}
 
 	provider, err = SelectOptionWithValue("Provider:", []string{"github", "gitlab", "bitbucket", "other"}, "github")
 	if err != nil {
-		return "", "", "", "", false, err
+		return "", "", "", "", false, "", err
 	}
 	if provider == "other" {
 		provider = "generic"
+	}
+
+	if tok, pErr := InputPassword("Personal Access Token (optional, Enter to skip):", false); pErr == nil {
+		token = strings.TrimSpace(tok)
 	}
 
 	if err := survey.AskOne(&survey.Confirm{
 		Message: "Set as default account?",
 		Default: false,
 	}, &isDefault); err != nil {
-		return "", "", "", "", false, err
+		return "", "", "", "", false, "", err
 	}
 
-	return name, email, username, provider, isDefault, nil
+	return name, email, username, provider, isDefault, token, nil
 }
 
 // accountCmd represents the account command
@@ -112,10 +116,14 @@ Example (flags):
 
 		// Interactive mode when required flags omitted
 		if name == "" || email == "" || username == "" {
+			var tokPrompt string
 			var err error
-			name, email, username, provider, isDefault, err = runAccountAddInteractive()
+			name, email, username, provider, isDefault, tokPrompt, err = runAccountAddInteractive()
 			if err != nil {
 				return err
+			}
+			if token == "" {
+				token = tokPrompt
 			}
 		}
 

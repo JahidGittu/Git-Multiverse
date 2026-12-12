@@ -49,7 +49,7 @@ var defaultOAuthConfigs = map[string]OAuthConfig{
 		Provider: "github",
 		AuthURL:  "https://github.com/login/oauth/authorize",
 		TokenURL: "https://github.com/login/oauth/access_token",
-		Scopes:   []string{"repo", "read:user", "user:email", "read:org", "read:public_key"},
+		Scopes:   []string{"repo", "workflow", "read:user", "user:email", "read:org", "read:public_key"},
 	},
 	"gitlab": {
 		Provider: "gitlab",

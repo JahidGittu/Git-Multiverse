@@ -250,10 +250,9 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 	return result, nil
 }
 
-// UploadSSHPublicKeyToGitHub uploads a public SSH key to the authenticated GitHub user's account.
-func UploadSSHPublicKeyToGitHub(token, title, publicKey string) error {
+func uploadGitHubKeyEndpoint(token, title, publicKey, endpoint, emptyErrMsg, failPrefix string) error {
 	if strings.TrimSpace(token) == "" {
-		return fmt.Errorf("GitHub access token is required to upload an SSH key")
+		return fmt.Errorf("%s", emptyErrMsg)
 	}
 	if strings.TrimSpace(publicKey) == "" {
 		return fmt.Errorf("SSH public key cannot be empty")
@@ -265,7 +264,7 @@ func UploadSSHPublicKeyToGitHub(token, title, publicKey string) error {
 		"title": title,
 		"key":   strings.TrimSpace(publicKey),
 	})
-	req, err := http.NewRequest("POST", "https://api.github.com/user/keys", bytes.NewReader(payload))
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -284,7 +283,27 @@ func UploadSSHPublicKeyToGitHub(token, title, publicKey string) error {
 	if resp.StatusCode == 422 && strings.Contains(string(body), "already in use") {
 		return nil
 	}
-	return fmt.Errorf("GitHub SSH key upload failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("%s (%d): %s", failPrefix, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// UploadSSHPublicKeyToGitHub uploads a public SSH authentication key to the authenticated GitHub user's account.
+func UploadSSHPublicKeyToGitHub(token, title, publicKey string) error {
+	return uploadGitHubKeyEndpoint(
+		token, title, publicKey,
+		"https://api.github.com/user/keys",
+		"GitHub access token is required to upload an SSH key",
+		"GitHub SSH key upload failed",
+	)
+}
+
+// UploadSSHSigningKeyToGitHub uploads an SSH commit-signing key so signed commits show the GitHub 'Verified' badge.
+func UploadSSHSigningKeyToGitHub(token, title, publicKey string) error {
+	return uploadGitHubKeyEndpoint(
+		token, title, publicKey,
+		"https://api.github.com/user/ssh_signing_keys",
+		"GitHub access token is required to upload an SSH signing key",
+		"GitHub SSH signing key upload failed",
+	)
 }
 
 // CheckTokenHealth probes GitHub or GitLab user endpoints to check whether a saved token is valid and reads expiry headers if returned.

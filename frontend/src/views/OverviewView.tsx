@@ -136,6 +136,11 @@ export default function OverviewView({
     () => repos.filter((r) => r.status === 'https-403-risk').length,
     [repos]
   );
+  const lockedRepos = useMemo(() => repos.filter((r) => r.hasIndexLock), [repos]);
+  const stagedSensitiveCount = useMemo(
+    () => repos.reduce((sum, r) => sum + (r.stagedSensitiveCount || 0), 0),
+    [repos]
+  );
   const staleRulesCount = useMemo(() => rules.filter((r) => r.exists === false).length, [rules]);
   const missingTokenHTTPSAccounts = useMemo(
     () => accounts.filter((a) => !a.has_token && !a.ssh_key_id),
@@ -174,6 +179,25 @@ export default function OverviewView({
         desc: 'Import identities from local Git config, GitHub CLI, and SSH keys in one preview.',
         cta: 'Add or Import Account',
         action: () => onOpenAccounts(),
+      };
+    }
+    if (stagedSensitiveCount > 0) {
+      const firstSens = repos.find((r) => (r.stagedSensitiveCount || 0) > 0);
+      return {
+        tone: 'warn' as const,
+        title: `Secret Alert: ${stagedSensitiveCount} sensitive .env/key file(s) staged`,
+        desc: 'Staged secret files risk leaking or hitting GitHub GH013 Push Protection.',
+        cta: 'Inspect & Protect',
+        action: () => (firstSens ? void onInspectRepo(firstSens.path) : onOpenAccounts()),
+      };
+    }
+    if (lockedRepos.length > 0) {
+      return {
+        tone: 'warn' as const,
+        title: `${lockedRepos.length} project(s) blocked by .git/index.lock`,
+        desc: 'A crashed editor or Git command left behind a lock file preventing commits.',
+        cta: 'Inspect Locked Repo',
+        action: () => void onInspectRepo(lockedRepos[0].path),
       };
     }
     if (totalUnpushedMismatches > 0) {
@@ -216,6 +240,8 @@ export default function OverviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     accounts.length,
+    stagedSensitiveCount,
+    lockedRepos.length,
     totalUnpushedMismatches,
     unpushedMismatchRepos.length,
     total403RiskCount,
@@ -726,6 +752,23 @@ export default function OverviewView({
                       )}
                       {(repo.dirtyCount || 0) > 0 && (
                         <StatusPill tone="muted" withIcon={false} label={`${repo.dirtyCount} edited`} />
+                      )}
+                      {repo.hasIndexLock && (
+                        <StatusPill tone="warn" withIcon={false} label="index.lock" />
+                      )}
+                      {(repo.stagedSensitiveCount || 0) > 0 && (
+                        <StatusPill
+                          tone="warn"
+                          withIcon={false}
+                          label={`${repo.stagedSensitiveCount} secret staged`}
+                        />
+                      )}
+                      {(repo.oversizedCount || 0) > 0 && (
+                        <StatusPill
+                          tone="warn"
+                          withIcon={false}
+                          label={`${repo.oversizedCount} >95MB`}
+                        />
                       )}
                     </div>
 

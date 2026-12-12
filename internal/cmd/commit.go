@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
@@ -15,22 +16,32 @@ import (
 
 var commitCmd = &cobra.Command{
 	Use:   "commit",
-	Short: "Browse and manage commit identities and messages",
-	Long: `Commit management tools for viewing, renaming, and re-authoring
-Git commits. Change identity on a single commit or bulk-rewrite
-all commits matching an old email.
+	Short: "Create identity-safe commits or manage existing commit history",
+	Long: `Smart commit wrapper and commit history manager.
+When called with -m / -a / --amend, GitMultiverse validates author email and
+scans staged changes for .env files, hardcoded tokens, or >95MB files BEFORE Git
+caches author identity — prompting to switch or unstage in one click.
 
-Run without subcommand for interactive menu (↑↓ arrow keys).
+Run without flags/subcommand for interactive menu (↑↓ arrow keys).
 Examples:
+  gitm commit -m "feat: add checkout"
+  gitm commit -a -m "fix: header alignment"
   gitm commit list
-  gitm commit list --last 30
-  gitm commit rename <hash> --message "New message"
-  gitm commit reauth <hash> --name "Name" --email "email@example.com"
-  gitm commit reauth-all --old-email "wrong@email.com" --name "Correct" --email "correct@email.com"
-  gitm commit reauth-all --name "Name" --email "email@example.com"   # rewrite ALL commits`,
+  gitm commit reauth-all --old-email "wrong@email.com" --name "Correct" --email "correct@email.com"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		msgFlag, _ := cmd.Flags().GetString("message")
+		allFlag, _ := cmd.Flags().GetBool("all")
+		amendFlag, _ := cmd.Flags().GetBool("amend")
+		noVerify, _ := cmd.Flags().GetBool("no-verify")
+		yesFlag, _ := cmd.Flags().GetBool("yes")
+
+		if msgFlag != "" || allFlag || amendFlag {
+			return runSafeCommitCLI(msgFlag, allFlag, amendFlag, noVerify, yesFlag)
+		}
+
 		fmt.Println("\n  📝 Commit Management (↑↓ select, Enter to run)")
 		idx, err := SelectOption("What would you like to do?", []string{
+			"Create a new identity-safe commit (-m)",
 			"List recent commits",
 			"Rename commit message",
 			"Re-author single commit",
@@ -43,9 +54,108 @@ Examples:
 			}
 			return err
 		}
+		if idx == 0 {
+			msg, mErr := InputString("Commit message:", "", true)
+			if mErr != nil {
+				return mErr
+			}
+			return runSafeCommitCLI(msg, false, false, false, false)
+		}
 		children := []*cobra.Command{commitListCmd, commitRenameCmd, commitReauthCmd, commitReauthAllCmd}
-		return children[idx].RunE(children[idx], nil)
+		return children[idx-1].RunE(children[idx-1], nil)
 	},
+}
+
+func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) error {
+	if locked, stale, lockPath, _ := services.CheckRepoIndexLock("."); locked && stale && !services.IsNonInteractiveEnv() {
+		if yesFlag || confirmInteractiveSimple(fmt.Sprintf("Found stale lock (%s). Remove cleanly?", lockPath), true) {
+			if _, err := services.ClearStaleIndexLock("."); err != nil {
+				return err
+			}
+		}
+	}
+
+	if db, dbErr := initDB(); dbErr == nil {
+		ctx := context.Background()
+		user, uErr := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+		if uErr == nil {
+			insp, iErr := services.InspectRepoConfig(db, ctx, user.ID, ".")
+			if iErr == nil && insp.IsGitRepo {
+				emailLow := strings.ToLower(strings.TrimSpace(insp.EffectiveEmail))
+				nameLow := strings.ToLower(strings.TrimSpace(insp.EffectiveName))
+				isPlaceholder := emailLow == "" || nameLow == "" || nameLow == "your name" ||
+					strings.HasPrefix(emailLow, "your.email@") || strings.HasSuffix(emailLow, "@example.com")
+				needsBind := isPlaceholder || (insp.MatchedAccount != "" && !strings.EqualFold(insp.ActiveAccount, insp.MatchedAccount))
+				if needsBind && !yesFlag && !services.IsNonInteractiveEnv() {
+					accounts, _ := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+					if len(accounts) > 0 {
+						defaultIdx := 0
+						promptMsg := "Choose GitMultiverse account for this commit:"
+						if isPlaceholder {
+							promptMsg = fmt.Sprintf("Repo uses placeholder/missing identity (%s). Choose account:", insp.EffectiveEmail)
+						} else if insp.MatchedAccount != "" {
+							promptMsg = fmt.Sprintf("Repo remote matches '%s', currently '%s'. Select account:", insp.MatchedAccount, insp.ActiveAccount)
+							for i, a := range accounts {
+								if strings.EqualFold(a.Name, insp.MatchedAccount) {
+									defaultIdx = i
+									break
+								}
+							}
+						}
+						if sel, selErr := SelectAccount(accounts, promptMsg, defaultIdx); selErr == nil {
+							if _, swErr := services.SwitchProfile(db, ctx, user.ID, sel.Name, services.ScopeLocal, "."); swErr == nil {
+								fmt.Printf("  ✅ Bound commit author to %s <%s>\n", sel.AuthorName(), sel.Email)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if !noVerify {
+		if safety, sErr := services.InspectRepoPreCommitSafety("."); sErr == nil && safety != nil {
+			for _, envF := range safety.EnvFiles {
+				fmt.Printf("\n  ⚠️  Sensitive file staged: %s (should not be committed!)\n", envF)
+				if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' & add to .gitignore (keeps disk file)?", envF), true) {
+					_ = services.HiddenCmd("git", "reset", "HEAD", "--", envF).Run()
+					_, _ = services.ScrubUnpushedFile(".", envF)
+				}
+			}
+			for _, lf := range safety.LargeFiles {
+				mb := float64(lf.SizeBytes) / (1024 * 1024)
+				fmt.Printf("\n  ⚠️  Staged file >95MB: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
+				if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' so future push is not blocked?", lf.File), true) {
+					_ = services.HiddenCmd("git", "reset", "HEAD", "--", lf.File).Run()
+				}
+			}
+			for _, sec := range safety.SecretFindings {
+				fmt.Printf("\n  🛑 Secret pattern [%s] detected in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
+				if !yesFlag && !services.IsNonInteractiveEnv() && !confirmInteractiveSimple("Commit anyway despite detected secret?", false) {
+					return fmt.Errorf("commit aborted to protect detected secret")
+				}
+			}
+		}
+	}
+
+	gitArgs := []string{"commit"}
+	if stageAll {
+		gitArgs = append(gitArgs, "-a")
+	}
+	if amend {
+		gitArgs = append(gitArgs, "--amend")
+	}
+	if noVerify {
+		gitArgs = append(gitArgs, "--no-verify")
+	}
+	if message != "" {
+		gitArgs = append(gitArgs, "-m", message)
+	}
+	c := exec.Command("git", gitArgs...)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	return c.Run()
 }
 
 var commitListCmd = &cobra.Command{
@@ -363,6 +473,12 @@ func shortHash(h string) string {
 }
 
 func init() {
+	commitCmd.Flags().StringP("message", "m", "", "Commit message")
+	commitCmd.Flags().BoolP("all", "a", false, "Stage modified tracked files (-a)")
+	commitCmd.Flags().Bool("amend", false, "Amend the previous commit")
+	commitCmd.Flags().Bool("no-verify", false, "Skip pre-commit guards")
+	commitCmd.Flags().BoolP("yes", "y", false, "Skip interactive confirmations")
+
 	commitListCmd.Flags().Int("last", 50, "Number of commits to show")
 	commitListCmd.Flags().String("repo", "", "Repository path (default: current directory)")
 

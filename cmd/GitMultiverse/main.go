@@ -27,7 +27,7 @@ var embeddedBinaries embed.FS
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.2.0"
+var appVersion = "2.3.0"
 
 var (
 	db  *gorm.DB
@@ -68,6 +68,17 @@ func main() {
 
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
+		if arg == "--auth-picker" || arg == "-auth-picker" {
+			repoArg, hostArg := parseAuthPickerArgs(os.Args[2:])
+			cfg = config.NewConfig()
+			db, err = config.InitializeDB(cfg)
+			if err != nil {
+				platformShowFatalError(fmt.Sprintf("Database initialization failed: %v", err))
+				os.Exit(1)
+			}
+			runGUIWithOptions("auth-picker", false, "", repoArg, hostArg)
+			return
+		}
 		if arg == "--classic-setup" || arg == "-classic-setup" || arg == "/classic-setup" {
 			platformRunInstaller(db, embeddedBinaries, appVersion)
 			return
@@ -85,7 +96,11 @@ func main() {
 			runCLI()
 			return
 		}
-		runGUI("workbench", !platformIsAlreadyInstalled())
+		initialRepo := ""
+		if len(os.Args) >= 3 && !strings.HasPrefix(os.Args[2], "-") {
+			initialRepo = os.Args[2]
+		}
+		runGUIWithOptions("workbench", !platformIsAlreadyInstalled(), initialRepo, "", "")
 		return
 	}
 
@@ -106,8 +121,33 @@ func runCLI() {
 	}
 }
 
+func parseAuthPickerArgs(args []string) (repo, host string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--repo" && i+1 < len(args) {
+			repo = args[i+1]
+			i++
+		} else if strings.HasPrefix(a, "--repo=") {
+			repo = strings.TrimPrefix(a, "--repo=")
+		} else if a == "--host" && i+1 < len(args) {
+			host = args[i+1]
+			i++
+		} else if strings.HasPrefix(a, "--host=") {
+			host = strings.TrimPrefix(a, "--host=")
+		}
+	}
+	return repo, host
+}
+
 func runGUI(bootMode string, showSetupBanner bool) {
+	runGUIWithOptions(bootMode, showSetupBanner, "", "", "")
+}
+
+func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authRepo, authHost string) {
 	app := NewApp(db, cfg, bootMode, showSetupBanner)
+	app.InitialRepo = initialRepo
+	app.AuthRepo = authRepo
+	app.AuthHost = authHost
 	title := "GitMultiverse"
 	var width, height int
 	minWidth, minHeight := 960, 640
@@ -130,6 +170,16 @@ func runGUI(bootMode string, showSetupBanner bool) {
 		maxWidth, maxHeight = 600, 420
 		bgColor = &options.RGBA{R: 240, G: 240, B: 240, A: 1}
 		winTheme = windows.Light
+	case "auth-picker":
+		title = "GitMultiverse - Sign In / Choose Account"
+		width, height = 500, 440
+		minWidth, minHeight = 460, 380
+		maxWidth, maxHeight = 620, 560
+		savedUI := LoadWorkbenchUIState()
+		if savedUI.Theme == "light" {
+			bgColor = &options.RGBA{R: 248, G: 250, B: 252, A: 1}
+			winTheme = windows.Light
+		}
 	default:
 		savedUI := LoadWorkbenchUIState()
 		width = savedUI.WindowWidth
@@ -146,8 +196,14 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	if bootMode == "workbench" {
 		singleLock = &options.SingleInstanceLock{
 			UniqueId: "com.gitmultiverse.workbench",
-			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
 				if app.ctx != nil {
+					if len(data.Args) >= 2 {
+						last := data.Args[len(data.Args)-1]
+						if last != "" && !strings.HasPrefix(last, "-") {
+							wailsRuntime.EventsEmit(app.ctx, "open-repo", last)
+						}
+					}
 					wailsRuntime.WindowUnminimise(app.ctx)
 					wailsRuntime.WindowShow(app.ctx)
 				}

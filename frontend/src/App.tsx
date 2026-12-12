@@ -36,6 +36,7 @@ import { CloneAndNewModal } from './views/RepositoriesView';
 import SystemView from './views/SystemView';
 import SetupWizardView from './views/SetupWizardView';
 import UninstallWizardView from './views/UninstallWizardView';
+import AuthPickerView from './views/AuthPickerView';
 
 import {
   analyzeError,
@@ -46,6 +47,7 @@ import {
   getCloneHistory,
   getDashboardStats,
   getDirectoryRules,
+  getInitialRepo,
   getPatterns,
   getSSHKeys,
   getWorkbenchState,
@@ -139,7 +141,7 @@ function normalizeReposSub(sub?: string): 'clone' | 'rules' {
 }
 
 function BootShell() {
-  const [bootMode, setBootMode] = useState<'installer' | 'uninstaller' | 'workbench' | null>(null);
+  const [bootMode, setBootMode] = useState<'installer' | 'uninstaller' | 'auth-picker' | 'workbench' | null>(null);
   const [initialState, setInitialState] = useState<WorkbenchUIState | null>(null);
 
   useEffect(() => {
@@ -153,6 +155,10 @@ function BootShell() {
       }
       if (mode === 'uninstaller') {
         setBootMode('uninstaller');
+        return;
+      }
+      if (mode === 'auth-picker') {
+        setBootMode('auth-picker');
         return;
       }
       const saved = await getWorkbenchState().catch(() => DEFAULT_UI_STATE);
@@ -197,6 +203,9 @@ function BootShell() {
   }
   if (bootMode === 'uninstaller') {
     return <UninstallWizardView />;
+  }
+  if (bootMode === 'auth-picker') {
+    return <AuthPickerView />;
   }
   return (
     <ErrorBoundary>
@@ -413,19 +422,40 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     if (didInitRef.current) return;
     didInitRef.current = true;
     refreshAll();
-    inspectRepoConfig(initialState.activeRepo || '')
-      .then((res) => {
+    (async () => {
+      const initRepo = await getInitialRepo().catch(() => '');
+      const target = initRepo || initialState.activeRepo || '';
+      if (initRepo) {
+        setPage('workspace');
+      }
+      try {
+        const res = await inspectRepoConfig(target);
         if (res && res.repoPath) {
           activeRepoRef.current = res.repoPath;
           setInspection((p) => p || res);
           setActiveRepoPath((p) => p || res.repoPath);
         }
-      })
-      .catch(() => {})
-      .finally(() => {
+      } catch {
+        // ignore missing fallback repo on first launch
+      } finally {
         scanRepos();
-      });
+      }
+    })();
   }, [initialState.activeRepo, refreshAll, scanRepos]);
+
+  useEffect(() => {
+    const rt = (window as { runtime?: { EventsOn?: (event: string, cb: (data: string) => void) => () => void } }).runtime;
+    if (!rt?.EventsOn) return;
+    const unsub = rt.EventsOn('open-repo', (repoDir: string) => {
+      if (repoDir) {
+        setPage('workspace');
+        void inspectRepo(repoDir);
+      }
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [inspectRepo]);
 
   const zoomIn = useCallback(() => setZoomLevel((z) => clampZoom(z + 0.1)), []);
   const zoomOut = useCallback(() => setZoomLevel((z) => clampZoom(z - 0.1)), []);
@@ -592,6 +622,31 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       { id: 'act-clone', group: 'Action', label: 'Clone or New Project...', kind: 'repo', run: () => setCloneModalOpen(true) },
       { id: 'act-diagnose', group: 'Action', label: 'Diagnose & Fix Git Error...', kind: 'rescue', run: () => openDiagnoseModal(activeRepoPath) },
       { id: 'act-open', group: 'Action', label: 'Open Project Folder...', kind: 'repo', run: handleBrowseRepo },
+      ...(activeRepoPath
+        ? [
+            {
+              id: 'act-sync',
+              group: 'Action',
+              label: `Sync Active Repo (${repoBase})`,
+              kind: 'repo' as const,
+              run: () => handleApplyFix(activeRepoPath, 'sync-divergent').catch((e) => toast(String(e), 'error')),
+            },
+            {
+              id: 'act-unlock',
+              group: 'Action',
+              label: `Clear Stale .git/index.lock (${repoBase})`,
+              kind: 'rescue' as const,
+              run: () => handleApplyFix(activeRepoPath, 'clear-index-lock').catch((e) => toast(String(e), 'error')),
+            },
+          ]
+        : []),
+      {
+        id: 'act-longpaths',
+        group: 'Action',
+        label: 'Fix Ghost Diffs & Windows Long Paths',
+        kind: 'rescue',
+        run: () => handleApplyFix(activeRepoPath, 'enable-longpaths-crlf-fix').catch((e) => toast(String(e), 'error')),
+      },
       {
         id: 'view-theme',
         group: 'Appearance',
@@ -1273,7 +1328,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.2.0</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.3.0</span>
         </div>
       </footer>
 

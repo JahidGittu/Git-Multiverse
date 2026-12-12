@@ -120,8 +120,13 @@ Test-Step "gitm fix --help" { & $gitm fix --help 2>&1 | Out-Null }
 # --- Auth ---
 Test-Step "gitm auth --help" { & $gitm auth --help 2>&1 | Out-Null }
 
-# --- Init ---
+# --- Everyday Verbs ---
 Test-Step "gitm init --help" { & $gitm init --help 2>&1 | Out-Null }
+Test-Step "gitm commit --help" { & $gitm commit --help 2>&1 | Out-Null }
+Test-Step "gitm push --help" { & $gitm push --help 2>&1 | Out-Null }
+Test-Step "gitm sync --help" { & $gitm sync --help 2>&1 | Out-Null }
+Test-Step "gitm undo --help" { & $gitm undo --help 2>&1 | Out-Null }
+Test-Step "gitm gui --help" { & $gitm gui --help 2>&1 | Out-Null }
 
 # --- Use ---
 Test-Step "gitm use --help" { & $gitm use --help 2>&1 | Out-Null }

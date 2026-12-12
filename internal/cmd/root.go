@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var Version = "2.2.0"
+var Version = "2.3.0"
 
 var RootCmd = &cobra.Command{
 	Use:   "gitm",
@@ -29,13 +29,19 @@ For more information, visit: https://gitmultiverse.com`,
 		// Interactive main menu when no subcommand provided
 		fmt.Println("\n  🚀 GitMultiverse (↑↓ select, Enter to run)")
 		idx, err := SelectOption("What would you like to do?", []string{
+			"Initialize repo with chosen account (init)",
+			"Safe commit (guard email & secrets)",
+			"Safe push (pre-check & 403 rescue)",
+			"Sync branch (stash + pull --rebase + pop)",
+			"Undo / Ctrl+Z (reflog & rescue branch)",
+			"Open Desktop Workbench GUI",
 			"Rescue 403 / Auth Issues",
 			"Manage accounts",
 			"Switch identity (use)",
 			"Detect account for URL",
 			"Clone repository",
 			"Manage directory rules",
-			"Manage commits",
+			"Manage commits & fix wrong emails",
 			"Fix wrong-identity commits",
 			"SSH keys",
 			"Backup / Restore",
@@ -53,6 +59,7 @@ For more information, visit: https://gitmultiverse.com`,
 			return err
 		}
 		children := []*cobra.Command{
+			initCmd, commitCmd, pushCmd, syncCmd, undoCmd, guiCmd,
 			rescueCmd, accountCmd, useCmd, detectCmd, cloneCmd, ruleCmd, commitCmd, fixCmd,
 			sshKeyCmd, backupCmd, hookCmd, authCmd, statusCmd, doctorCmd,
 		}

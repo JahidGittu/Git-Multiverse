@@ -22,7 +22,8 @@ var credentialCmd = &cobra.Command{
 	Short: "Git credential helper for multi-account HTTPS push/fetch isolation",
 	Long: `Implements Git's native credential helper protocol on stdin/stdout so each
 repository authenticates with its bound GitMultiverse account token instead of a
-single cached global OS login.
+single cached global OS login. When an account lacks a token or a repo is unbound
+during an interactive push, GitMultiverse prompts live via terminal or mini dialog.
 
 Configure Git to use it:
   git config --global --replace-all credential.helper "!gitm credential"
@@ -51,20 +52,33 @@ Configure Git to use it:
 			if err != nil {
 				return nil
 			}
+			ctx := context.Background()
 			cwd, _ := os.Getwd()
 			username, secret, acc, err := services.ResolveCredentialForURLWithUsername(
-				db, context.Background(), uuid.Nil, host, attrs["path"], attrs["username"], cwd,
+				db, ctx, uuid.Nil, host, attrs["path"], attrs["username"], cwd,
 			)
 			// Seamless isolated fallback: if bound/matched GitHub account is signed into `gh` CLI
 			// for this host+username, resolve its token via `gh auth token --hostname <host> --user <username>` and cache it.
 			if (err != nil || secret == "") && acc != nil && strings.EqualFold(acc.Provider, "github") && acc.Username != "" {
 				if ghTok, ghErr := services.ImportGHTokenForHostAndUser(host, acc.Username); ghErr == nil && ghTok != "" {
-					_ = services.StorePAT(db, context.Background(), acc.UserID, acc.ID, acc.Provider, acc.Username, ghTok, "gh-cli")
+					_ = services.StorePAT(db, ctx, acc.UserID, acc.ID, acc.Provider, acc.Username, ghTok, "gh-cli")
 					username = acc.Username
 					secret = ghTok
 					err = nil
 				}
 			}
+
+			// Live interactive/GUI auth recovery when missing token or unbound repo during `git push` / `git fetch`
+			if (err != nil || secret == "") && !services.IsNonInteractiveEnv() {
+				if liveUser, liveSecret, ok := resolveLiveCredentialInteractive(
+					ctx, db, host, attrs["path"], attrs["username"], cwd, acc,
+				); ok {
+					username = liveUser
+					secret = liveSecret
+					err = nil
+				}
+			}
+
 			if err != nil {
 				if errors.Is(err, services.ErrBoundCredentialUnavailable) {
 					fmt.Fprintf(os.Stderr, "[GitMultiverse] %v\n", err)

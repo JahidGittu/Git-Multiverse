@@ -28,9 +28,11 @@ import StatusPill from '../components/StatusPill';
 import {
   applyRescueFix,
   bulkReauthor,
+  clearRepoIndexLock,
   findMismatchedCommits,
   fixMismatchedCommits,
   getCommitFullMessage,
+  inspectRepoSafety,
   installHook,
   listCommits,
   openInEditor,
@@ -40,7 +42,9 @@ import {
   removeHook,
   reauthorCommit,
   rewordCommit,
+  scrubRepoUnpushedFile,
   testRepoAuth,
+  toggleRepoSSHSigning,
 } from '../api';
 import type {
   Account,
@@ -51,6 +55,7 @@ import type {
   MismatchedCommit,
   RepoAuthTestResult,
   RepoConfigInspection,
+  RepoSafetyReport,
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
@@ -111,6 +116,8 @@ export default function WorkspaceView({
   const [busyAction, setBusyAction] = useState('');
   const [authTesting, setAuthTesting] = useState(false);
   const [authTestRes, setAuthTestRes] = useState<RepoAuthTestResult | null>(null);
+  const [safetyTesting, setSafetyTesting] = useState(false);
+  const [safetyRes, setSafetyRes] = useState<RepoSafetyReport | null>(null);
   const [previewReq, setPreviewReq] = useState<{
     preview: ConfigPreviewResult;
     onApply: () => Promise<void>;
@@ -140,6 +147,7 @@ export default function WorkspaceView({
   useEffect(() => {
     setSelectedAcct('');
     setAuthTestRes(null);
+    setSafetyRes(null);
     setForcePushTip('');
   }, [effectiveRepo]);
 
@@ -196,6 +204,14 @@ export default function WorkspaceView({
 
   const globalHookOn = Boolean(inspection?.globalHookInstalled || stats?.globalHookInstalled);
   const repoHookOn = Boolean(inspection?.hooksInstalled);
+  const sshSigningOn = useMemo(() => {
+    const gpgSign = waterfall.find((w) => w.key.toLowerCase() === 'commit.gpgsign' && !w.overriddenBy);
+    const gpgFmt = waterfall.find((w) => w.key.toLowerCase() === 'gpg.format' && !w.overriddenBy);
+    return (
+      gpgSign?.value?.toLowerCase() === 'true' &&
+      gpgFmt?.value?.toLowerCase() === 'ssh'
+    );
+  }, [waterfall]);
 
   const matchedDirRule = useMemo(() => {
     if (!effectiveRepo) return undefined;
@@ -432,9 +448,9 @@ export default function WorkspaceView({
           </div>
         </div>
 
-        {/* 3-Layer Mental Model Strip + Sub-Tabs */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
-          <div className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit">
+        {/* 3-Layer Mental Model Strip + Sub-Tabs (kept strictly single-line at desktop widths) */}
+        <div className="flex flex-col gap-2 pt-1">
+          <div className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit overflow-x-auto max-w-full">
             {(
               [
                 ['identity', 'Identity & Auth'],
@@ -446,7 +462,7 @@ export default function WorkspaceView({
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                className={`px-3 py-1 rounded text-xs font-medium transition-colors ${
+                className={`px-3 py-1 rounded text-xs font-medium whitespace-nowrap transition-colors ${
                   subTab === id
                     ? 'bg-app-selected text-app-selected-text'
                     : 'text-app-muted hover:text-app-text'
@@ -604,6 +620,39 @@ export default function WorkspaceView({
                     {repoHookOn ? 'Turn Off' : 'Turn On'}
                   </button>
                 </div>
+
+                {/* Explicit SSH Commit Signing Toggle */}
+                <div className="p-3 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-app-text flex items-center gap-2">
+                      <span>SSH Commit Signing</span>
+                      <StatusPill tone={sshSigningOn ? 'ok' : 'muted'} label={sshSigningOn ? 'Verified On' : 'Off'} />
+                    </div>
+                    <p className="text-[11px] text-app-dim mt-0.5">
+                      Signs commits with your account SSH key for GitHub Verified badges.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() =>
+                      previewAndRun(
+                        'ssh-signing',
+                        sshSigningOn ? 'disable-ssh-signing' : 'enable-ssh-signing',
+                        activeAcctChoice,
+                        '',
+                        async () => {
+                          const res = await toggleRepoSSHSigning(effectiveRepo, !sshSigningOn, activeAcctChoice);
+                          toast(res.summary || 'Updated SSH commit signing', 'success');
+                          await Promise.resolve(onRefresh());
+                        }
+                      )
+                    }
+                    className="btn-secondary py-1 shrink-0"
+                  >
+                    {sshSigningOn ? 'Turn Off' : 'Turn On'}
+                  </button>
+                </div>
               </div>
 
               {accounts.length > 0 ? (
@@ -721,6 +770,97 @@ export default function WorkspaceView({
                       )}
                     </div>
                   )}
+
+                  {safetyRes && (
+                    <div
+                      className={`mt-2 p-2.5 rounded border text-xs space-y-1.5 ${
+                        (safetyRes.envFiles?.length || 0) === 0 &&
+                        (safetyRes.largeFiles?.length || 0) === 0 &&
+                        (safetyRes.secretFindings?.length || 0) === 0 &&
+                        !safetyRes.indexLocked &&
+                        !safetyRes.detachedHead
+                          ? 'border-app-ok/40 bg-app-surface text-app-ok'
+                          : 'border-app-warn/40 bg-app-surface text-app-warn'
+                      }`}
+                    >
+                      {(safetyRes.envFiles?.length || 0) === 0 &&
+                      (safetyRes.largeFiles?.length || 0) === 0 &&
+                      (safetyRes.secretFindings?.length || 0) === 0 &&
+                      !safetyRes.indexLocked &&
+                      !safetyRes.detachedHead ? (
+                        <div className="font-medium">
+                          Safe to push — no staged secrets, &gt;95 MB blobs, locks, or detached HEAD found.
+                        </div>
+                      ) : (
+                        <>
+                          {safetyRes.indexLocked && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>.git/index.lock is blocking commits</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await clearRepoIndexLock(effectiveRepo);
+                                    toast('Cleared stale .git/index.lock', 'success');
+                                    setSafetyRes(await inspectRepoSafety(effectiveRepo));
+                                    await Promise.resolve(onRefresh());
+                                  } catch (err) {
+                                    toast(String(err), 'error');
+                                  }
+                                }}
+                                className="btn-secondary py-0.5 text-[11px]"
+                              >
+                                Clear index.lock
+                              </button>
+                            </div>
+                          )}
+                          {safetyRes.detachedHead && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Repository is in Detached HEAD state</span>
+                              <button
+                                type="button"
+                                onClick={() => onApplyFix('reattach-head', {})}
+                                className="btn-secondary py-0.5 text-[11px]"
+                              >
+                                Save Onto Branch
+                              </button>
+                            </div>
+                          )}
+                          {(safetyRes.envFiles || []).map((f) => (
+                            <div key={f} className="flex items-center justify-between gap-2">
+                              <span className="font-mono truncate">Sensitive file: {f}</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await scrubRepoUnpushedFile(effectiveRepo, f);
+                                    toast(res.summary || `Scrubbed ${f}`, 'success');
+                                    setSafetyRes(await inspectRepoSafety(effectiveRepo));
+                                    await Promise.resolve(onRefresh());
+                                  } catch (err) {
+                                    toast(String(err), 'error');
+                                  }
+                                }}
+                                className="btn-primary py-0.5 text-[11px] shrink-0"
+                              >
+                                Scrub Unpushed
+                              </button>
+                            </div>
+                          ))}
+                          {(safetyRes.largeFiles || []).map((l) => (
+                            <div key={l.file} className="font-mono truncate">
+                              Oversized (&gt;95 MB): {l.file}
+                            </div>
+                          ))}
+                          {(safetyRes.secretFindings || []).map((s, idx) => (
+                            <div key={`${s.file}-${idx}`} className="font-mono truncate">
+                              {s.ruleName} in {s.file}:{s.lineNum} ({s.snippet})
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -802,6 +942,30 @@ export default function WorkspaceView({
                     {isSSHRemote ? 'Switch to HTTPS' : 'Switch to SSH'}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={safetyTesting}
+                  onClick={async () => {
+                    setSafetyTesting(true);
+                    try {
+                      const rep = await inspectRepoSafety(effectiveRepo);
+                      setSafetyRes(rep);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setSafetyTesting(false);
+                    }
+                  }}
+                  className="btn-secondary"
+                >
+                  {safetyTesting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                  )}
+                  {safetyTesting ? 'Scanning...' : 'Pre-Push Safety Scan'}
+                </button>
 
                 <button
                   type="button"
@@ -1021,9 +1185,23 @@ export default function WorkspaceView({
           )}
 
           <div className="surface overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-app-border flex items-center justify-between text-xs">
+            <div className="px-4 py-2.5 border-b border-app-border flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-app-text">Active Git Settings (This Repo → Folder Rule → Global)</span>
-              <span className="font-mono text-app-dim">{waterfall.length} entries</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void previewAndRun('longpaths-crlf', 'enable-longpaths-crlf-fix', '', '', async () => {
+                      await onApplyFix('enable-longpaths-crlf-fix', {});
+                    })
+                  }
+                  className="btn-ghost py-0.5 text-xs text-app-accent-soft"
+                  title="Enable core.longpaths=true and core.filemode=false to prevent Windows path errors and phantom diffs"
+                >
+                  Fix Ghost Diffs
+                </button>
+                <span className="font-mono text-app-dim">{waterfall.length} entries</span>
+              </div>
             </div>
             <div className="divide-y divide-app-border">
               {waterfall.length === 0 ? (

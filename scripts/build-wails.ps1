@@ -50,7 +50,7 @@ if (Get-Command rsrc -ErrorAction SilentlyContinue) {
 
 # Step 6: Build Wails v2 application natively via Go
 Write-Host "[6/6] Building Wails v2 desktop binary..." -ForegroundColor Yellow
-go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.2.0 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.2.0" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.3.0 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.3.0" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 if ($LASTEXITCODE -ne 0) { throw "Wails desktop build failed" }
 
 Write-Host "Build Complete: bin/GitMultiverse.exe" -ForegroundColor Green

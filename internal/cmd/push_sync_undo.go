@@ -1,0 +1,357 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/config"
+	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/spf13/cobra"
+)
+
+var pushCmd = &cobra.Command{
+	Use:   "push [git push arguments...]",
+	Short: "Pre-checked git push (verifies emails, secrets/large files, live auth & 403 recovery)",
+	Long: `Smart push wrapper that prevents common GitHub/GitLab push blockers BEFORE upload:
+- Clears stale .git/index.lock if crashed earlier
+- Warns & fixes unpushed wrong-email commits before pushing
+- Warns if .env secrets or >95MB files exist in unpushed commits (avoiding GH013/GH001)
+- Triggers live interactive or GUI auth mid-push if a token is missing
+- Automatically diagnoses any failed push stderr via 'gitm rescue'
+
+Examples:
+  gitm push
+  gitm push -u origin main
+  gitm push --follow-tags`,
+	DisableFlagParsing: false,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		yesFlag, _ := cmd.Flags().GetBool("yes")
+		forceLease, _ := cmd.Flags().GetBool("force-with-lease")
+		tagsFlag, _ := cmd.Flags().GetBool("tags")
+		followTags, _ := cmd.Flags().GetBool("follow-tags")
+		setUpstream, _ := cmd.Flags().GetBool("set-upstream")
+		skipCheck, _ := cmd.Flags().GetBool("no-verify")
+
+		if locked, stale, lockPath, _ := services.CheckRepoIndexLock("."); locked && stale && !yesFlag && !services.IsNonInteractiveEnv() {
+			if confirmInteractiveSimple(fmt.Sprintf("Found stale lock (%s) with no running Git. Remove it?", lockPath), true) {
+				if _, err := services.ClearStaleIndexLock("."); err != nil {
+					return err
+				}
+				fmt.Println("  ✅ Cleared stale index.lock")
+			}
+		}
+
+		if !skipCheck {
+			if mismatched, mErr := services.FindMismatchedCommits(".", 30); mErr == nil {
+				unpushedMismatch := 0
+				var expName, expEmail string
+				for _, m := range mismatched {
+					if !m.IsPushed {
+						unpushedMismatch++
+						expName = m.ExpectedName
+						expEmail = m.ExpectedEmail
+					}
+				}
+				if unpushedMismatch > 0 && expEmail != "" {
+					fmt.Printf("\n  ⚠️  Pre-push alert: %d unpushed commit(s) have a mismatched email instead of <%s>.\n", unpushedMismatch, expEmail)
+					fixIt := yesFlag
+					if !yesFlag && !services.IsNonInteractiveEnv() {
+						fixIt = confirmInteractiveSimple("Fix those unpushed commit email(s) before pushing?", true)
+					}
+					if fixIt {
+						fixed, fErr := services.FixMismatchedCommits(".", expName, expEmail, 30)
+						if fErr != nil {
+							fmt.Printf("  ⚠️  Could not auto-fix commits: %v\n", fErr)
+						} else if fixed > 0 {
+							fmt.Printf("  ✅ Rewrote %d unpushed commit(s) to %s <%s>\n", fixed, expName, expEmail)
+						}
+					}
+				}
+			}
+
+			if safety, sErr := services.InspectRepoPrePushSafety("."); sErr == nil && safety != nil {
+				if safety.DetachedHEAD {
+					fmt.Println("\n  ⚠️  You are in detached HEAD state. Run 'gitm undo' to save your commits onto a branch first.")
+				}
+				for _, envF := range safety.EnvFiles {
+					fmt.Printf("\n  ⚠️  Unpushed sensitive file detected: %s (risk of GitHub GH013 block!)\n", envF)
+					if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Scrub '%s' from unpushed commits (keeping local disk file) & ignore it?", envF), true) {
+						if _, scErr := services.ScrubUnpushedFile(".", envF); scErr != nil {
+							return scErr
+						}
+						fmt.Printf("  ✅ Scrubbed '%s' from unpushed history and added to .gitignore\n", envF)
+					}
+				}
+				for _, lf := range safety.LargeFiles {
+					mb := float64(lf.SizeBytes) / (1024 * 1024)
+					fmt.Printf("\n  ⚠️  Large file >95MB detected in unpushed commits: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
+					if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Remove '%s' from unpushed commits (keeping disk copy) & ignore it?", lf.File), false) {
+						if _, scErr := services.ScrubUnpushedFile(".", lf.File); scErr != nil {
+							return scErr
+						}
+						fmt.Printf("  ✅ Removed large blob '%s' from unpushed history\n", lf.File)
+					}
+				}
+				if len(safety.UnpushedTagNames) > 0 && !tagsFlag && !followTags && !yesFlag && !services.IsNonInteractiveEnv() {
+					if confirmInteractiveSimple(fmt.Sprintf("HEAD has local tag(s) [%s] not pushed yet. Include --follow-tags?", strings.Join(safety.UnpushedTagNames, ", ")), true) {
+						followTags = true
+					}
+				}
+			}
+		}
+
+		gitArgs := []string{"push"}
+		if forceLease {
+			gitArgs = append(gitArgs, "--force-with-lease")
+		}
+		if tagsFlag {
+			gitArgs = append(gitArgs, "--tags")
+		}
+		if followTags {
+			gitArgs = append(gitArgs, "--follow-tags")
+		}
+		if setUpstream {
+			gitArgs = append(gitArgs, "-u")
+		}
+		gitArgs = append(gitArgs, args...)
+
+		var stderrBuf bytes.Buffer
+		gitCmd := exec.Command("git", gitArgs...)
+		gitCmd.Stdin = os.Stdin
+		gitCmd.Stdout = os.Stdout
+		gitCmd.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
+		err := gitCmd.Run()
+		if err == nil {
+			return nil
+		}
+
+		errText := stderrBuf.String()
+		if (strings.Contains(strings.ToLower(errText), "non-fast-forward") || strings.Contains(strings.ToLower(errText), "fetch first")) &&
+			!yesFlag && !services.IsNonInteractiveEnv() {
+			if confirmInteractiveSimple("\nRemote branch has newer commits. Run safe 'git pull --rebase --autostash' and retry push?", true) {
+				if sErr := runSafeSync(".", false); sErr != nil {
+					return sErr
+				}
+				retryCmd := exec.Command("git", gitArgs...)
+				retryCmd.Stdin = os.Stdin
+				retryCmd.Stdout = os.Stdout
+				retryCmd.Stderr = os.Stderr
+				return retryCmd.Run()
+			}
+		}
+
+		// Auto-diagnose failure cleanly with plain-English remediation hints
+		if db, dbErr := initDB(); dbErr == nil {
+			ctx := context.Background()
+			user, _ := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+			if insp, iErr := services.AnalyzeAndDiagnoseError(db, ctx, user.ID, ".", errText); iErr == nil && len(insp.Issues) > 0 {
+				top := insp.Issues[0]
+				fmt.Fprintf(os.Stderr, "\n🛡️  [GitMultiverse Rescue] %s\n   Cause: %s\n   Fix:   %s\n", top.Title, top.RootCause, top.FixCommand)
+			}
+		}
+		return err
+	},
+}
+
+var syncCmd = &cobra.Command{
+	Use:   "sync",
+	Short: "Safely pull remote changes cleanly with rebase + auto-stash (and optional fork upstream)",
+	Long: `Runs 'git pull --rebase --autostash' cleanly after verifying there is no stale
+.git/index.lock, preserving dirty uncommitted edits automatically. Optionally syncs
+with an 'upstream' remote when working on open-source forks.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		upstream, _ := cmd.Flags().GetBool("upstream")
+		return runSafeSync(".", upstream)
+	},
+}
+
+func runSafeSync(repoDir string, fromUpstream bool) error {
+	if locked, stale, lockPath, _ := services.CheckRepoIndexLock(repoDir); locked && stale {
+		fmt.Printf("  Found stale lock %s — removing safely...\n", lockPath)
+		if _, err := services.ClearStaleIndexLock(repoDir); err != nil {
+			return err
+		}
+	}
+
+	remote := "origin"
+	if fromUpstream {
+		remote = "upstream"
+	} else if _, err := services.HiddenCmd("git", "-C", repoDir, "remote", "get-url", "origin").Output(); err != nil {
+		return fmt.Errorf("no 'origin' remote configured in this repository")
+	}
+
+	args := []string{"-C", repoDir, "pull", "--rebase", "--autostash"}
+	if fromUpstream {
+		brOut, _ := services.HiddenCmd("git", "-C", repoDir, "symbolic-ref", "--short", "HEAD").Output()
+		br := strings.TrimSpace(string(brOut))
+		if br == "" {
+			br = "main"
+		}
+		args = append(args, remote, br)
+	}
+
+	fmt.Printf("  Syncing safely (%s)...\n", strings.Join(args[2:], " "))
+	c := exec.Command("git", args...)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		fmt.Println("\n  ℹ️  Sync paused (likely a merge conflict). Options:")
+		fmt.Println("     • Resolve conflict markers in files, then run:  git add . && git rebase --continue")
+		fmt.Println("     • Cancel & go back cleanly right now:         git rebase --abort")
+		return err
+	}
+	fmt.Println("✅ Branch synced cleanly!")
+	return nil
+}
+
+var undoCmd = &cobra.Command{
+	Use:   "undo",
+	Short: "Ctrl+Z for Git: fix last commit, move unpushed commits to branch, or recover dropped commits",
+	Long: `Friendly step-by-step Git recovery without cryptic reflog/reset commands:
+- Amend last commit message or forgot-a-file cleanly
+- Move unpushed commits off main onto a new feature branch
+- Re-author unpushed wrong-email commits
+- Recover recently dropped/reset commits cleanly from reflog`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		moveBranch, _ := cmd.Flags().GetString("move")
+		if moveBranch != "" {
+			return moveUnpushedToBranch(".", moveBranch)
+		}
+
+		idx, err := SelectOption("Ctrl+Z for Git — what do you want to undo or rescue?", []string{
+			"Fix last commit message (safe amend)",
+			"Undo last commit safely (keep all file edits staged!)",
+			"Move unpushed commits onto a new feature branch",
+			"Fix wrong email on unpushed commits",
+			"Recover recently lost commits / branch (human reflog)",
+		}, 0)
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+
+		switch idx {
+		case 0:
+			msg, iErr := InputString("Enter corrected last commit message:", "", true)
+			if iErr != nil {
+				return iErr
+			}
+			c := exec.Command("git", "commit", "--amend", "-m", msg)
+			c.Stdin = os.Stdin
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			return c.Run()
+		case 1:
+			c := exec.Command("git", "reset", "--soft", "HEAD~1")
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			if err := c.Run(); err != nil {
+				return err
+			}
+			fmt.Println("✅ Undid last commit — all your modified files stay safely staged!")
+			return nil
+		case 2:
+			branchName, bErr := InputString("New feature branch name (e.g. feat/auth):", "", true)
+			if bErr != nil {
+				return bErr
+			}
+			return moveUnpushedToBranch(".", branchName)
+		case 3:
+			return fixCmd.RunE(fixCmd, nil)
+		case 4:
+			out, rErr := services.HiddenCmd("git", "reflog", "-n", "12", "--format=%h | %cr | %gs").Output()
+			if rErr != nil {
+				return fmt.Errorf("failed to inspect reflog: %w", rErr)
+			}
+			var entries []string
+			var hashes []string
+			for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				entries = append(entries, line)
+				hashes = append(hashes, strings.TrimSpace(strings.SplitN(line, "|", 2)[0]))
+			}
+			if len(entries) == 0 {
+				return fmt.Errorf("no reflog checkpoints found")
+			}
+			selIdx, sErr := SelectOption("Choose checkpoint to restore onto a safe recovery branch:", entries, 0)
+			if sErr != nil {
+				return sErr
+			}
+			recBranch := fmt.Sprintf("rescue-%s", hashes[selIdx])
+			c := exec.Command("git", "switch", "-c", recBranch, hashes[selIdx])
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			if err := c.Run(); err != nil {
+				return err
+			}
+			fmt.Printf("✅ Restored checkpoint %s onto new branch '%s' (nothing overwritten!).\n", hashes[selIdx], recBranch)
+			return nil
+		}
+		return nil
+	},
+}
+
+func moveUnpushedToBranch(repoDir, newBranch string) error {
+	cleanBranch := strings.TrimSpace(newBranch)
+	if cleanBranch == "" {
+		return fmt.Errorf("branch name cannot be empty")
+	}
+	c := exec.Command("git", "-C", repoDir, "switch", "-c", cleanBranch)
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("create branch %s: %w", cleanBranch, err)
+	}
+	fmt.Printf("✅ Switched your unpushed work cleanly onto branch '%s'.\n", cleanBranch)
+	return nil
+}
+
+var guiCmd = &cobra.Command{
+	Use:     "gui [path]",
+	Aliases: []string{"open", "ui"},
+	Short:   "Launch GitMultiverse Desktop Workbench directly on this repository",
+	Args:    cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		target := "."
+		if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+			target = args[0]
+		}
+		if err := services.LaunchDesktopWorkbench(target); err != nil {
+			return err
+		}
+		fmt.Println("🚀 Launching GitMultiverse Desktop Workbench...")
+		return nil
+	},
+}
+
+func init() {
+	pushCmd.Flags().BoolP("yes", "y", false, "Skip interactive pre-push confirmations")
+	pushCmd.Flags().Bool("force-with-lease", false, "Safe force push (--force-with-lease)")
+	pushCmd.Flags().Bool("tags", false, "Push all local tags")
+	pushCmd.Flags().Bool("follow-tags", false, "Push annotated tags reachable from pushed commits")
+	pushCmd.Flags().BoolP("set-upstream", "u", false, "Set upstream tracking branch")
+	pushCmd.Flags().Bool("no-verify", false, "Skip GitMultiverse pre-push safety checks")
+
+	syncCmd.Flags().Bool("upstream", false, "Pull/rebase directly from 'upstream' fork remote")
+	undoCmd.Flags().String("move", "", "Move current unpushed work immediately onto a new branch")
+
+	RootCmd.AddCommand(pushCmd)
+	RootCmd.AddCommand(syncCmd)
+	RootCmd.AddCommand(undoCmd)
+	RootCmd.AddCommand(guiCmd)
+}
+
+var _ = config.NewConfig

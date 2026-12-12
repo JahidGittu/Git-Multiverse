@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
@@ -559,6 +560,34 @@ func TestAppV22OverhaulRPCs(t *testing.T) {
 	pruned, err := app.PruneStaleDirectoryRules()
 	if err != nil || pruned != 1 {
 		t.Fatalf("expected PruneStaleDirectoryRules=1, got %d err=%v", pruned, err)
+	}
+
+	// v2.3.0 RPCs: InspectRepoSafety, ClearRepoIndexLock, ToggleRepoSSHSigning, SubmitAuthPickerSelection
+	safetyRep, err := app.InspectRepoSafety(repoDir)
+	if err != nil || safetyRep == nil || safetyRep.DetachedHEAD {
+		t.Fatalf("InspectRepoSafety unexpected: %+v err=%v", safetyRep, err)
+	}
+	lockFile := filepath.Join(repoDir, ".git", "index.lock")
+	if err := os.WriteFile(lockFile, []byte("stale"), 0644); err != nil {
+		t.Fatalf("write lockFile: %v", err)
+	}
+	past := time.Now().Add(-2 * time.Minute)
+	_ = os.Chtimes(lockFile, past, past)
+	if !services.IsGitProcessRunning() {
+		if cleared, err := app.ClearRepoIndexLock(repoDir); err != nil || cleared == "" {
+			t.Fatalf("ClearRepoIndexLock failed: %q err=%v", cleared, err)
+		}
+	} else {
+		_ = os.Remove(lockFile)
+	}
+	if resSignOn, err := app.ToggleRepoSSHSigning(repoDir, true, "JahidGittu"); err != nil || !resSignOn.Success {
+		t.Fatalf("ToggleRepoSSHSigning(true) failed: %+v err=%v", resSignOn, err)
+	}
+	if resSignOff, err := app.ToggleRepoSSHSigning(repoDir, false, ""); err != nil || !resSignOff.Success {
+		t.Fatalf("ToggleRepoSSHSigning(false) failed: %+v err=%v", resSignOff, err)
+	}
+	if err := app.SubmitAuthPickerSelection(repoDir, "github.com", "JahidGittu", "ghp_NewPickerToken1234567890abcd"); err != nil {
+		t.Fatalf("SubmitAuthPickerSelection failed: %v", err)
 	}
 
 	// RemoveUserCompletelyWithOptions(false): wipes DB accounts while keeping ~/.gitconfig entries intact

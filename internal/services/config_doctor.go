@@ -41,6 +41,7 @@ func RunDiagnostics(db *gorm.DB, ctx context.Context) []Diagnostic {
 	results = append(results, checkSSHKeyPermissions())
 	results = append(results, checkGitCredentialHelper())
 	results = append(results, checkGlobalHookStatus())
+	results = append(results, checkWindowsLongPaths())
 
 	return results
 }
@@ -60,6 +61,9 @@ func FixDiagnostic(db *gorm.DB, ctx context.Context, name string) error {
 		return fixGitCredentialHelper()
 	case "global-pre-commit-hook":
 		return InstallGlobalPreCommitHook()
+	case "windows-longpaths":
+		_, err := HiddenCmd("git", "config", "--global", "core.longpaths", "true").CombinedOutput()
+		return err
 	default:
 		return fmt.Errorf("no auto-fix available for: %s", name)
 	}
@@ -358,6 +362,24 @@ func checkGlobalHookStatus() Diagnostic {
 	}
 	d.Status = "warn"
 	d.Message = "Wrong-email commit blocker is turned off"
+	return d
+}
+
+func checkWindowsLongPaths() Diagnostic {
+	d := Diagnostic{Name: "windows-longpaths", Severity: "info", CanAutoFix: true}
+	if runtime.GOOS != "windows" {
+		d.Status = "pass"
+		d.Message = "Long paths supported natively on this OS"
+		d.CanAutoFix = false
+		return d
+	}
+	if out, err := HiddenCmd("git", "config", "--global", "--get", "core.longpaths").Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
+		d.Status = "pass"
+		d.Message = "Windows Git long paths (core.longpaths=true) enabled"
+		return d
+	}
+	d.Status = "warn"
+	d.Message = "Windows core.longpaths is unset (long node_modules/build paths may fail)"
 	return d
 }
 

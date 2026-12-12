@@ -86,6 +86,42 @@ if [ "$IS_ALLOWED" -eq 0 ] && command -v gitm >/dev/null 2>&1; then
         fi
     fi
 fi
+
+ALLOW_SENSITIVE=$(git config --bool --get gitmultiverse.allowSensitive 2>/dev/null)
+if [ "$ALLOW_SENSITIVE" != "true" ]; then
+    STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)
+    OLD_IFS="$IFS"
+    IFS='
+'
+    for f in $STAGED_FILES; do
+        BASE=$(basename "$f")
+        case "$BASE" in
+            .env|.env.*)
+                case "$BASE" in
+                    *.example|*.sample|*.template) ;;
+                    *)
+                        echo ""
+                        echo "  [GitMultiverse] WARNING: Sensitive .env file staged: $f"
+                        echo "  Unstage: git rm --cached \"$f\"  |  Bypass once: git commit --no-verify"
+                        echo "  Allow permanently: git config --local gitmultiverse.allowSensitive true"
+                        echo ""
+                        IFS="$OLD_IFS"
+                        exit 1
+                        ;;
+                esac
+                ;;
+            *.pem|*.p12|*.pfx|id_rsa|id_ed25519|id_ecdsa|.master_key)
+                echo ""
+                echo "  [GitMultiverse] WARNING: Private key / secret file staged: $f"
+                echo "  Unstage: git rm --cached \"$f\"  |  Bypass once: git commit --no-verify"
+                echo ""
+                IFS="$OLD_IFS"
+                exit 1
+                ;;
+        esac
+    done
+    IFS="$OLD_IFS"
+fi
 ` + hookBlockEnd + "\n"
 
 // PreCommitHookScript returns the standalone pre-commit hook script with shebang.

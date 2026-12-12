@@ -40,6 +40,34 @@ export function humanizeError(rawInput: unknown): string {
     return 'Missing commit author: Choose your Git name and email (pick an account and apply it to this project or everywhere).';
   }
 
+  if (lower.includes('gh013') || lower.includes('push protection')) {
+    return 'Secret detected (GH013): An unpushed commit contains a secret token or .env file. Use Scrub Unpushed File or gitm push to remove it from unpushed history cleanly.';
+  }
+
+  if (lower.includes('gh001') || lower.includes('exceeds github') || lower.includes('large files detected')) {
+    return 'File too large (GH001): A staged or unpushed file exceeds GitHub 100 MB limit. Remove it from unpushed commits cleanly and add it to .gitignore.';
+  }
+
+  if (lower.includes('saml enforcement') || lower.includes('protected by organization saml')) {
+    return 'Organization SAML SSO required: Authorize your GitHub token for this org on GitHub -> Tokens -> Configure SSO.';
+  }
+
+  if (lower.includes('without `workflow` scope') || lower.includes('create or update workflow')) {
+    return 'Missing workflow scope: Re-authenticate via gitm auth github or update your PAT with the "workflow" permission to push CI files.';
+  }
+
+  if (lower.includes('filename too long') || lower.includes('would be replaced by crlf') || lower.includes('lf will be replaced by crlf')) {
+    return 'Windows long paths or CRLF ghost diffs detected: Run "Fix Ghost Diffs" in Remotes & Config (or git config --global core.longpaths true).';
+  }
+
+  if (lower.includes('detached head') || lower.includes('not currently on a branch')) {
+    return 'Detached HEAD: You are not on a branch right now. Run gitm undo or create a recovery branch before committing.';
+  }
+
+  if (lower.includes('port 22') && (lower.includes('timed out') || lower.includes('refused'))) {
+    return 'SSH port 22 is blocked by your firewall/network. Switch GitHub SSH to port 443 via Diagnose & Fix Error.';
+  }
+
   if (lower.includes('index.lock') || lower.includes('another git process')) {
     return 'Repository is busy: Another Git process holds a lock file (.git/index.lock). Wait for it to finish or remove stale lock files.';
   }

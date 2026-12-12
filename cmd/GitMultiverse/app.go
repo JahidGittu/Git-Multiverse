@@ -28,12 +28,20 @@ type App struct {
 	cfg             *config.Config
 	BootMode        string
 	ShowInstaller   bool
+	InitialRepo     string
+	AuthRepo        string
+	AuthHost        string
 	installChan     chan InstallProgress
 	uninstallChan   chan UninstallProgress
 	selfCleanupDirs []string
 	mu              sync.RWMutex
 	isInstalling    atomic.Bool
 	isUninstalling  atomic.Bool
+}
+
+type AuthPickerContext struct {
+	RepoPath string `json:"repoPath"`
+	Host     string `json:"host"`
 }
 
 func NewApp(db *gorm.DB, cfg *config.Config, bootMode string, showInstaller bool) *App {
@@ -614,6 +622,89 @@ func (a *App) GetBootMode() string {
 		return "workbench"
 	}
 	return a.BootMode
+}
+
+func (a *App) GetInitialRepo() string {
+	return strings.TrimSpace(a.InitialRepo)
+}
+
+func (a *App) GetAuthPickerContext() AuthPickerContext {
+	return AuthPickerContext{
+		RepoPath: a.AuthRepo,
+		Host:     a.AuthHost,
+	}
+}
+
+// SubmitAuthPickerSelection binds repo identity and stores any newly provided PAT from the compact --auth-picker dialog.
+func (a *App) SubmitAuthPickerSelection(repoPath, host, accountName, patToken string) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	trimmedToken := strings.TrimSpace(patToken)
+	chosenName := strings.TrimSpace(accountName)
+
+	if chosenName == "" {
+		if trimmedToken == "" {
+			return fmt.Errorf("select an account or paste a Personal Access Token")
+		}
+		if strings.Contains(strings.ToLower(host), "gitlab") {
+			res, gErr := services.ImportFromGitLab(a.db, ctx, user.ID, trimmedToken)
+			if gErr != nil {
+				return gErr
+			}
+			_ = res
+		} else {
+			if _, gErr := services.ImportFromGitHub(a.db, ctx, user.ID, trimmedToken); gErr != nil {
+				return gErr
+			}
+		}
+		accs, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
+		if len(accs) == 0 {
+			return fmt.Errorf("imported token did not produce an account")
+		}
+		chosenName = accs[len(accs)-1].Name
+	}
+
+	var acc models.Account
+	if err := a.db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, chosenName).First(&acc).Error; err != nil {
+		return fmt.Errorf("account '%s' not found", chosenName)
+	}
+
+	if trimmedToken != "" {
+		if err := services.StorePAT(a.db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, trimmedToken, "pat"); err != nil {
+			return err
+		}
+	} else if !services.HasPAT(a.db, ctx, acc.ID) {
+		if strings.EqualFold(acc.Provider, models.ProviderGitHub) && acc.Username != "" {
+			if tok, gErr := services.ImportGHTokenForHostAndUser(host, acc.Username); gErr == nil && tok != "" {
+				_ = services.StorePAT(a.db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "gh-cli")
+			}
+		}
+	}
+
+	if !services.HasPAT(a.db, ctx, acc.ID) {
+		return fmt.Errorf("account '%s' still has no saved PAT token for HTTPS push", acc.Name)
+	}
+
+	if strings.TrimSpace(repoPath) != "" && services.IsGitRepositoryDir(repoPath) {
+		if _, err := services.SwitchProfile(a.db, ctx, user.ID, acc.Name, services.ScopeLocal, repoPath); err != nil {
+			return err
+		}
+	}
+
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+	return nil
+}
+
+// CancelAuthPicker closes the --auth-picker dialog cleanly when aborted by the user.
+func (a *App) CancelAuthPicker() {
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
 }
 
 func (a *App) GetDefaultInstallDir() string {
@@ -2227,6 +2318,59 @@ func (a *App) DiscoverSSHKeys() ([]models.SSHKeyResponse, error) {
 		_ = sshKeyRepo.Create(ctx, &key)
 	}
 	return a.GetSSHKeys()
+}
+
+// InspectRepoSafety runs pre-push safety & health inspection (.env, >95MB blobs, index.lock, detached HEAD) for a repository.
+func (a *App) InspectRepoSafety(repoPath string) (*services.RepoSafetyReport, error) {
+	rep, err := services.InspectRepoPrePushSafety(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	if pre, pErr := services.InspectRepoPreCommitSafety(repoPath); pErr == nil && pre != nil {
+		seenEnv := make(map[string]bool, len(rep.EnvFiles))
+		for _, f := range rep.EnvFiles {
+			seenEnv[f] = true
+		}
+		for _, f := range pre.EnvFiles {
+			if !seenEnv[f] {
+				rep.EnvFiles = append(rep.EnvFiles, f)
+			}
+		}
+		seenLarge := make(map[string]bool, len(rep.LargeFiles))
+		for _, l := range rep.LargeFiles {
+			seenLarge[l.File] = true
+		}
+		for _, l := range pre.LargeFiles {
+			if !seenLarge[l.File] {
+				rep.LargeFiles = append(rep.LargeFiles, l)
+			}
+		}
+		rep.SecretFindings = append(rep.SecretFindings, pre.SecretFindings...)
+	}
+	return rep, nil
+}
+
+// ClearRepoIndexLock clears a stale .git/index.lock only when no active git process is running.
+func (a *App) ClearRepoIndexLock(repoPath string) (string, error) {
+	return services.ClearStaleIndexLock(repoPath)
+}
+
+// ScrubRepoUnpushedFile removes an accidentally committed secret/env/large file from unpushed commits while keeping the file on disk.
+func (a *App) ScrubRepoUnpushedFile(repoPath, relPath string) (*services.RescueFixResult, error) {
+	return a.ApplyRescueFix(repoPath, "scrub-unpushed-secret", map[string]string{"file": relPath})
+}
+
+// ToggleRepoSSHSigning enables or disables SSH commit signing cleanly for the specified repo (or globally if empty).
+func (a *App) ToggleRepoSSHSigning(repoPath string, enable bool, accountName string) (*services.RescueFixResult, error) {
+	fixID := "enable-ssh-signing"
+	if !enable {
+		fixID = "disable-ssh-signing"
+	}
+	params := map[string]string{}
+	if accountName != "" {
+		params["account"] = accountName
+	}
+	return a.ApplyRescueFix(repoPath, fixID, params)
 }
 
 // --- Helpers ---

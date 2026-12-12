@@ -38,25 +38,26 @@ func NewGitInterceptor(db *gorm.DB, cfg *config.Config) *GitInterceptor {
 	}
 }
 
-// NeedsDBForCommand reports whether args dispatch to clone or init after global Git options.
+// NeedsDBForCommand reports whether args dispatch to clone, init, commit, or push after global Git options.
 func NeedsDBForCommand(args []string) bool {
 	sub, _ := parseLeadingGlobalGitFlags(args)
-	return sub == "clone" || sub == "init"
+	return sub == "clone" || sub == "init" || sub == "commit" || sub == "push"
+}
+
+var globalGitValueFlags = map[string]bool{
+	"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
+	"--namespace": true, "--super-prefix": true, "--config-env": true,
+	"--exec-path": true, "--list-cmds": true,
 }
 
 func parseLeadingGlobalGitFlags(args []string) (subcmd string, rest []string) {
-	globalValueFlags := map[string]bool{
-		"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
-		"--namespace": true, "--super-prefix": true, "--config-env": true,
-		"--exec-path": true, "--list-cmds": true,
-	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" {
 			return "", nil
 		}
 		if strings.HasPrefix(arg, "-") {
-			if !strings.Contains(arg, "=") && globalValueFlags[arg] && i+1 < len(args) {
+			if !strings.Contains(arg, "=") && globalGitValueFlags[arg] && i+1 < len(args) {
 				i++
 			}
 			continue
@@ -88,6 +89,20 @@ func (gi *GitInterceptor) InterceptCommand(args []string) error {
 			}
 		}
 		return gi.handleInitCommand(args, rest)
+	case "commit":
+		for _, a := range rest {
+			if a == "--help" || a == "-h" {
+				return gi.passthroughCommand(args)
+			}
+		}
+		return gi.handleCommitCommand(args, rest)
+	case "push":
+		for _, a := range rest {
+			if a == "--help" || a == "-h" {
+				return gi.passthroughCommand(args)
+			}
+		}
+		return gi.handlePushCommand(args, rest)
 	default:
 		return gi.passthroughCommand(args)
 	}
@@ -186,36 +201,12 @@ func sanitizeCloneFlags(otherArgs []string) ([]string, error) {
 	return clean, nil
 }
 
-// handleInitCommand handles the git init command
+// handleInitCommand handles the git init command cleanly including -b main flag parsing and interactive account selection.
 func (gi *GitInterceptor) handleInitCommand(fullArgs, initArgs []string) error {
 	if err := gi.passthroughCommand(fullArgs); err != nil {
 		return err
 	}
-	if gi.db == nil || gi.cfg == nil {
-		return nil
-	}
-
-	if gi.cfg.Features.AutoPermissions {
-		var defaultAccount models.Account
-		result := gi.db.Where("is_default = ? AND is_active = ?", true, true).First(&defaultAccount)
-		if result.Error == nil {
-			repoPath := ""
-			for _, arg := range initArgs {
-				if !strings.HasPrefix(arg, "-") {
-					repoPath = arg
-					break
-				}
-			}
-			if repoPath == "" {
-				repoPath, _ = os.Getwd()
-			} else if abs, aErr := filepath.Abs(repoPath); aErr == nil {
-				repoPath = abs
-			}
-			return gi.configureGitRepo(repoPath, &defaultAccount)
-		}
-	}
-
-	return nil
+	return gi.completeInitCommand(fullArgs, initArgs)
 }
 
 // handleCloneCommand handles the git clone command with automatic account detection
@@ -535,14 +526,20 @@ func getPatternID(pattern *models.Pattern) *uuid.UUID {
 	return nil
 }
 
-// passthroughCommand passes the command to the real git binary, preventing self-recursion.
-func (gi *GitInterceptor) passthroughCommand(args []string) error {
+// PassthroughGitBinary passes commands directly to the real git binary, preventing self-recursion.
+func PassthroughGitBinary(args []string) error {
 	cmd := exec.Command(resolveRealGitBinary(), args...)
+	cmd.Env = append(os.Environ(), "GITM_PASSTHROUGH=1")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
 
 	return cmd.Run()
+}
+
+// passthroughCommand passes the command to the real git binary, preventing self-recursion.
+func (gi *GitInterceptor) passthroughCommand(args []string) error {
+	return PassthroughGitBinary(args)
 }
 
 // resolveRealGitBinary finds the actual system git executable, skipping GitMultiverse shim directories.
