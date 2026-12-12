@@ -115,6 +115,7 @@ export interface RepoScanResult {
   userEmail: string;
   accountName: string;
   expectedAccount?: string;
+  ownerAccount?: string;
   namespace?: string;
   status: string;
   hasIssue: boolean;

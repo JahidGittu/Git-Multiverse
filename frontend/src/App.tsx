@@ -92,6 +92,12 @@ const DEFAULT_UI_STATE: WorkbenchUIState = {
   systemSub: 'general',
 };
 
+function repoMatchesAccount(repo: RepoScanResult, accountName: string): boolean {
+  if (!accountName || accountName === 'all') return true;
+  const owner = (repo.ownerAccount || repo.expectedAccount || repo.accountName || '').trim().toLowerCase();
+  return owner === accountName.trim().toLowerCase();
+}
+
 function clampZoom(z: number): number {
   const rounded = Math.round(z * 10) / 10;
   return Math.min(1.5, Math.max(0.7, rounded));
@@ -238,6 +244,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [showInstaller, setShowInstaller] = useState(false);
   const [importingFromPC, setImportingFromPC] = useState(false);
   const [repoFilter, setRepoFilter] = useState<'all' | 'warn'>('all');
+  const [accountFilter, setAccountFilter] = useState<string>('all');
 
   const [activeRepoPath, setActiveRepoPath] = useState(initialState.activeRepo || '');
   const activeRepoRef = useRef(initialState.activeRepo || '');
@@ -556,9 +563,24 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, activeRepoPath, theme, zoomIn, zoomOut, zoomReset]);
 
+  useEffect(() => {
+    if (
+      accountFilter !== 'all' &&
+      accounts.length > 0 &&
+      !accounts.some((a) => a.name.toLowerCase() === accountFilter.toLowerCase())
+    ) {
+      setAccountFilter('all');
+    }
+  }, [accounts, accountFilter]);
+
   const issueCount = inspection?.issues?.length || 0;
-  const warnRepoCount = repos.filter((r) => r.hasIssue).length;
-  const visibleRepos = repoFilter === 'warn' && warnRepoCount > 0 ? repos.filter((r) => r.hasIssue) : repos;
+  const allWarnCount = repos.filter((r) => r.hasIssue).length;
+  const scopedRepos = useMemo(
+    () => (accountFilter === 'all' ? repos : repos.filter((r) => repoMatchesAccount(r, accountFilter))),
+    [repos, accountFilter]
+  );
+  const warnRepoCount = scopedRepos.filter((r) => r.hasIssue).length;
+  const visibleRepos = repoFilter === 'warn' && warnRepoCount > 0 ? scopedRepos.filter((r) => r.hasIssue) : scopedRepos;
   const repoLabel = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : 'Open Project';
   const credActive = Boolean(
     inspection?.credentialHelpers?.some((h) => h.includes('gitm credential')) ||
@@ -689,8 +711,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 const active = page === item.id;
                 let badgeText = '';
                 let badgeWarn = false;
-                if (item.id === 'overview' && warnRepoCount > 0) {
-                  badgeText = String(warnRepoCount);
+                if (item.id === 'overview' && allWarnCount > 0) {
+                  badgeText = String(allWarnCount);
                   badgeWarn = true;
                 } else if (item.id === 'workspace' && issueCount > 0) {
                   badgeText = String(issueCount);
@@ -778,10 +800,19 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             {/* Scoped Projects List (Strictly ONLY this list scrolls) */}
             <div className="flex-1 min-h-0 flex flex-col py-2">
               <div className="px-3 py-1 flex items-center justify-between gap-1 shrink-0">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim">
-                  Projects ({repos.length})
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim truncate">
+                  {accountFilter === 'all' ? `Projects (${scopedRepos.length})` : `${accountFilter} (${scopedRepos.length})`}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {accountFilter !== 'all' && (
+                    <button
+                      onClick={() => setAccountFilter('all')}
+                      className="text-[10px] text-app-accent-soft hover:underline"
+                      title="Show all accounts' projects"
+                    >
+                      All
+                    </button>
+                  )}
                   {warnRepoCount > 0 && (
                     <button
                       onClick={() => setRepoFilter((f) => (f === 'warn' ? 'all' : 'warn'))}
@@ -804,6 +835,27 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   </button>
                 </div>
               </div>
+
+              {accounts.length > 0 && (
+                <div className="px-2 pt-1 pb-0.5 shrink-0">
+                  <select
+                    value={accountFilter}
+                    onChange={(e) => setAccountFilter(e.target.value)}
+                    className="w-full px-2 py-1 rounded bg-app-input border border-app-border text-[11px] text-app-text focus:outline-none focus:border-app-accent cursor-pointer"
+                    title="Filter projects by Git account"
+                  >
+                    <option value="all">All Accounts ({repos.length})</option>
+                    {accounts.map((acc) => {
+                      const count = repos.filter((r) => repoMatchesAccount(r, acc.name)).length;
+                      return (
+                        <option key={acc.id} value={acc.name}>
+                          {acc.name} ({count})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
 
               <div className="flex-1 min-h-0 overflow-y-auto mt-1 space-y-0.5 px-2">
                 {visibleRepos.length === 0 ? (
@@ -892,6 +944,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   stats={stats}
                   rules={rules}
                   repos={repos}
+                  accountFilter={accountFilter}
+                  onAccountFilterChange={setAccountFilter}
                   activeRepoPath={activeRepoPath}
                   scanning={scanning}
                   importingFromPC={importingFromPC}
@@ -1027,13 +1081,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           </button>
 
           <button
-            onClick={() => setPage(warnRepoCount > 0 ? 'overview' : 'workspace')}
+            onClick={() => setPage(allWarnCount > 0 ? 'overview' : 'workspace')}
             className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
             title="View Project Health Across All Repositories"
           >
-            {warnRepoCount > 0 ? (
+            {allWarnCount > 0 ? (
               <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--pill-warn-text)' }}>
-                <AlertTriangle className="w-3 h-3" /> {warnRepoCount} Project Warning{warnRepoCount > 1 ? 's' : ''}
+                <AlertTriangle className="w-3 h-3" /> {allWarnCount} Project Warning{allWarnCount > 1 ? 's' : ''}
               </span>
             ) : (
               <span className="text-app-muted flex items-center gap-1">

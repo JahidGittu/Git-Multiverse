@@ -9,6 +9,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"gorm.io/gorm"
 )
 
@@ -20,6 +21,7 @@ type RepoScanResult struct {
 	UserEmail       string `json:"userEmail"`
 	AccountName     string `json:"accountName"`
 	ExpectedAccount string `json:"expectedAccount,omitempty"`
+	OwnerAccount    string `json:"ownerAccount,omitempty"`
 	Namespace       string `json:"namespace,omitempty"`
 	Status          string `json:"status"`
 	HasIssue        bool   `json:"hasIssue"`
@@ -171,7 +173,7 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		}
 	}
 
-	// Cross-check pattern detection against remote URL when present
+	// Cross-check pattern detection against remote URL when present (ignore weak default fallback for ownership)
 	var patternExpected *models.Account
 	if result.RemoteURL != "" && len(accounts) > 0 {
 		var allPatterns []models.Pattern
@@ -179,12 +181,29 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			allPatterns = append(allPatterns, a.Patterns...)
 		}
 		det := detection.NewDetector(allPatterns, accounts)
-		if res := det.Detect(result.RemoteURL); res != nil {
-			patternExpected = res.Account
+		if res := det.Detect(result.RemoteURL); res != nil && res.Account != nil {
+			isDefaultFallback := len(res.MatchedCriteria) == 1 && res.MatchedCriteria[0] == "default_account"
+			if !isDefaultFallback {
+				patternExpected = res.Account
+			}
+		}
+		if patternExpected == nil {
+			parsed := pkgGit.ParseURL(result.RemoteURL)
+			if parsed.Owner != "" {
+				for i := range accounts {
+					if strings.EqualFold(parsed.Owner, accounts[i].Username) || strings.EqualFold(parsed.Owner, accounts[i].Name) {
+						patternExpected = &accounts[i]
+						break
+					}
+				}
+			}
 		}
 	}
 	if patternExpected != nil {
 		result.ExpectedAccount = patternExpected.Name
+		result.OwnerAccount = patternExpected.Name
+	} else if result.AccountName != "" {
+		result.OwnerAccount = result.AccountName
 	}
 
 	defaultAcctName := ""

@@ -515,3 +515,102 @@ func TestImportGitAccounts_MultiSourceAndPlaceholderFilter(t *testing.T) {
 		t.Fatalf("expected exactly 5 deduplicated real accounts, got %d: %+v", len(accounts), accounts)
 	}
 }
+
+func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	runGitTestCmd(t, "", "config", "--global", "user.name", "JahidGittu")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "jahid@real.dev")
+	runGitTestCmd(t, "", "config", "--global", "credential.helper", "manager")
+
+	jahidAcc := models.Account{
+		ID:        uuid.New(),
+		UserID:    userID,
+		Name:      "JahidGittu",
+		Username:  "JahidGittu",
+		Email:     "jahid@real.dev",
+		Provider:  models.ProviderGitHub,
+		IsDefault: true,
+		IsActive:  true,
+	}
+	pttaAcc := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "PTTABD",
+		Username: "PTTABD",
+		Email:    "pttabd@users.noreply.github.com",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}
+	if err := db.Create(&jahidAcc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&pttaAcc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Pattern{
+		ID:          uuid.New(),
+		AccountID:   pttaAcc.ID,
+		PatternType: models.PatternTypeOrg,
+		Pattern:     "pttabd",
+		Priority:    8,
+		IsEnabled:   true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	root := filepath.Join(tmpHome, "Workspace")
+	// 1. PTTABD repo currently committing as JahidGittu -> should be owned by PTTABD and flagged Wrong Acct
+	repoPTT := filepath.Join(root, "mistimukh")
+	_ = os.MkdirAll(repoPTT, 0755)
+	runGitTestCmd(t, "", "init", repoPTT)
+	runGitTestCmd(t, repoPTT, "remote", "add", "origin", "https://github.com/PTTABD/mistimukh.git")
+
+	// 2. Third-party cloned repo with HTTPS & active JahidGittu -> owned by JahidGittu, no fake ExpectedAccount, flagged 403 Risk
+	repoThird := filepath.Join(root, "hero-resources")
+	_ = os.MkdirAll(repoThird, 0755)
+	runGitTestCmd(t, "", "init", repoThird)
+	runGitTestCmd(t, repoThird, "remote", "add", "origin", "https://github.com/ProgrammingHero1/hero-resources.git")
+
+	// 3. Subfolder images/.git inside Responsive/ -> owned by PTTABD, flagged Subfolder
+	respParent := filepath.Join(root, "Responsive")
+	respImages := filepath.Join(respParent, "images")
+	_ = os.MkdirAll(respImages, 0755)
+	_ = os.WriteFile(filepath.Join(respParent, "index.html"), []byte("<h1>Hi</h1>"), 0644)
+	runGitTestCmd(t, "", "init", respImages)
+	runGitTestCmd(t, respImages, "remote", "add", "origin", "https://github.com/PTTABD/responsive.git")
+
+	results, err := ScanRepositories(db, ctx, root)
+	if err != nil {
+		t.Fatalf("ScanRepositories: %v", err)
+	}
+	byBase := map[string]RepoScanResult{}
+	for _, r := range results {
+		byBase[filepath.Base(r.Path)] = r
+	}
+
+	gotPTT, ok := byBase["mistimukh"]
+	if !ok {
+		t.Fatalf("missing mistimukh in scan results: %+v", results)
+	}
+	if gotPTT.OwnerAccount != "PTTABD" || gotPTT.Status != "remote-mismatch" || gotPTT.IssueTag != "Wrong Acct" || gotPTT.FixID != "bind-account-https" {
+		t.Fatalf("unexpected PTTABD repo scan result: %+v", gotPTT)
+	}
+
+	gotThird, ok := byBase["hero-resources"]
+	if !ok {
+		t.Fatalf("missing hero-resources in scan results: %+v", results)
+	}
+	if gotThird.OwnerAccount != "JahidGittu" || gotThird.ExpectedAccount != "" || gotThird.Status != "https-403-risk" || gotThird.IssueTag != "403 Risk" {
+		t.Fatalf("unexpected 3rd-party repo scan result: %+v", gotThird)
+	}
+
+	gotSub, ok := byBase["images"]
+	if !ok {
+		t.Fatalf("missing images in scan results: %+v", results)
+	}
+	if gotSub.OwnerAccount != "PTTABD" || gotSub.Status != "wrong-folder" || gotSub.IssueTag != "Subfolder" || gotSub.FixID != "move-repo-up" {
+		t.Fatalf("unexpected wrong-folder repo scan result: %+v", gotSub)
+	}
+}
