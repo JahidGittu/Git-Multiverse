@@ -4,49 +4,49 @@
 
 :root,
 [data-theme='dark'] {
-  --app-chrome: 22 25 32;
-  --app-bg: 28 32 40;
-  --app-surface: 36 41 51;
-  --app-hover: 46 53 66;
-  --app-selected: 43 76 130;
+  --app-chrome: 18 20 26;
+  --app-bg: 22 25 32;
+  --app-surface: 28 32 41;
+  --app-hover: 38 43 56;
+  --app-selected: 37 64 112;
   --app-selected-text: 248 250 252;
-  --app-input: 20 23 29;
-  --app-border: 52 58 72;
-  --app-border-strong: 70 79 98;
+  --app-input: 16 18 24;
+  --app-border: 40 46 58;
+  --app-border-strong: 56 64 80;
   --app-accent: 37 99 235;
   --app-accent-hover: 59 130 246;
   --app-accent-soft: 125 180 255;
-  --app-text: 237 242 249;
-  --app-muted: 168 179 198;
-  --app-dim: 125 138 160;
-  --app-scroll-thumb: 62 71 90;
-  --app-scroll-hover: 84 96 120;
-  --pill-ok-bg: rgba(16, 185, 129, 0.15);
+  --app-text: 232 238 246;
+  --app-muted: 155 166 184;
+  --app-dim: 110 122 142;
+  --app-scroll-thumb: 54 62 78;
+  --app-scroll-hover: 74 85 108;
+  --pill-ok-bg: rgba(16, 185, 129, 0.11);
   --pill-ok-text: #34d399;
-  --pill-ok-border: rgba(16, 185, 129, 0.34);
-  --pill-warn-bg: rgba(245, 158, 11, 0.15);
+  --pill-ok-border: rgba(16, 185, 129, 0.26);
+  --pill-warn-bg: rgba(245, 158, 11, 0.11);
   --pill-warn-text: #fbbf24;
-  --pill-warn-border: rgba(245, 158, 11, 0.34);
-  --pill-err-bg: rgba(239, 68, 68, 0.15);
+  --pill-warn-border: rgba(245, 158, 11, 0.26);
+  --pill-err-bg: rgba(239, 68, 68, 0.11);
   --pill-err-text: #f87171;
-  --pill-err-border: rgba(239, 68, 68, 0.34);
-  --pill-acc-bg: rgba(59, 130, 246, 0.16);
+  --pill-err-border: rgba(239, 68, 68, 0.26);
+  --pill-acc-bg: rgba(59, 130, 246, 0.12);
   --pill-acc-text: #93c5fd;
-  --pill-acc-border: rgba(59, 130, 246, 0.34);
-  --pill-mut-bg: rgba(148, 163, 184, 0.14);
-  --pill-mut-text: #b8c4d6;
-  --pill-mut-border: #3c4457;
+  --pill-acc-border: rgba(59, 130, 246, 0.28);
+  --pill-mut-bg: rgba(148, 163, 184, 0.10);
+  --pill-mut-text: #a5b2c5;
+  --pill-mut-border: rgba(148, 163, 184, 0.18);
 }
 
 [data-theme='light'] {
-  --app-chrome: 241 245 249;
-  --app-bg: 248 250 252;
+  --app-chrome: 243 245 248;
+  --app-bg: 250 251 253;
   --app-surface: 255 255 255;
   --app-hover: 238 242 247;
-  --app-selected: 219 234 254;
+  --app-selected: 224 236 255;
   --app-selected-text: 30 58 138;
   --app-input: 255 255 255;
-  --app-border: 226 232 240;
+  --app-border: 228 232 239;
   --app-border-strong: 203 213 225;
   --app-accent: 37 99 235;
   --app-accent-hover: 29 78 216;
@@ -115,29 +115,29 @@
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-app-accent hover:bg-app-accent-hover text-white rounded-md
-           font-medium text-xs shadow-sm transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-app-accent hover:bg-app-accent-hover text-white rounded-md
+           font-medium text-xs transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 bg-app-surface hover:bg-app-hover text-app-text rounded-md
-           font-medium text-xs border border-app-border-strong shadow-sm transition-colors duration-150 disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-app-surface hover:bg-app-hover text-app-text rounded-md
+           font-medium text-xs border border-app-border-strong transition-colors duration-150 disabled:opacity-50 cursor-pointer;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-md font-medium text-xs transition-colors duration-150 disabled:opacity-50 cursor-pointer;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md font-medium text-xs transition-colors duration-150 disabled:opacity-50 cursor-pointer;
     background: var(--pill-err-bg);
     color: var(--pill-err-text);
     border: 1px solid var(--pill-err-border);
   }
 
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 hover:bg-app-hover text-app-muted hover:text-app-text
+    @apply inline-flex items-center justify-center gap-1.5 px-2 py-1 hover:bg-app-hover text-app-muted hover:text-app-text
            rounded-md font-medium text-xs transition-colors duration-150 cursor-pointer;
   }
 
   .surface {
-    @apply bg-app-surface border border-app-border rounded-lg shadow-sm;
+    @apply bg-app-surface border border-app-border rounded-lg;
   }
 
   .input {
@@ -156,7 +156,7 @@
   }
 
   .pill {
-    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium leading-none whitespace-nowrap shrink-0;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium leading-none whitespace-nowrap shrink-0;
   }
 
   .pill-ok {

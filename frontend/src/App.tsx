@@ -700,8 +700,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       {/* Main Two-Pane Antigravity Shell (NO duplicate icon bar + tab bar + breadcrumb!) */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {explorerOpen ? (
-          <aside className="w-64 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-hidden select-none shrink-0">
-            {/* Primary Clear Labeled Navigation */}
+          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-hidden select-none shrink-0">
+            {/* Primary Clean Navigation (VS Code style: quiet right-aligned numbers, no pill clutter) */}
             <nav className="p-2 space-y-0.5 border-b border-app-border shrink-0">
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-app-dim">
                 Navigation
@@ -728,7 +728,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     onClick={() => setPage(item.id)}
                     className={`w-full px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs transition-colors ${
                       active
-                        ? 'bg-app-selected text-app-selected-text font-medium shadow-sm'
+                        ? 'bg-app-selected text-app-selected-text font-medium'
                         : 'text-app-muted hover:bg-app-hover hover:text-app-text'
                     }`}
                   >
@@ -742,11 +742,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     </span>
                     {badgeText && (
                       <span
-                        className={
-                          badgeWarn
-                            ? 'pill-warn !text-[10px] !font-semibold !py-0.5 !px-1.5'
-                            : 'pill-muted !text-[10px] !font-semibold !py-0.5 !px-1.5'
-                        }
+                        className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                          badgeWarn ? 'text-amber-500 font-semibold' : 'text-app-dim'
+                        }`}
                       >
                         {badgeText}
                       </span>
@@ -875,8 +873,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                           inspectRepo(repo.path);
                           setPage('workspace');
                         }}
-                        title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueReason || 'Needs attention'}` : ''}`}
-                        className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                        title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueTag || 'Warning'}: ${repo.issueReason || 'Needs attention'}` : ' — Healthy'}`}
+                        className={`w-full px-2 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
                           selected && page === 'workspace'
                             ? 'bg-app-selected text-app-selected-text font-medium'
                             : 'text-app-muted hover:bg-app-hover hover:text-app-text'
@@ -884,17 +882,12 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                       >
                         <span className="flex items-center gap-2 min-w-0">
                           <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              repo.hasIssue ? 'bg-amber-500' : 'bg-emerald-500'
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              repo.hasIssue ? 'bg-amber-400' : 'bg-emerald-500/75'
                             }`}
                           />
-                          <span className="truncate font-mono text-[11px]">{base}</span>
+                          <span className="truncate font-mono text-[11.5px]">{base}</span>
                         </span>
-                        {repo.hasIssue && repo.issueTag && (
-                          <span className="pill-warn !text-[9px] !py-0.5 !px-1.5 !rounded shrink-0">
-                            {repo.issueTag}
-                          </span>
-                        )}
                       </button>
                     );
                   })

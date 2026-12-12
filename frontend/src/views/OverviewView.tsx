@@ -1,22 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   ArrowRight,
   CheckCircle2,
   FolderGit2,
   FolderOpen,
-  FolderPlus,
-  GitCommitHorizontal,
-  GitFork,
   HelpCircle,
-  KeyRound,
   Lock,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Terminal,
   UserCheck,
   Wrench,
 } from 'lucide-react';
@@ -85,7 +79,7 @@ export default function OverviewView({
 }: OverviewViewProps) {
   const { toast } = useToast();
   const [queueFilter, setQueueFilter] = useState<'warn' | 'all'>('warn');
-  const [guideOpen, setGuideOpen] = useState<boolean>(accounts.length === 0);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [rescueOpen, setRescueOpen] = useState(false);
   const [rescueRepo, setRescueRepo] = useState(activeRepoPath || repos[0]?.path || '');
@@ -305,12 +299,12 @@ export default function OverviewView({
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
-            onClick={() => setGuideOpen((v) => !v)}
-            className={`btn-secondary ${guideOpen ? 'border-app-accent text-app-accent-soft' : ''}`}
-            title="Show 3-step visual workflow guide"
+            onClick={() => setGuideOpen(true)}
+            className="btn-ghost"
+            title="How GitMultiverse works (3 simple steps)"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            {guideOpen ? 'Hide Guide' : 'How It Works'}
+            Guide
           </button>
           <button
             onClick={() => {
@@ -329,7 +323,7 @@ export default function OverviewView({
             className="btn-secondary"
           >
             <Sparkles className="w-3.5 h-3.5 text-app-accent-soft" />
-            {importingFromPC ? 'Scanning PC...' : 'Import PC Accounts'}
+            {importingFromPC ? 'Scanning PC...' : 'Import PC'}
           </button>
           <button
             onClick={onScanRepos}
@@ -342,192 +336,105 @@ export default function OverviewView({
         </div>
       </div>
 
-      {/* Clear 3-Step Visual Workflow Guide (Interactive Onboarding) */}
-      {guideOpen && (
-        <div className="surface p-4 border-app-accent/35 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-app-text">
-              How GitMultiverse Works — Complete Workflow in 3 Steps
-            </span>
-            <button onClick={() => setGuideOpen(false)} className="text-[11px] text-app-dim hover:text-app-text">
-              Dismiss
-            </button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <button
-              onClick={() => onNavigate('accounts')}
-              className="p-3 rounded-md bg-app-input border border-app-border hover:border-app-border-strong text-left transition-colors space-y-1 cursor-pointer"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>1. Save Accounts &amp; Logins</span>
-                <span className="pill-accent">Accounts &amp; Logins</span>
-              </div>
-              <p className="text-[11px] text-app-muted leading-relaxed">
-                Keep personal, client &amp; work accounts safe in one place with separate access tokens or SSH keys.
-              </p>
-            </button>
-
-            <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>2. Turn On Login &amp; Email Safety</span>
-                <span className={credIsolated && globalHookOn ? 'pill-ok' : 'pill-warn'}>
-                  {credIsolated && globalHookOn ? 'Protected' : '1-Click Below'}
-                </span>
-              </div>
-              <p className="text-[11px] text-app-muted leading-relaxed">
-                Turn on <strong className="text-app-text">Separate Push Logins</strong> to stop wrong-account push blocks and{' '}
-                <strong className="text-app-text">Commit Blocker</strong> to stop wrong emails.
-              </p>
-            </div>
-
-            <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>3. View &amp; Fix Per Account</span>
-                <span className="pill-muted">Below</span>
-              </div>
-              <p className="text-[11px] text-app-muted leading-relaxed">
-                Click any account below to see <strong>only its own project folders</strong>, fix wrong emails together, or edit commits.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Optional CLI Registration Alert */}
-      {showInstaller && (
-        <div className="surface p-4 border-app-accent/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <Terminal className="w-4 h-4 text-app-accent-soft shrink-0 mt-0.5" />
-            <div>
-              <div className="text-xs font-semibold text-app-text">
-                Add <code className="font-mono">gitm</code> Command to Terminal
-              </div>
-              <p className="text-xs text-app-muted mt-0.5">
-                Add the terminal command and desktop shortcuts without Admin popups.
-              </p>
-            </div>
-          </div>
-          <button onClick={onRunQuickSetup} className="btn-primary shrink-0">
-            Install / Repair CLI
-          </button>
-        </div>
-      )}
-
-      {/* Band 1: 2 Global Safeguards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        <div className="surface p-4 flex flex-col justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <Lock className="w-4 h-4 text-emerald-500" />
-                Separate Push Logins
-              </span>
-              <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-                {credIsolated ? 'Protected' : total403RiskCount > 0 ? `${total403RiskCount} Shared Logins` : 'Shared Login'}
-              </span>
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              {credIsolated
-                ? 'Active everywhere. Each Git project uses its own saved login instead of mixing up accounts in Windows Credential Manager.'
-                : 'Windows shares one login across accounts, which blocks pushes with a permission error. Separate all projects in one click.'}
-            </p>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            {!credIsolated ? (
-              <button
-                onClick={handleGlobalIsolate}
-                disabled={busyAction === 'isolate-global' || accounts.length === 0}
-                className="btn-primary"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                {busyAction === 'isolate-global'
-                  ? 'Updating...'
-                  : total403RiskCount > 0
-                  ? `Separate All ${total403RiskCount} Logins (1 Click)`
-                  : 'Turn On Separate Logins'}
-              </button>
-            ) : (
-              <button onClick={() => onNavigate('accounts')} className="btn-secondary">
-                Manage Logins &amp; SSH Keys →
-              </button>
-            )}
-            <span className="text-[11px] font-mono text-app-dim">gitm rescue</span>
-          </div>
-        </div>
-
-        <div className="surface p-4 flex flex-col justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-sky-500" />
-                Wrong-Email Commit Blocker
-              </span>
-              <span className={globalHookOn ? 'pill-ok' : 'pill-muted'}>
-                {globalHookOn ? 'Active' : 'Off'}
-              </span>
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              {globalHookOn
-                ? 'Checks your Git email before every commit so your work and personal projects never get mixed up.'
-                : 'Off right now. Turn on to automatically block commits using the wrong or placeholder email inside a project.'}
-            </p>
-          </div>
-          <div className="flex items-center justify-between gap-2">
+      {/* Band 1: Unified Compact Safeguards Bar (replaces multi-card clutter) */}
+      <div className="surface grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-app-border">
+        <div className="px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
-              <button
-                onClick={handleToggleGlobalHook}
-                disabled={busyAction === 'toggle-hook'}
-                className={globalHookOn ? 'btn-secondary' : 'btn-primary'}
-              >
-                {globalHookOn ? 'Turn Off Blocker' : 'Turn On Blocker'}
-              </button>
-              <button onClick={() => onNavigate('guard')} className="btn-ghost text-[11px]">
-                Setup Checkup →
-              </button>
+              <Lock className={`w-3.5 h-3.5 shrink-0 ${credIsolated ? 'text-emerald-500' : 'text-amber-500'}`} />
+              <span className="text-xs font-semibold text-app-text">Separate Push Logins</span>
+              <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
+                {credIsolated ? 'On' : total403RiskCount > 0 ? `${total403RiskCount} Shared` : 'Off'}
+              </span>
             </div>
-            <span className="text-[11px] font-mono text-app-dim">gitm hook install</span>
+            <p className="text-[11px] text-app-muted truncate">
+              {credIsolated
+                ? 'Each project uses its own saved token or SSH key.'
+                : 'Prevents wrong-account HTTP 403 push blocks in Windows.'}
+            </p>
+          </div>
+          {!credIsolated ? (
+            <button
+              onClick={handleGlobalIsolate}
+              disabled={busyAction === 'isolate-global' || accounts.length === 0}
+              className="btn-primary py-1 shrink-0"
+            >
+              {busyAction === 'isolate-global' ? 'Updating...' : 'Turn On'}
+            </button>
+          ) : (
+            <button onClick={() => onNavigate('accounts')} className="btn-ghost shrink-0">
+              Tokens →
+            </button>
+          )}
+        </div>
+
+        <div className="px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${globalHookOn ? 'text-emerald-500' : 'text-app-dim'}`} />
+              <span className="text-xs font-semibold text-app-text">Wrong-Email Commit Blocker</span>
+              <span className={globalHookOn ? 'pill-ok' : 'pill-muted'}>
+                {globalHookOn ? 'On' : 'Off'}
+              </span>
+            </div>
+            <p className="text-[11px] text-app-muted truncate">
+              {globalHookOn
+                ? 'Checks author email before every git commit.'
+                : 'Blocks accidental commits with the wrong or placeholder email.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={handleToggleGlobalHook}
+              disabled={busyAction === 'toggle-hook'}
+              className={globalHookOn ? 'btn-secondary py-1' : 'btn-primary py-1'}
+            >
+              {globalHookOn ? 'Turn Off' : 'Turn On'}
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Band 2: Account Workspace Filter (Click Any Account -> Shows ONLY Its Own .git Projects!) */}
-      <div className="surface p-4 space-y-3">
+      {/* Band 2: Clean Account Scope Strip */}
+      <div className="surface p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-semibold text-app-text flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-app-accent-soft" />
-              Pick an Account ({accounts.length} Saved)
-            </div>
-            <p className="text-[11px] text-app-muted mt-0.5">
-              Click an account to see only the project folders that belong to it (also updates the left sidebar).
-            </p>
+          <span className="text-xs font-semibold text-app-text flex items-center gap-2">
+            <UserCheck className="w-3.5 h-3.5 text-app-accent-soft" />
+            Filter by Account ({accounts.length})
+          </span>
+          <div className="flex items-center gap-3">
+            {showInstaller && (
+              <button onClick={onRunQuickSetup} className="text-[11px] text-app-accent-soft hover:underline">
+                Install gitm CLI →
+              </button>
+            )}
+            <button onClick={() => onNavigate('accounts')} className="text-[11px] text-app-muted hover:text-app-text">
+              Manage Accounts →
+            </button>
           </div>
-          <button onClick={() => onNavigate('accounts')} className="text-xs text-app-accent-soft hover:underline shrink-0">
-            Manage Accounts &amp; Logins →
-          </button>
         </div>
 
         {accounts.length === 0 ? (
           <div className="p-3 rounded-md bg-app-input border border-dashed border-app-border-strong flex items-center justify-between gap-3">
             <span className="text-xs text-app-muted">
-              No accounts saved yet. Let GitMultiverse find and import your existing Git, GitHub CLI (<code className="font-mono">gh</code>), and SSH accounts.
+              No accounts saved yet. Let GitMultiverse import your existing Git, GitHub CLI (<code className="font-mono">gh</code>), and SSH accounts.
             </span>
             <button onClick={onImportAccounts} disabled={importingFromPC} className="btn-primary shrink-0">
               {importingFromPC ? 'Scanning PC...' : 'Auto-Import from PC'}
             </button>
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             <button
               onClick={() => onAccountFilterChange('all')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium border flex items-center gap-2 transition-colors ${
+              className={`px-2.5 py-1 rounded text-xs font-medium border flex items-center gap-1.5 transition-colors ${
                 accountFilter === 'all'
-                  ? 'bg-app-selected border-app-accent/60 text-app-selected-text shadow-sm'
-                  : 'bg-app-input border-app-border text-app-muted hover:text-app-text hover:border-app-border-strong'
+                  ? 'bg-app-selected border-app-accent/50 text-app-selected-text'
+                  : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
               }`}
             >
               <span>All Accounts</span>
-              <span className="pill-muted">{repos.length}</span>
+              <span className="font-mono text-[11px] opacity-75">{repos.length}</span>
             </button>
 
             {accounts.map((acc) => {
@@ -544,25 +451,20 @@ export default function OverviewView({
                     onAccountFilterChange(acc.name);
                     setQueueFilter('all');
                   }}
-                  title={`${acc.display_name || acc.name} <${acc.email}> — Click to view this account's ${owned.length} repo(s)`}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium border flex items-center gap-2 transition-colors ${
+                  title={`${acc.display_name || acc.name} <${acc.email}>${isGlobal ? ' (Active Global)' : ''}`}
+                  className={`px-2.5 py-1 rounded text-xs font-medium border flex items-center gap-1.5 transition-colors ${
                     isSelected
-                      ? 'bg-app-selected border-app-accent/60 text-app-selected-text shadow-sm'
-                      : 'bg-app-input border-app-border text-app-muted hover:text-app-text hover:border-app-border-strong'
+                      ? 'bg-app-selected border-app-accent/50 text-app-selected-text'
+                      : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
                   }`}
                 >
                   <span>
                     {acc.name}
                     {acc.is_default ? ' ★' : ''}
                   </span>
-                  <span className="text-[11px] font-mono opacity-80">({owned.length})</span>
+                  <span className="text-[11px] font-mono opacity-75">{owned.length}</span>
                   {ownedWarn > 0 && (
-                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" title={`${ownedWarn} warning(s)`} />
-                  )}
-                  {isGlobal && (
-                    <span className="text-[9px] uppercase tracking-wider px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
-                      Global
-                    </span>
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
                   )}
                 </button>
               );
@@ -707,24 +609,19 @@ export default function OverviewView({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          repo.hasIssue ? 'bg-amber-500' : 'bg-emerald-500'
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          repo.hasIssue ? 'bg-amber-400' : 'bg-emerald-500'
                         }`}
                       />
                       <span className="text-xs font-semibold text-app-text">{name}</span>
-                      {repo.hasIssue ? (
+                      {repo.hasIssue && (
                         <span className="pill-warn">{repo.issueTag || 'Warning'}</span>
-                      ) : (
-                        <span className="pill-ok">Good</span>
-                      )}
-                      {repo.accountName && (
-                        <span className="pill-muted">Active: {repo.accountName}</span>
                       )}
                     </div>
-                    <div className="text-xs text-app-muted truncate">
+                    <div className="text-[11px] text-app-muted truncate">
                       {repo.hasIssue
                         ? repo.issueReason
-                        : `${repo.userEmail || 'Configured'} · ${repo.remoteUrl || 'Local repository'}`}
+                        : `${repo.accountName || 'Configured'} · ${repo.userEmail || ''}`}
                     </div>
                     <div className="text-[10px] font-mono text-app-dim truncate">{repo.path}</div>
                   </div>
@@ -736,7 +633,7 @@ export default function OverviewView({
                         disabled={busyAction?.startsWith(repo.path)}
                         className="btn-primary py-1 text-[11px]"
                       >
-                        {busyAction === `${repo.path}:${repo.fixId}` ? 'Fixing...' : repo.fixLabel || 'Fix Issue'}
+                        {busyAction === `${repo.path}:${repo.fixId}` ? 'Fixing...' : repo.fixLabel || 'Fix'}
                       </button>
                     )}
                     {repo.hasIssue && repo.secondaryFixId && (
@@ -744,9 +641,9 @@ export default function OverviewView({
                         onClick={() => handleQuickFixRepo(repo, repo.secondaryFixId, repo.accountName)}
                         disabled={busyAction?.startsWith(repo.path)}
                         className="btn-secondary py-1 text-[11px]"
-                        title="Keep your current configuration and dismiss this warning for this repository"
+                        title="Keep your current configuration and dismiss this warning"
                       >
-                        {busyAction === `${repo.path}:${repo.secondaryFixId}` ? 'Saving...' : repo.secondaryFixLabel || 'Keep Current'}
+                        {busyAction === `${repo.path}:${repo.secondaryFixId}` ? 'Saving...' : repo.secondaryFixLabel || 'Keep'}
                       </button>
                     )}
                     <button
@@ -754,15 +651,15 @@ export default function OverviewView({
                       onClick={() =>
                         openInFileExplorer(repo.path).catch((err) => toast(String(err), 'error'))
                       }
-                      className="btn-secondary py-1 px-2 text-[11px]"
+                      className="btn-ghost px-2 py-1"
                       title={`Open ${name} in File Explorer`}
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">Explorer</span>
                     </button>
                     <button
                       onClick={() => onInspectRepo(repo.path)}
-                      className="btn-secondary py-1 text-[11px]"
+                      className="btn-ghost py-1 text-[11px]"
+                      title="Open Project Details"
                     >
                       Inspect <ArrowRight className="w-3 h-3" />
                     </button>
@@ -774,119 +671,28 @@ export default function OverviewView({
         </div>
       </div>
 
-      {/* Band 4: Complete Developer Capability Guide (6 Interactive Workflows) */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-app-dim">
-            Where To Go &amp; What You Can Do
-          </h2>
-          <span className="text-[11px] text-app-dim">
-            {rules.length} folder auto-rule(s) active · Desktop + CLI share the same vault
-          </span>
+      {/* Modal: 3-Step Visual Guide */}
+      <Modal open={guideOpen} onClose={() => setGuideOpen(false)} title="How GitMultiverse Works">
+        <div className="space-y-3 text-xs text-app-muted">
+          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
+            <div className="font-semibold text-app-text">1. Save Your Git Accounts &amp; Logins</div>
+            <p>Keep personal, work, and freelance accounts in Accounts &amp; Logins with saved PAT tokens or SSH keys.</p>
+          </div>
+          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
+            <div className="font-semibold text-app-text">2. Separate Push Logins &amp; Wrong-Email Blocker</div>
+            <p>Enable Separate Push Logins so Windows never blocks pushes with HTTP 403, and turn on Commit Blocker to catch wrong emails.</p>
+          </div>
+          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
+            <div className="font-semibold text-app-text">3. Inspect &amp; Fix Any Project</div>
+            <p>Pick any repo from the Explorer sidebar or press <span className="kbd">Ctrl+K</span> to switch accounts or rewrite unpushed commits.</p>
+          </div>
+          <div className="flex justify-end pt-1">
+            <button type="button" onClick={() => setGuideOpen(false)} className="btn-primary">
+              Got It
+            </button>
+          </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          <button
-            onClick={() => {
-              setRescueRepo(activeRepoPath || repos[0]?.path || '');
-              setDiagnosis(null);
-              setRescueOpen(true);
-            }}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-amber-500" />
-                Fix Blocked Pushes &amp; Git Errors
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Paste any Git error (push blocked, login rejected, SSH key error, or pull needed) to see why in simple English and fix it.
-            </p>
-          </button>
-
-          <button
-            onClick={() => onNavigate('accounts')}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-emerald-500" />
-                Saved Accounts, Tokens &amp; SSH Keys
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Keep work, client, and personal accounts organized with saved access tokens, SSH keys, or browser sign-in.
-            </p>
-          </button>
-
-          <button
-            onClick={() => onNavigate('repos')}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <FolderPlus className="w-4 h-4 text-sky-500" />
-                Clone &amp; Subfolder Warning
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Automatically pick the right account when cloning URLs and warn before creating <code className="font-mono">.git</code> inside subfolders like <code className="font-mono">images/</code>.
-            </p>
-          </button>
-
-          <button
-            onClick={() => onNavigate('workspace')}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <GitCommitHorizontal className="w-4 h-4 text-app-accent-soft" />
-                Fix Commit Name &amp; Email
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Fix wrong emails or placeholder <code className="font-mono">Your Name</code> commits safely before pushing so your GitHub chart stays accurate.
-            </p>
-          </button>
-
-          <button
-            onClick={() => onNavigate('rules')}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <GitFork className="w-4 h-4 text-purple-500" />
-                Auto-Switch by Folder or URL
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Connect folders like <code className="font-mono">~/Work</code> and org names so Git chooses the right account automatically.
-            </p>
-          </button>
-
-          <button
-            onClick={() => onNavigate('guard')}
-            className="surface p-4 text-left hover:border-app-border-strong hover:bg-app-hover/35 transition-colors space-y-1.5 cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <Archive className="w-4 h-4 text-emerald-500" />
-                New PC Backup &amp; Terminal CLI
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Save a password-protected backup file for a new PC, or run simple <code className="font-mono">gitm use</code>, <code className="font-mono">whoami</code> &amp; <code className="font-mono">doctor</code> commands in terminal.
-            </p>
-          </button>
-        </div>
-      </div>
+      </Modal>
 
       {/* Interactive Modal: Plain-English Error Diagnosis & Fix */}
       <Modal

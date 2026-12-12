@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -12,7 +11,6 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserCheck,
   UserCog,
@@ -93,6 +91,8 @@ export default function WorkspaceView({
   const [analyzing, setAnalyzing] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [hookBusy, setHookBusy] = useState(false);
+  void showInstaller;
+  void onRunQuickSetup;
 
   // Commits state
   const [commits, setCommits] = useState<CommitInfo[]>([]);
@@ -211,8 +211,6 @@ export default function WorkspaceView({
 
   const remoteMismatchIssue = issues.find((i) => i.id === 'remote-account-mismatch');
   const expectedRemoteAcct = remotes.find((r) => r.expectedAccount)?.expectedAccount || inspection?.matchedAccount || '';
-
-  const showProtectionChecklist = accounts.length === 0 || !credIsolated || !globalHookOn;
 
   const handleDiagnose = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -401,197 +399,7 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* Progressive Setup Strip: Shown when repo has no urgent blockers and global setup is incomplete */}
-      {issues.length === 0 && showProtectionChecklist && (
-        <div className="surface p-4 border-app-accent/35 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-app-text">
-                Finish Safety Setup
-              </div>
-              <p className="text-[11px] text-app-muted mt-0.5">
-                Turn on these 3 steps so wrong commit emails and blocked pushes never happen again.
-              </p>
-            </div>
-            <button onClick={() => onNavigate('guard')} className="text-[11px] text-app-accent-soft hover:underline shrink-0">
-              Open Safety &amp; Backup →
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-            <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">1. Saved Accounts</div>
-                <div className="text-[10px] text-app-dim truncate">
-                  {accounts.length > 0 ? `${accounts.length} account(s) ready` : 'Import from PC / GitHub / SSH'}
-                </div>
-              </div>
-              {accounts.length > 0 ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              ) : (
-                <button onClick={onImportAccounts} className="btn-primary py-1 px-2.5 text-[11px] shrink-0">
-                  Import
-                </button>
-              )}
-            </div>
-
-            <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">2. Separate Push Logins</div>
-                <div className="text-[10px] text-app-dim truncate">
-                  {credIsolated ? 'Separate login helper on' : 'Stop wrong-account push blocks'}
-                </div>
-              </div>
-              {credIsolated ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              ) : (
-                <button
-                  onClick={() =>
-                    activeAcctChoice
-                      ? onApplyFix('bind-account-https', { account: activeAcctChoice, clearCached: 'true' })
-                      : onNavigate('accounts')
-                  }
-                  className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
-                >
-                  {activeAcctChoice ? 'Turn On' : 'Add Acct'}
-                </button>
-              )}
-            </div>
-
-            <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-app-text truncate">3. Wrong-Email Blocker</div>
-                <div className="text-[10px] text-app-dim truncate">
-                  {globalHookOn ? 'Checks email before every commit' : 'Stop wrong-email commits'}
-                </div>
-              </div>
-              {globalHookOn ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              ) : (
-                <button
-                  disabled={hookBusy}
-                  onClick={async () => {
-                    setHookBusy(true);
-                    try {
-                      await installHook('global', '');
-                      toast('Turned on Wrong-Email Commit Blocker', 'success');
-                      onRefresh();
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    } finally {
-                      setHookBusy(false);
-                    }
-                  }}
-                  className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
-                >
-                  Turn On
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Optional CLI Setup Banner */}
-      {showInstaller && (
-        <div className="surface p-3.5 border-app-accent/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <Sparkles className="w-4 h-4 text-app-accent-soft shrink-0 mt-0.5" />
-            <div>
-              <div className="text-xs font-semibold text-app-text">
-                Add <code className="font-mono">gitm</code> command to your terminal
-              </div>
-              <p className="text-[11px] text-app-muted mt-0.5">
-                Add <code className="font-mono">gitm</code> and shortcuts cleanly with zero Admin popups.
-              </p>
-            </div>
-          </div>
-          <button onClick={onRunQuickSetup} className="btn-primary shrink-0">
-            Install CLI
-          </button>
-        </div>
-      )}
-
-      {/* 4-Tile Live Protection Matrix: Every key safeguard visible in plain English */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="surface p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Commit Author</span>
-            <span className="pill-muted">{emailScopeLabel}</span>
-          </div>
-          <div className="text-xs font-semibold text-app-text truncate">
-            {inspection?.effectiveName || stats?.activeAccount || 'Not set'}
-          </div>
-          <div className="text-[11px] font-mono text-app-muted truncate">
-            {inspection?.effectiveEmail || stats?.activeEmail || 'Pick a profile below'}
-          </div>
-        </div>
-
-        <div className="surface p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Push Login Safety</span>
-            <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-              {credIsolated ? 'Protected' : 'Shared Login'}
-            </span>
-          </div>
-          <div className="text-xs font-semibold text-app-text truncate">
-            {remotes[0]?.protocol === 'ssh'
-              ? 'Separate SSH Key'
-              : credIsolated
-              ? 'Separate Repo Login'
-              : 'Shared Windows Login'}
-          </div>
-          <div className="text-[11px] text-app-muted truncate">
-            {credIsolated ? 'Safe from account mix-ups' : 'Click Fix Push Login below'}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          disabled={hookBusy}
-          onClick={handleToggleRepoOrGlobalHook}
-          className="surface p-3 space-y-1.5 text-left hover:border-app-border-strong transition-colors cursor-pointer"
-          title="Click to turn the Wrong-Email Blocker on or off"
-        >
-          <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Commit Blocker</span>
-            <span className={hookProtected ? 'pill-ok' : 'pill-muted'}>
-              {hookProtected ? 'On' : 'Off'}
-            </span>
-          </div>
-          <div className="text-xs font-semibold text-app-text truncate">
-            {repoHookOn ? 'On for This Repo' : globalHookOn ? 'On Everywhere' : 'Click to Turn On'}
-          </div>
-          <div className="text-[11px] text-app-muted truncate">
-            {hookProtected ? 'Blocks wrong commit emails' : 'Protect against wrong emails'}
-          </div>
-        </button>
-
-        <div className="surface p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Recent Commits</span>
-            {alertCommitCount > 0 ? (
-              <span className="pill-warn">{alertCommitCount} Need Fix</span>
-            ) : remoteMismatchIssue ? (
-              <span className="pill-warn">Wrong Account</span>
-            ) : (
-              <span className="pill-ok">Good</span>
-            )}
-          </div>
-          <div className="text-xs font-semibold text-app-text truncate">
-            {alertCommitCount > 0
-              ? `${alertCommitCount} Unpushed Fix Needed`
-              : remoteMismatchIssue && expectedRemoteAcct
-              ? `Repo expects ${expectedRemoteAcct}`
-              : `${commits.length} Commit${commits.length === 1 ? '' : 's'} Clean`}
-          </div>
-          <div className="text-[11px] text-app-muted truncate">
-            {remoteMismatchIssue ? 'Current email does not match repo' : 'Edit message or fix author before push'}
-          </div>
-        </div>
-      </div>
-
-      {/* Core 2-Card Developer Control Panel */}
+      {/* Core 2-Card Developer Control Panel (clean single source of truth, zero redundant KPI tiles) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Card 1: Identity & Scope Switcher */}
         <div className="surface p-4 space-y-3.5 flex flex-col justify-between">
@@ -599,7 +407,7 @@ export default function WorkspaceView({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-app-accent-soft" />
-                Switch Commit Account
+                Commit Author &amp; Account
               </div>
               <button onClick={() => onNavigate('accounts')} className="text-[11px] text-app-accent-soft hover:underline">
                 Manage Accounts →
@@ -667,28 +475,41 @@ export default function WorkspaceView({
           )}
         </div>
 
-        {/* Card 2: 403 Push Rescue & Credential Isolation */}
+        {/* Card 2: 403 Push Rescue, Credential Isolation & Wrong-Email Blocker */}
         <div className="surface p-4 space-y-3.5 flex flex-col justify-between">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-500" />
-                Push Login &amp; Error Fix
+                Push Login &amp; Commit Guard
               </div>
-              <span className="text-[10px] font-mono text-app-dim">gitm rescue</span>
+              <button
+                type="button"
+                disabled={hookBusy}
+                onClick={handleToggleRepoOrGlobalHook}
+                className={`pill cursor-pointer transition-colors ${hookProtected ? 'pill-ok' : 'pill-muted'}`}
+                title="Toggle Wrong-Email Commit Blocker"
+              >
+                Email Guard: {hookProtected ? 'On' : 'Off'}
+              </button>
             </div>
 
             <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-              <div className="text-xs font-medium text-app-text">
-                {credIsolated
-                  ? 'Separate push logins are set up for this project.'
-                  : 'Push may fail if Windows holds a saved login from another account.'}
+              <div className="text-xs font-medium text-app-text flex items-center justify-between gap-2">
+                <span>
+                  {credIsolated
+                    ? 'Separate push logins are enabled.'
+                    : 'Shared OS login may block pushes.'}
+                </span>
+                <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
+                  {credIsolated ? 'Isolated' : 'Shared'}
+                </span>
               </div>
               <div className="text-[11px] text-app-muted">
                 {remotes.length > 0
                   ? `Remote: ${remotes[0].protocol.toUpperCase()} · ${remotes[0].owner ? `@${remotes[0].owner}` : remotes[0].host}`
                   : 'No remote URL set yet.'}
-                {osCached.length > 0 ? ` · ${osCached.length} saved Windows login(s)` : ''}
+                {osCached.length > 0 ? ` · ${osCached.length} cached OS login(s)` : ''}
               </div>
             </div>
           </div>
@@ -726,7 +547,7 @@ export default function WorkspaceView({
                 onClick={() => onNavigate('rules')}
                 className="btn-ghost text-app-accent-soft"
               >
-                Auto-Switch Rules →
+                Folder Rules →
               </button>
             </div>
 
