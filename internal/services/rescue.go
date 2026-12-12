@@ -1160,6 +1160,43 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Rewrote remote '%s' to %s", remoteName, newURL))
 		res.Summary = "Switched push remote to isolated SSH transport."
 
+	case "switch-remote-https":
+		accountName := ""
+		if params != nil {
+			accountName = params["account"]
+		}
+		remoteName := "origin"
+		if params != nil && params["remote"] != "" {
+			remoteName = params["remote"]
+		}
+		currentURL := readGitConfigValue(absPath, "remote."+remoteName+".url")
+		if currentURL == "" {
+			return nil, fmt.Errorf("no remote '%s' configured in %s", remoteName, absPath)
+		}
+		providerHost := ""
+		if accountName != "" && db != nil {
+			var accCheck models.Account
+			if db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", userID, accountName).First(&accCheck).Error == nil {
+				providerHost = providerDefaultHost(accCheck.Provider)
+				if ih, ok := accCheck.Settings["instanceHost"].(string); ok && strings.TrimSpace(ih) != "" {
+					providerHost = strings.TrimSpace(ih)
+				}
+			}
+			if _, sErr := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath); sErr == nil {
+				res.ActionsTaken = append(res.ActionsTaken, "Bound account "+accountName+" locally")
+			}
+		}
+		newURL, err := RewriteRemoteToHTTPS(currentURL, providerHost)
+		if err != nil {
+			return nil, err
+		}
+		if out, err := runGitCombinedInDir(absPath, "remote", "set-url", remoteName, newURL); err != nil {
+			return nil, fmt.Errorf("failed to update remote URL: %s (%w)", out, err)
+		}
+		_ = fixGitCredentialHelper()
+		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Rewrote remote '%s' to %s", remoteName, newURL))
+		res.Summary = "Switched push remote to HTTPS transport."
+
 	case "move-repo-up":
 		newRoot, err := MoveRepoRootUp(absPath)
 		if err != nil {
@@ -1257,4 +1294,198 @@ func MoveRepoRootUp(repoPath string) (string, error) {
 		return "", fmt.Errorf("move .git up to %s: %w", safeParent, err)
 	}
 	return safeParent, nil
+}
+
+// ConfigChangeEntry describes a single exact configuration edit shown before applying changes.
+type ConfigChangeEntry struct {
+	TargetFile string `json:"targetFile"`
+	Key        string `json:"key"`
+	Before     string `json:"before"`
+	After      string `json:"after"`
+}
+
+// ConfigPreviewResult holds real Before -> After lines so the UI never mutates configs blindly.
+type ConfigPreviewResult struct {
+	ActionTitle string              `json:"actionTitle"`
+	Summary     string              `json:"summary"`
+	Changes     []ConfigChangeEntry `json:"changes"`
+	UndoNote    string              `json:"undoNote"`
+}
+
+// PreviewConfigMutation inspects current Git/SSH configs and computes exact Before -> After entries.
+func PreviewConfigMutation(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath, actionKind, accountName, scope string) (*ConfigPreviewResult, error) {
+	res := &ConfigPreviewResult{
+		UndoNote: "You can inspect or clear keys later under Project Details -> Remotes & Config.",
+	}
+	var acc models.Account
+	hasAcc := false
+	if accountName != "" && db != nil {
+		if db.WithContext(ctx).Preload("SSHKey").Where("user_id = ? AND LOWER(name) = LOWER(?)", userID, accountName).First(&acc).Error == nil {
+			hasAcc = true
+		}
+	}
+
+	absRepo := ""
+	if strings.TrimSpace(repoPath) != "" {
+		if exp, err := expandHomePath(repoPath); err == nil {
+			absRepo = exp
+		} else {
+			absRepo = filepath.Clean(repoPath)
+		}
+	}
+	localCfgFile := ".git/config"
+	if absRepo != "" {
+		localCfgFile = filepath.Join(absRepo, ".git", "config")
+	}
+
+	readBeforeLocal := func(key string) string {
+		if absRepo == "" {
+			return "(not set)"
+		}
+		if v := readGitConfigValue(absRepo, key); v != "" {
+			return v
+		}
+		return "(inherited / not set)"
+	}
+	readBeforeGlobal := func(key string) string {
+		if out, err := HiddenCmd("git", "config", "--global", key).Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				return s
+			}
+		}
+		return "(not set)"
+	}
+
+	switch actionKind {
+	case "switch-repo":
+		if !hasAcc {
+			return nil, fmt.Errorf("select an account first")
+		}
+		res.ActionTitle = fmt.Sprintf("Apply '%s' to This Project", acc.Name)
+		res.Summary = "Writes commit author and isolated credential namespace strictly inside this repository."
+		res.Changes = append(res.Changes,
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "user.name", Before: readBeforeLocal("user.name"), After: acc.AuthorName()},
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "user.email", Before: readBeforeLocal("user.email"), After: acc.Email},
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "credential.namespace", Before: readBeforeLocal("credential.namespace"), After: "gitmultiverse:" + safeProfileFilenameSlug(acc.Name)},
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "gitmultiverse.account", Before: readBeforeLocal("gitmultiverse.account"), After: acc.Name},
+		)
+		if acc.SSHKey != nil {
+			res.Changes = append(res.Changes, ConfigChangeEntry{
+				TargetFile: localCfgFile,
+				Key:        "core.sshCommand",
+				Before:     readBeforeLocal("core.sshCommand"),
+				After:      "ssh -i ~/.ssh/" + acc.SSHKey.Name + " -o IdentitiesOnly=yes",
+			})
+		}
+
+	case "switch-folder":
+		if !hasAcc {
+			return nil, fmt.Errorf("select an account first")
+		}
+		targetFolder := filepath.Dir(absRepo)
+		if targetFolder == "" || targetFolder == "." {
+			targetFolder = absRepo
+		}
+		res.ActionTitle = fmt.Sprintf("Auto-Switch Folder to '%s'", acc.Name)
+		res.Summary = "Creates a folder rule so every existing and future Git repo inside the parent folder uses this account."
+		res.Changes = append(res.Changes,
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "includeIf.gitdir:" + filepath.ToSlash(targetFolder) + "/.path", Before: "(none)", After: "~/.config/gitmultiverse/profiles/" + safeProfileFilenameSlug(acc.Name) + ".gitconfig"},
+			ConfigChangeEntry{TargetFile: "Profile File", Key: "user.name / user.email", Before: "(profile)", After: fmt.Sprintf("%s <%s>", acc.AuthorName(), acc.Email)},
+		)
+
+	case "switch-global":
+		if !hasAcc {
+			return nil, fmt.Errorf("select an account first")
+		}
+		res.ActionTitle = fmt.Sprintf("Set '%s' as Global Fallback Identity", acc.Name)
+		res.Summary = "Updates ~/.gitconfig for any repository outside folder rules or local overrides."
+		res.Changes = append(res.Changes,
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "user.name", Before: readBeforeGlobal("user.name"), After: acc.AuthorName()},
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "user.email", Before: readBeforeGlobal("user.email"), After: acc.Email},
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "gitmultiverse.account", Before: readBeforeGlobal("gitmultiverse.account"), After: acc.Name},
+		)
+		res.UndoNote = "Project-local settings and Folder Rules continue to override ~/.gitconfig."
+
+	case "email-guard-repo":
+		installing := scope == "on"
+		res.ActionTitle = "Toggle Email Guard (This Repo)"
+		if installing {
+			res.Summary = "Installs a local pre-commit script strictly in this repository to block wrong-email commits."
+			res.Changes = append(res.Changes, ConfigChangeEntry{TargetFile: filepath.Join(absRepo, ".git", "hooks", "pre-commit"), Key: "hook", Before: "(not installed)", After: "GitMultiverse Email Guard"})
+		} else {
+			res.Summary = "Removes the local Email Guard pre-commit hook from this repository only."
+			res.Changes = append(res.Changes, ConfigChangeEntry{TargetFile: filepath.Join(absRepo, ".git", "hooks", "pre-commit"), Key: "hook", Before: "GitMultiverse Email Guard", After: "(removed)"})
+		}
+
+	case "email-guard-global":
+		installing := scope == "on"
+		res.ActionTitle = "Toggle Email Guard (Global)"
+		afterVal := "(removed)"
+		beforeVal := readBeforeGlobal("core.hooksPath")
+		if installing {
+			res.Summary = "Enables the wrong-email commit blocker globally across repositories via core.hooksPath."
+			afterVal = "~/.config/gitmultiverse/hooks"
+		} else {
+			res.Summary = "Disables the global core.hooksPath Email Guard hook."
+		}
+		res.Changes = append(res.Changes, ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "core.hooksPath", Before: beforeVal, After: afterVal})
+
+	case "rebind-push-auth":
+		acctLabel := accountName
+		if hasAcc {
+			acctLabel = acc.Name
+		}
+		res.ActionTitle = "Rebind Push Login & Clear Stale Cache"
+		res.Summary = "Sets Git credential helper isolation so GitMultiverse supplies the exact token for this repository."
+		res.Changes = append(res.Changes,
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "credential.helper", Before: readBeforeGlobal("credential.helper"), After: "!gitm credential (isolated before OS fallback)"},
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "credential.useHttpPath", Before: readBeforeGlobal("credential.useHttpPath"), After: "true"},
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "credential.namespace", Before: readBeforeLocal("credential.namespace"), After: "gitmultiverse:" + safeProfileFilenameSlug(acctLabel)},
+			ConfigChangeEntry{TargetFile: "OS Credential Store", Key: "cached host credentials", Before: "May hold wrong account", After: "Cleared stale cache for clean push"},
+		)
+
+	case "switch-remote-ssh":
+		curURL := readBeforeLocal("remote.origin.url")
+		alias := ""
+		if hasAcc {
+			host := providerDefaultHost(acc.Provider)
+			if ih, ok := acc.Settings["instanceHost"].(string); ok && strings.TrimSpace(ih) != "" {
+				host = strings.TrimSpace(ih)
+			}
+			alias = fmt.Sprintf("%s-%s", host, safeProfileFilenameSlug(acc.Name))
+		}
+		newURL, err := RewriteRemoteToSSH(curURL, alias)
+		if err != nil {
+			return nil, err
+		}
+		res.ActionTitle = "Switch Origin Remote to SSH"
+		res.Summary = "Updates remote.origin.url to push via this account's isolated SSH key alias."
+		res.Changes = append(res.Changes, ConfigChangeEntry{TargetFile: localCfgFile, Key: "remote.origin.url", Before: curURL, After: newURL})
+
+	case "switch-remote-https":
+		curURL := readBeforeLocal("remote.origin.url")
+		pHost := ""
+		if hasAcc {
+			pHost = providerDefaultHost(acc.Provider)
+			if ih, ok := acc.Settings["instanceHost"].(string); ok && strings.TrimSpace(ih) != "" {
+				pHost = strings.TrimSpace(ih)
+			}
+		}
+		newURL, err := RewriteRemoteToHTTPS(curURL, pHost)
+		if err != nil {
+			return nil, err
+		}
+		res.ActionTitle = "Switch Origin Remote to HTTPS"
+		res.Summary = "Updates remote.origin.url to push over HTTPS with per-repo PAT isolation."
+		res.Changes = append(res.Changes,
+			ConfigChangeEntry{TargetFile: localCfgFile, Key: "remote.origin.url", Before: curURL, After: newURL},
+			ConfigChangeEntry{TargetFile: "~/.gitconfig", Key: "credential.helper", Before: readBeforeGlobal("credential.helper"), After: "!gitm credential"},
+		)
+
+	default:
+		res.ActionTitle = "Preview Git Config Change"
+		res.Summary = "Modifies Git configuration cleanly for the selected scope."
+	}
+
+	return res, nil
 }

@@ -29,6 +29,10 @@ func platformNeedsElevationForUninstall() bool {
 }
 
 func platformPerformUninstall(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	return platformPerformUninstallWithOptions(false, onProgress)
+}
+
+func platformPerformUninstallWithOptions(keepVault bool, onProgress func(step, total, pct int, msg string)) ([]string, []string) {
 	const total = 4
 	report := func(step, pct int, msg string) {
 		if onProgress != nil {
@@ -36,7 +40,7 @@ func platformPerformUninstall(onProgress func(step, total, pct int, msg string))
 		}
 	}
 	report(1, 20, "Cleaning Git hooks, credential helpers & SSH aliases...")
-	res := services.CleanupGitMultiverseArtifacts()
+	res := services.CleanupGitMultiverseArtifactsWithOptions(keepVault)
 	remaining := append([]string{}, res.RemainingPaths...)
 
 	report(2, 55, "Removing PATH entries from shell rc files...")
@@ -199,7 +203,7 @@ func platformBroadcastEnvChange() {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.1.0"
+			version = "2.2.0"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}

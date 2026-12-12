@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Info,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -12,36 +13,57 @@ import {
   XCircle,
 } from 'lucide-react';
 import Modal from '../components/Modal';
+import ConfigPreviewModal from '../components/ConfigPreviewModal';
+import StatusPill from '../components/StatusPill';
 import {
   createBackup,
   fixDiagnostic,
   getHookStatus,
   installHook,
+  previewConfigAction,
   removeHook,
-  removeUserCompletely,
+  removeUserCompletelyWithOptions,
   restoreBackup,
   runDiagnostics,
   saveFileDialog,
   selectFile,
 } from '../api';
-import type { DiagnosticResult, HookStatusResult } from '../api/types';
+import type { ConfigPreviewResult, DiagnosticResult, HookStatusResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface GuardHealthViewProps {
   activeRepoPath: string;
   onRefresh: () => Promise<void>;
+  embedded?: boolean;
 }
 
-export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHealthViewProps) {
+export default function GuardHealthView({
+  activeRepoPath,
+  onRefresh,
+  embedded = false,
+}: GuardHealthViewProps) {
   const { toast } = useToast();
   const [diags, setDiags] = useState<DiagnosticResult[]>([]);
   const [hookStatus, setHookStatus] = useState<HookStatusResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [fixingAll, setFixingAll] = useState(false);
-  const [backupPass, setBackupPass] = useState('');
-  const [busy, setBusy] = useState(false);
+
+  // Backup Export/Restore Modals (file picked FIRST on restore -> password modal AFTER!)
+  const [exportPass, setExportPass] = useState('');
+  const [exportIncludeSecrets, setExportIncludeSecrets] = useState(true);
+  const [restoreFile, setRestoreFile] = useState('');
+  const [restorePass, setRestorePass] = useState('');
+  const [busyAction, setBusyAction] = useState('');
+
+  // Clear App Data modal
   const [wipeOpen, setWipeOpen] = useState(false);
   const [wipeConfirm, setWipeConfirm] = useState('');
+  const [revertGitConfigOnWipe, setRevertGitConfigOnWipe] = useState(true);
+
+  const [previewReq, setPreviewReq] = useState<{
+    preview: ConfigPreviewResult;
+    onApply: () => Promise<void>;
+  } | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
@@ -93,118 +115,155 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
     }
   };
 
+  const handleToggleGlobalGuard = async () => {
+    const turningOn = !hookStatus?.globalInstalled;
+    try {
+      const preview = await previewConfigAction(
+        '',
+        'email-guard-global',
+        '',
+        turningOn ? 'on' : 'off'
+      );
+      setPreviewReq({
+        preview,
+        onApply: async () => {
+          setBusyAction('guard-global');
+          try {
+            if (turningOn) {
+              await installHook('global', '');
+              toast('Global Email Guard enabled', 'success');
+            } else {
+              await removeHook('global', '');
+              toast('Global Email Guard turned off', 'info');
+            }
+            await loadAll();
+            await onRefresh();
+          } finally {
+            setBusyAction('');
+          }
+        },
+      });
+    } catch (err) {
+      toast(String(err), 'error');
+    }
+  };
+
+  const handlePickRestoreFile = async () => {
+    try {
+      const file = await selectFile('Select GitMultiverse Backup (.gmv2)', '*.gmv2;*.json;*.enc');
+      if (!file) return;
+      setRestorePass('');
+      setRestoreFile(file);
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+  };
+
+  const handleConfirmRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restoreFile) return;
+    setBusyAction('restore');
+    try {
+      const res = await restoreBackup(restoreFile, restorePass);
+      toast(
+        `Restored ${res.accountsCount} account(s), ${res.sshKeysCount} SSH key(s) & ${res.rulesCount} folder rule(s).`,
+        'success'
+      );
+      setRestoreFile('');
+      setRestorePass('');
+      await onRefresh();
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setBusyAction('');
+    }
+  };
+
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
-        <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">
-            Commit Blocker, Health Check &amp; Backup
-          </h1>
-          <p className="text-xs text-app-muted mt-0.5">
-            Block wrong-email commits everywhere, check your setup health, and save a backup for moving to a new computer.
+    <div className={embedded ? 'space-y-4' : 'px-6 py-5 max-w-5xl mx-auto space-y-5'}>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
+          <div>
+            <h1 className="text-lg font-semibold text-app-text tracking-tight">
+              Health Check &amp; Vault Backup
+            </h1>
+            <p className="text-xs text-app-muted mt-0.5">
+              Enable global commit-email protection, verify environment health, and export or restore your vault.
+            </p>
+          </div>
+          <button type="button" onClick={loadAll} disabled={loading} className="btn-secondary shrink-0">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Re-Check Health
+          </button>
+        </div>
+      )}
+
+      {/* Global Email Guard */}
+      <div className="surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <ShieldCheck className="w-4 h-4 text-app-accent-soft shrink-0" />
+            <span className="text-xs font-semibold text-app-text">Email Guard (Global)</span>
+            <StatusPill
+              tone={hookStatus?.globalInstalled ? 'ok' : 'muted'}
+              label={hookStatus?.globalInstalled ? 'On' : 'Off'}
+            />
+          </div>
+          <p className="text-xs text-app-muted leading-relaxed">
+            Checks <code className="font-mono text-app-text">user.email</code> before every <code className="font-mono text-app-text">git commit</code> across repositories via <code className="font-mono">core.hooksPath</code>.
           </p>
         </div>
-        <button onClick={loadAll} disabled={loading} className="btn-secondary shrink-0">
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Re-Check Health
+        <button
+          type="button"
+          disabled={busyAction === 'guard-global'}
+          onClick={handleToggleGlobalGuard}
+          className={hookStatus?.globalInstalled ? 'btn-secondary shrink-0' : 'btn-primary shrink-0'}
+        >
+          {busyAction === 'guard-global' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          {hookStatus?.globalInstalled ? 'Turn Off' : 'Turn On'}
         </button>
       </div>
 
-      {/* Top Safeguards Row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="surface p-5 space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
-                Wrong-Email Commit Blocker
-              </span>
-              <span className={hookStatus?.globalInstalled ? 'pill-ok' : 'pill-warn'}>
-                {hookStatus?.globalInstalled ? 'Active' : 'Off'}
-              </span>
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              Automatically checks <code className="font-mono">user.email</code> before every Git commit across all your projects and stops commits with the wrong email.
-            </p>
-          </div>
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <button
-              onClick={async () => {
-                try {
-                  if (hookStatus?.globalInstalled) await removeHook('global', '');
-                  else await installHook('global', '');
-                  toast(
-                    hookStatus?.globalInstalled
-                      ? 'Wrong-email commit blocker turned off'
-                      : 'Wrong-email commit blocker turned on',
-                    'success'
-                  );
-                  await loadAll();
-                  await onRefresh();
-                } catch (err) {
-                  toast(String(err), 'error');
-                }
-              }}
-              className={hookStatus?.globalInstalled ? 'btn-danger' : 'btn-primary'}
-            >
-              {hookStatus?.globalInstalled ? 'Turn Off Blocker' : 'Turn On Blocker'}
-            </button>
-            <span className="text-[10px] font-mono text-app-dim">gitm hook install --global</span>
-          </div>
-        </div>
-
-        <div className="surface p-5 space-y-3 flex flex-col justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-app-text">Setup Checkup</span>
-              {loading && diags.length === 0 ? (
-                <span className="pill-muted">Checking...</span>
-              ) : (
-                <span className={fixable.length === 0 ? 'pill-ok' : 'pill-warn'}>
-                  {passCount} / {diags.length} Passing
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-app-muted leading-relaxed">
-              {loading && diags.length === 0
-                ? 'Checking Git, separate push logins, terminal commands, and saved data...'
-                : fixable.length === 0
-                ? 'Git, separate push logins, terminal command, and saved data all look good.'
-                : `${fixable.length} item(s) can be fixed automatically with one click.`}
-            </p>
-          </div>
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <button
-              disabled={loading || fixingAll || fixable.length === 0}
-              onClick={handleAutoFixAll}
-              className="btn-primary"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              {fixingAll
-                ? 'Fixing...'
-                : loading && diags.length === 0
-                ? 'Checking...'
-                : fixable.length > 0
-                ? `Auto-Fix (${fixable.length})`
-                : 'All Healthy'}
-            </button>
-            <span className="text-[10px] font-mono text-app-dim">gitm doctor</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Live Diagnostics List */}
+      {/* Unified System Health Check (gitm doctor) */}
       <div className="surface overflow-hidden">
-        <div className="px-4 py-3 border-b border-app-border flex items-center justify-between">
-          <span className="text-xs font-semibold text-app-text">
-            Setup Checks ({diags.length})
-          </span>
-          <span className="text-[11px] font-mono text-app-dim">gitm doctor</span>
+        <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-app-text">
+              System Health Check ({diags.length})
+            </span>
+            {loading && diags.length === 0 ? (
+              <StatusPill tone="muted" label="Checking..." />
+            ) : (
+              <StatusPill
+                tone={fixable.length === 0 ? 'ok' : 'warn'}
+                label={`${passCount} / ${diags.length} Passing`}
+              />
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {fixable.length > 0 && (
+              <button
+                type="button"
+                disabled={loading || fixingAll}
+                onClick={handleAutoFixAll}
+                className="btn-primary py-1"
+              >
+                {fixingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+                {fixingAll ? 'Fixing...' : `Auto-Fix (${fixable.length})`}
+              </button>
+            )}
+            <button type="button" onClick={loadAll} disabled={loading} className="btn-secondary py-1">
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Re-Check
+            </button>
+          </div>
         </div>
 
         <div className="divide-y divide-app-border">
-          {diags.length === 0 ? (
-            <div className="p-6 text-center text-xs text-app-dim">Checking your setup...</div>
+          {loading && diags.length === 0 ? (
+            <div className="p-6 text-center text-xs text-app-muted">Checking Git, PATH, credentials &amp; vault...</div>
+          ) : diags.length === 0 ? (
+            <div className="p-6 text-center text-xs text-app-dim">No health checks reported.</div>
           ) : (
             diags.map((d) => {
               const Icon =
@@ -223,6 +282,14 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                   : d.status === 'warn'
                   ? 'text-app-warn'
                   : 'text-app-accent-soft';
+              const tone =
+                d.status === 'pass'
+                  ? 'ok'
+                  : d.status === 'fail'
+                  ? 'critical'
+                  : d.status === 'warn'
+                  ? 'warn'
+                  : 'info';
               return (
                 <div key={d.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -234,6 +301,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                   </div>
                   {d.canAutoFix && d.status !== 'pass' ? (
                     <button
+                      type="button"
                       onClick={async () => {
                         try {
                           await fixDiagnostic(d.name);
@@ -244,14 +312,12 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                           toast(String(err), 'error');
                         }
                       }}
-                      className="btn-primary py-1 text-[11px] shrink-0"
+                      className="btn-primary py-1 shrink-0"
                     >
                       Auto-Fix
                     </button>
                   ) : (
-                    <span className={d.status === 'pass' ? 'pill-ok' : 'pill-muted'}>
-                      {d.status}
-                    </span>
+                    <StatusPill tone={tone} withIcon={false} label={d.status.toUpperCase()} />
                   )}
                 </div>
               );
@@ -265,120 +331,210 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
             <h2 className="text-sm font-semibold text-app-text">
-              Save &amp; Restore Backup (New PC)
+              Encrypted Vault Backup &amp; Migration (.gmv2)
             </h2>
             <p className="text-xs text-app-muted mt-0.5">
-              Save your accounts, access tokens, SSH keys, and folder rules into one password-protected backup file for moving to another computer.
+              Exports profiles, rules, and (when encrypted) PAT tokens + SSH keys. Restoring merges missing entries and expands <code className="font-mono">~/</code> folder rules onto the new PC.
             </p>
           </div>
-          <span className="text-[10px] font-mono text-app-dim">gitm backup / restore</span>
+          <span className="text-[11px] font-mono text-app-dim">gitm backup / restore</span>
         </div>
 
-        <div>
-          <label className="field-label">Backup Password (required to protect tokens &amp; SSH keys)</label>
-          <input
-            type="password"
-            value={backupPass}
-            onChange={(e) => setBackupPass(e.target.value)}
-            placeholder="Strong password to lock/unlock your .gmv2 backup file"
-            className="input font-mono"
-          />
-        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+          <div className="space-y-2">
+            <label className="field-label">Export Encryption Password</label>
+            <input
+              type="password"
+              value={exportPass}
+              onChange={(e) => setExportPass(e.target.value)}
+              placeholder="Required when including tokens & SSH keys"
+              className="input font-mono"
+            />
+            <label className="flex items-center gap-2 text-xs text-app-muted cursor-pointer">
+              <input
+                type="checkbox"
+                checked={exportIncludeSecrets}
+                onChange={(e) => setExportIncludeSecrets(e.target.checked)}
+              />
+              <span>Include encrypted PAT tokens &amp; SSH private keys</span>
+            </label>
+          </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            disabled={busy}
-            onClick={async () => {
-              if (!backupPass.trim()) {
-                toast('Enter a backup password first so your tokens and SSH keys stay encrypted.', 'warning');
-                return;
-              }
-              setBusy(true);
-              try {
-                const out = await saveFileDialog('Save Vault Backup', 'gitmultiverse-backup.gmv2');
-                if (!out) return;
-                const includeSecrets = Boolean(backupPass.trim());
-                const res = await createBackup(out, backupPass.trim(), includeSecrets);
-                toast(
-                  includeSecrets
-                    ? `Exported encrypted backup (${res.accountsCount} account(s)) -> ${res.path}`
-                    : `Exported ${res.accountsCount} profile(s) & rules (add a password to also include tokens/SSH keys) -> ${res.path}`,
-                  'success'
-                );
-              } catch (e) {
-                toast(String(e), 'error');
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="btn-primary"
-          >
-            <Download className="w-3.5 h-3.5" /> Save Backup File
-          </button>
-          <button
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const file = await selectFile('Select Backup File', '*.gmv2;*.json;*.enc');
-                if (!file) return;
-                const res = await restoreBackup(file, backupPass);
-                toast(`Restored ${res.accountsCount} accounts & ${res.rulesCount} rules`, 'success');
-                await onRefresh();
-              } catch (e) {
-                toast(String(e), 'error');
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="btn-secondary"
-          >
-            <Upload className="w-3.5 h-3.5" /> Restore Backup
-          </button>
+          <div className="flex flex-wrap items-center gap-2 md:justify-end">
+            <button
+              type="button"
+              disabled={busyAction === 'export'}
+              onClick={async () => {
+                if (exportIncludeSecrets && !exportPass.trim()) {
+                  toast('Enter a backup password to encrypt your tokens and SSH keys.', 'warning');
+                  return;
+                }
+                setBusyAction('export');
+                try {
+                  const out = await saveFileDialog(
+                    'Export Vault Backup',
+                    exportIncludeSecrets ? 'gitmultiverse-backup.gmv2' : 'gitmultiverse-profiles.json'
+                  );
+                  if (!out) return;
+                  const res = await createBackup(out, exportPass.trim(), exportIncludeSecrets);
+                  toast(`Exported backup (${res.accountsCount} accounts) -> ${res.path}`, 'success');
+                  setExportPass('');
+                } catch (e) {
+                  toast(String(e), 'error');
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+              className="btn-primary"
+            >
+              {busyAction === 'export' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {busyAction === 'export' ? 'Saving...' : 'Export Vault (.gmv2)'}
+            </button>
+
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={handlePickRestoreFile}
+              className="btn-secondary"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Vault (.gmv2)...
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Wipe Device Vault */}
+      {/* Clear App Data */}
       <div className="surface p-5 border-app-err/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="text-xs font-semibold text-app-err">Clear All Saved App Data</div>
           <p className="text-xs text-app-muted mt-0.5">
-            Removes saved accounts, tokens, SSH entries, and cached Windows logins from this app without touching your projects or code.
+            Clears profiles, tokens, and app keys from GitMultiverse without touching your project folders.
           </p>
         </div>
-        <button onClick={() => setWipeOpen(true)} className="btn-danger shrink-0">
+        <button type="button" onClick={() => setWipeOpen(true)} className="btn-danger shrink-0">
           <Trash2 className="w-3.5 h-3.5" /> Clear App Data
         </button>
       </div>
 
-      <Modal open={wipeOpen} onClose={() => setWipeOpen(false)} title="Confirm Clear App Data">
-        <div className="space-y-3">
-          <p className="text-xs text-app-muted">
-            Type <strong className="font-mono text-app-err">DELETE</strong> to confirm removing all saved accounts and logins from GitMultiverse. Your code and project folders will stay untouched.
+      {/* Unlock Backup File Modal (Opened AFTER selecting file!) */}
+      <Modal
+        open={Boolean(restoreFile)}
+        onClose={() => setRestoreFile('')}
+        title="Unlock & Import Backup Vault"
+        width="max-w-md"
+      >
+        <form onSubmit={handleConfirmRestore} className="space-y-3 text-xs">
+          <div className="p-2.5 rounded bg-app-input border border-app-border font-mono text-app-text break-all">
+            {restoreFile}
+          </div>
+          <p className="text-app-muted">
+            Restores missing accounts, PATs, SSH keys (writes key files to <code className="font-mono">~/.ssh/</code>), and expands portable <code className="font-mono">~/</code> folder rules.
           </p>
-          <input value={wipeConfirm} onChange={(e) => setWipeConfirm(e.target.value)} placeholder="Type DELETE" className="input font-mono" />
+          <div>
+            <label className="field-label">Backup Password (leave empty only for plaintext JSON)</label>
+            <input
+              type="password"
+              value={restorePass}
+              onChange={(e) => setRestorePass(e.target.value)}
+              placeholder="Enter backup password"
+              className="input font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-app-border">
+            <button type="button" onClick={() => setRestoreFile('')} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={busyAction === 'restore'} className="btn-primary">
+              {busyAction === 'restore' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {busyAction === 'restore' ? 'Restoring...' : 'Restore Backup'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Clear App Data Modal with Explicit Git/SSH Cleanup Checkbox */}
+      <Modal
+        open={wipeOpen}
+        onClose={() => {
+          setWipeOpen(false);
+          setWipeConfirm('');
+        }}
+        title="Confirm Clear App Data"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-app-muted leading-relaxed">
+            Type <strong className="font-mono text-app-err">DELETE</strong> to wipe all saved accounts and encrypted tokens from GitMultiverse. Your code repositories stay untouched.
+          </p>
+          <label className="flex items-start gap-2.5 p-2.5 rounded bg-app-input border border-app-border cursor-pointer">
+            <input
+              type="checkbox"
+              checked={revertGitConfigOnWipe}
+              onChange={(e) => setRevertGitConfigOnWipe(e.target.checked)}
+              className="mt-0.5"
+            />
+            <div>
+              <div className="font-medium text-app-text">Also revert GitMultiverse Git &amp; SSH config changes</div>
+              <div className="text-app-dim">Removes global hooks, <code className="font-mono">!gitm credential</code>, managed SSH host blocks, and folder rules.</div>
+            </div>
+          </label>
+          <input
+            value={wipeConfirm}
+            onChange={(e) => setWipeConfirm(e.target.value)}
+            placeholder="Type DELETE"
+            className="input font-mono"
+          />
           <div className="flex justify-end gap-2 pt-2">
-            <button onClick={() => setWipeOpen(false)} className="btn-ghost">Cancel</button>
             <button
-              disabled={wipeConfirm !== 'DELETE'}
+              type="button"
+              onClick={() => {
+                setWipeOpen(false);
+                setWipeConfirm('');
+              }}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={wipeConfirm !== 'DELETE' || busyAction === 'wipe'}
               onClick={async () => {
+                setBusyAction('wipe');
                 try {
-                  await removeUserCompletely();
+                  await removeUserCompletelyWithOptions(revertGitConfigOnWipe);
                   setWipeOpen(false);
                   setWipeConfirm('');
-                  toast('Removed all GitMultiverse profiles & credentials', 'info');
+                  toast('Cleared saved GitMultiverse vault data', 'info');
                   await onRefresh();
                 } catch (err) {
                   toast(String(err), 'error');
+                } finally {
+                  setBusyAction('');
                 }
               }}
               className="btn-danger"
             >
-              Delete Everything Saved
+              {busyAction === 'wipe' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Delete Saved Data
             </button>
           </div>
         </div>
       </Modal>
+
+      <ConfigPreviewModal
+        preview={previewReq?.preview || null}
+        busy={busyAction === 'guard-global'}
+        onClose={() => setPreviewReq(null)}
+        onConfirm={async () => {
+          const fn = previewReq?.onApply;
+          setPreviewReq(null);
+          if (fn) await fn();
+        }}
+      />
     </div>
   );
 }

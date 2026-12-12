@@ -125,7 +125,28 @@ export interface RepoScanResult {
   fixLabel?: string;
   secondaryFixId?: string;
   secondaryFixLabel?: string;
+  branch?: string;
+  protocol?: string;
+  dirtyCount?: number;
+  unpushedCount?: number;
+  unpushedMismatchCount?: number;
 }
+
+export interface ConfigChangeEntry {
+  targetFile: string;
+  key: string;
+  before: string;
+  after: string;
+}
+
+export interface ConfigPreviewResult {
+  actionTitle: string;
+  summary: string;
+  changes: ConfigChangeEntry[];
+  undoNote: string;
+}
+
+export type UnifiedSeverity = 'ok' | 'info' | 'warn' | 'critical' | 'muted';
 
 export interface ConfigScopeEntry {
   key: string;
@@ -271,6 +292,7 @@ export interface SetupAccountSelection {
   provider: string;
   accountType: string;
   source?: string;
+  token?: string;
   isDefault: boolean;
   selected: boolean;
 }
@@ -315,6 +337,7 @@ export interface DirectoryRule {
   accountName: string;
   email: string;
   profilePath: string;
+  exists?: boolean;
 }
 
 export interface SwitchResult {
@@ -412,9 +435,9 @@ export interface WorkbenchUIState {
   outputOpen: boolean;
   activeTab: 'overview' | 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
-  accountsSub: 'profiles' | 'ssh' | 'oauth';
+  accountsSub: 'profiles' | 'ssh' | 'rules' | 'oauth';
   reposSub: 'clone' | 'rules';
-  systemSub: 'general' | 'cli' | 'backup';
+  systemSub: 'general' | 'cli' | 'health' | 'backup';
   scanRoots?: string[];
 }
 

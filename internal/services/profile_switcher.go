@@ -359,3 +359,35 @@ func RewriteRemoteToSSH(remoteURL, sshHostAlias string) (string, error) {
 	}
 	return fmt.Sprintf("git@%s:%s.git", host, repoPath), nil
 }
+
+// RewriteRemoteToHTTPS converts an SSH or custom host-alias remote URL back to standard HTTPS.
+func RewriteRemoteToHTTPS(remoteURL, providerHost string) (string, error) {
+	parsed := git.ParseURL(remoteURL)
+	if !parsed.IsValid || parsed.Owner == "" || parsed.Repo == "" {
+		return "", fmt.Errorf("cannot parse remote URL '%s'", remoteURL)
+	}
+	host := strings.TrimSpace(providerHost)
+	if host != "" {
+		host = strings.TrimPrefix(host, "https://")
+		host = strings.TrimPrefix(host, "http://")
+		if idx := strings.IndexByte(host, '/'); idx >= 0 {
+			host = host[:idx]
+		}
+	} else {
+		host = parsed.Host
+		for _, known := range []string{"github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"} {
+			if strings.HasPrefix(strings.ToLower(host), known+"-") {
+				host = known
+				break
+			}
+		}
+	}
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\`'\"$;|&<>") {
+		return "", fmt.Errorf("invalid target host %q", host)
+	}
+	repoPath := strings.TrimPrefix(parsed.Path, "/")
+	if repoPath == "" {
+		repoPath = parsed.Owner + "/" + parsed.Repo
+	}
+	return fmt.Sprintf("https://%s/%s.git", host, repoPath), nil
+}

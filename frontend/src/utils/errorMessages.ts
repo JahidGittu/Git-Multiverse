@@ -11,11 +11,11 @@ export function humanizeError(rawInput: unknown): string {
   // Extract "Permission to org/repo denied to user" cleanly when present
   const deniedMatch = raw.match(/Permission to\s+([^\s]+)\s+denied to\s+([^\s.]+)/i);
   if (deniedMatch) {
-    return `Push blocked: Git tried logging in as '${deniedMatch[2]}' on '${deniedMatch[1]}'. Switch repo login or save a valid token for that account.`;
+    return `Push blocked: Git tried pushing as '${deniedMatch[2]}' to '${deniedMatch[1]}'. Rebind push login or update your token for this project.`;
   }
 
   if (/\b403\b/.test(lower) || lower.includes('forbidden')) {
-    return 'Push blocked (access denied): Cached Windows/OS credentials belong to an account without write access to this repository.';
+    return 'Push blocked (access denied): Cached OS login belongs to a different account. Use Diagnose & Fix Error or Rebind Push Login.';
   }
 
   if (
@@ -25,15 +25,15 @@ export function humanizeError(rawInput: unknown): string {
     lower.includes('logon failed') ||
     lower.includes('bad credentials')
   ) {
-    return 'Login rejected: Your Access Token (PAT) or saved password is invalid or expired. Update it in Accounts & Logins.';
+    return 'Login rejected: Your Access Token (PAT) is invalid or expired. Update it in Accounts & Rules.';
   }
 
   if (lower.includes('repository not found') || /\b404\b/.test(lower) || lower.includes('http 404')) {
-    return 'Repository not found or access denied: Check the repository URL, or ensure the active account has access to this private repo.';
+    return 'Repository not found or access denied: Check the remote URL or ensure this account has write access.';
   }
 
   if (lower.includes('permission denied (publickey)') || lower.includes('publickey')) {
-    return 'SSH key rejected: OpenSSH could not match a valid SSH key to this Git host. Check your SSH keys in Accounts & Logins.';
+    return 'SSH key rejected: Host could not verify your SSH key. Check or upload your SSH key under Accounts & Rules -> SSH Keys.';
   }
 
   if (lower.includes('author identity unknown') || lower.includes('please tell me who you are')) {
@@ -53,7 +53,7 @@ export function humanizeError(rawInput: unknown): string {
   }
 
   if (lower.includes('gitmultiverse') && (lower.includes('pre-commit') || lower.includes('blocked commit'))) {
-    return 'Blocked by Wrong-Email Commit Blocker: Your active Git email does not match this project.';
+    return 'Blocked by Email Guard: Your active Git email does not match this project.';
   }
 
   if (lower.includes('exit status 128') || lower.includes('not a git repository')) {

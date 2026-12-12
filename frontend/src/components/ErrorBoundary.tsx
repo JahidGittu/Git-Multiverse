@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { humanizeError } from '../utils/errorMessages';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -31,7 +32,7 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
     if (this.state.error) {
       return (
         <div className="h-full w-full flex items-center justify-center p-8 bg-app-bg">
-          <div className="surface max-w-lg w-full p-6 space-y-4 border-amber-500/40">
+          <div className="surface max-w-lg w-full p-6 space-y-4 border-app-warn/40">
             <div className="flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-app-warn shrink-0 mt-0.5" />
               <div className="min-w-0">
@@ -42,8 +43,8 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
               </div>
             </div>
 
-            <pre className="p-3 rounded bg-app-input border border-app-border font-mono text-[11px] text-app-warn overflow-x-auto select-text">
-              {this.state.error.message}
+            <pre className="p-3 rounded bg-app-input border border-app-border font-mono text-xs text-app-warn overflow-x-auto select-text whitespace-pre-wrap">
+              {humanizeError(this.state.error.message)}
             </pre>
 
             <div className="flex items-center gap-2 justify-end">

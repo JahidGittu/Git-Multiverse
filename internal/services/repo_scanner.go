@@ -55,22 +55,27 @@ func isFlutterSDKDir(dirPath string) bool {
 
 // RepoScanResult holds the result of scanning a single repository
 type RepoScanResult struct {
-	Path              string `json:"path"`
-	RemoteURL         string `json:"remoteUrl"`
-	UserName          string `json:"userName"`
-	UserEmail         string `json:"userEmail"`
-	AccountName       string `json:"accountName"`
-	ExpectedAccount   string `json:"expectedAccount,omitempty"`
-	OwnerAccount      string `json:"ownerAccount,omitempty"`
-	Namespace         string `json:"namespace,omitempty"`
-	Status            string `json:"status"`
-	HasIssue          bool   `json:"hasIssue"`
-	IssueTag          string `json:"issueTag,omitempty"`
-	IssueReason       string `json:"issueReason,omitempty"`
-	FixID             string `json:"fixId,omitempty"`
-	FixLabel          string `json:"fixLabel,omitempty"`
-	SecondaryFixID    string `json:"secondaryFixId,omitempty"`
-	SecondaryFixLabel string `json:"secondaryFixLabel,omitempty"`
+	Path                  string `json:"path"`
+	RemoteURL             string `json:"remoteUrl"`
+	UserName              string `json:"userName"`
+	UserEmail             string `json:"userEmail"`
+	AccountName           string `json:"accountName"`
+	ExpectedAccount       string `json:"expectedAccount,omitempty"`
+	OwnerAccount          string `json:"ownerAccount,omitempty"`
+	Namespace             string `json:"namespace,omitempty"`
+	Status                string `json:"status"`
+	HasIssue              bool   `json:"hasIssue"`
+	IssueTag              string `json:"issueTag,omitempty"`
+	IssueReason           string `json:"issueReason,omitempty"`
+	FixID                 string `json:"fixId,omitempty"`
+	FixLabel              string `json:"fixLabel,omitempty"`
+	SecondaryFixID        string `json:"secondaryFixId,omitempty"`
+	SecondaryFixLabel     string `json:"secondaryFixLabel,omitempty"`
+	Branch                string `json:"branch,omitempty"`
+	Protocol              string `json:"protocol,omitempty"`
+	DirtyCount            int    `json:"dirtyCount"`
+	UnpushedCount         int    `json:"unpushedCount"`
+	UnpushedMismatchCount int    `json:"unpushedMismatchCount"`
 }
 
 // ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files and bare repos),
@@ -535,7 +540,61 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		result.Status = "ok"
 	}
 
+	if parsedRemote.IsValid && parsedRemote.Protocol != "" {
+		result.Protocol = parsedRemote.Protocol
+	}
+	expectedAuthorEmail := result.UserEmail
+	if matchedAccount != nil && strings.TrimSpace(matchedAccount.Email) != "" {
+		expectedAuthorEmail = matchedAccount.Email
+	}
+	readRepoLiveTelemetry(cctx, repoPath, expectedAuthorEmail, &result)
+
 	return result
+}
+
+func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, result *RepoScanResult) {
+	if result == nil || repoPath == "" {
+		return
+	}
+	if bOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+		b := strings.TrimSpace(string(bOut))
+		if b != "" && b != "HEAD" {
+			result.Branch = b
+		}
+	}
+
+	if stOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no").Output(); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(stOut)), "\n") {
+			if strings.TrimSpace(line) != "" {
+				result.DirtyCount++
+			}
+		}
+	}
+
+	if result.RemoteURL == "" {
+		return
+	}
+	remRefs, rErr := HiddenCmdCtx(ctx, "git", "-C", repoPath, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/").Output()
+	if rErr != nil || strings.TrimSpace(string(remRefs)) == "" {
+		return
+	}
+	logOut, lErr := HiddenCmdCtx(ctx, "git", "-C", repoPath, "log", "HEAD", "--not", "--remotes", "--no-merges", "-n", "30", "--format=%ae").Output()
+	if lErr != nil {
+		return
+	}
+	trimmedExpected := strings.TrimSpace(expectedEmail)
+	for _, line := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
+		authorEmail := strings.TrimSpace(line)
+		if authorEmail == "" && result.UnpushedCount == 0 {
+			continue
+		}
+		result.UnpushedCount++
+		low := strings.ToLower(authorEmail)
+		isFake := authorEmail == "" || strings.Contains(low, "your.email@") || strings.Contains(low, "example.com")
+		if isFake || (trimmedExpected != "" && !strings.EqualFold(authorEmail, trimmedExpected)) {
+			result.UnpushedMismatchCount++
+		}
+	}
 }
 
 func hasSystemCredentialHelper() bool {

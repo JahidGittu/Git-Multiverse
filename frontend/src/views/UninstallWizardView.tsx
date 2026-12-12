@@ -5,7 +5,7 @@ import {
   getUninstallProgress,
   getUninstallSummary,
   isWailsRuntime,
-  runUninstallation,
+  runUninstallationConfigured,
   windowClose,
   windowMinimize,
 } from '../api';
@@ -21,6 +21,7 @@ export default function UninstallWizardView() {
   const [step, setStep] = useState<UninstallStep>(1);
   const [summary, setSummary] = useState<UninstallSummary>({ installDir: '', configDir: '' });
   const [loadingSummary, setLoadingSummary] = useState(true);
+  const [keepVault, setKeepVault] = useState(false);
   const [finishing, setFinishing] = useState(false);
 
   const [progress, setProgress] = useState<UninstallProgress>({
@@ -75,10 +76,14 @@ export default function UninstallWizardView() {
       remainingPaths: [],
       error: '',
     });
-    setLogs(['Preparing to remove GitMultiverse...']);
+    setLogs([
+      keepVault
+        ? 'Preparing to remove GitMultiverse binaries and Git integrations (preserving Vault & config)...'
+        : 'Preparing to completely remove GitMultiverse...',
+    ]);
 
     try {
-      await runUninstallation();
+      await runUninstallationConfigured(keepVault);
     } catch (err) {
       const msg = String(err);
       setProgress((p) => ({ ...p, error: msg, message: 'Uninstallation failed to start' }));
@@ -135,7 +140,9 @@ export default function UninstallWizardView() {
   const headerMeta: Record<UninstallStep, { title: string; subtitle: string }> = {
     1: {
       title: 'Uninstall GitMultiverse',
-      subtitle: 'Removes GitMultiverse binaries, integrations, and local config.',
+      subtitle: keepVault
+        ? 'Removes GitMultiverse binaries & Git integrations while keeping your Vault.'
+        : 'Removes GitMultiverse binaries, Git integrations, and local Vault data.',
     },
     2: {
       title: 'Uninstalling',
@@ -154,6 +161,8 @@ export default function UninstallWizardView() {
     'min-w-[78px] h-[25px] px-3 inline-flex items-center justify-center rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[12px] text-[#1A1A1A] hover:bg-[#E5F1FB] hover:border-[#0078D4] active:bg-[#CCE4F7] disabled:opacity-45 disabled:pointer-events-none cursor-pointer';
   const btnPrimary =
     'min-w-[78px] h-[25px] px-3.5 inline-flex items-center justify-center rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-[12px] font-medium text-white hover:bg-[#005A9E] active:bg-[#004578] disabled:bg-[#CCCCCC] disabled:border-[#BFBFBF] disabled:text-[#767676] disabled:pointer-events-none cursor-pointer';
+  const btnDanger =
+    'btn-danger min-w-[84px] h-[25px] px-3.5 inline-flex items-center justify-center rounded-[2px] border border-[#9E1C14] bg-[#C42B1C] text-[12px] font-medium text-white hover:bg-[#A4262C] active:bg-[#8E1E13] disabled:opacity-45 disabled:pointer-events-none cursor-pointer';
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#F0F0F0] text-[#1A1A1A] select-none overflow-hidden border border-[#C6C6C6]">
@@ -161,7 +170,9 @@ export default function UninstallWizardView() {
       <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
           <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
-          <span className="text-[12px] text-[#1A1A1A] truncate">Uninstall - GitMultiverse</span>
+          <span className="text-[12px] text-[#1A1A1A] truncate">
+            Uninstall - GitMultiverse · Step {step} of 3
+          </span>
         </div>
 
         {wails && (
@@ -188,7 +199,7 @@ export default function UninstallWizardView() {
       </header>
 
       {/* Crisp White Header Strip */}
-      <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between">
+      <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[12px] font-semibold text-[#1A1A1A] truncate">
             {headerMeta[step].title}
@@ -197,8 +208,11 @@ export default function UninstallWizardView() {
             {headerMeta[step].subtitle}
           </p>
         </div>
-        <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
-          <GitBranch className="w-4 h-4 text-white" />
+        <div className="flex items-center gap-2.5 shrink-0">
+          <span className="text-[11px] font-medium text-[#555555]">Step {step} of 3</span>
+          <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
+            <GitBranch className="w-4 h-4 text-white" />
+          </div>
         </div>
       </div>
 
@@ -207,7 +221,7 @@ export default function UninstallWizardView() {
         {step === 1 && (
           <div className="space-y-3">
             <p className="text-[12px] text-[#1A1A1A]">
-              Are you sure you want to completely remove GitMultiverse and all of its components?
+              Review what will be removed before uninstalling GitMultiverse:
             </p>
 
             <div className="bg-white border border-[#ADADAD] p-3 space-y-2 text-[11px] text-[#333333]">
@@ -220,21 +234,54 @@ export default function UninstallWizardView() {
               <div className="grid grid-cols-[110px_1fr] gap-2">
                 <span className="font-medium text-[#1A1A1A]">Vault &amp; config:</span>
                 <span className="font-mono break-all text-[#222222]">
-                  {loadingSummary ? 'Detecting...' : summary.configDir || '~/.config/gitmultiverse'}
+                  {loadingSummary
+                    ? 'Detecting...'
+                    : `${summary.configDir || '~/.config/gitmultiverse'}${
+                        keepVault ? ' (Preserved for reinstall)' : ''
+                      }`}
                 </span>
               </div>
               <div className="grid grid-cols-[110px_1fr] gap-2">
                 <span className="font-medium text-[#1A1A1A]">Also removes:</span>
                 <span className="text-[#444444]">
-                  Shortcuts, terminal command (PATH), Apps &amp; Features entry, and Git helpers
+                  Shortcuts, terminal command (PATH), Apps &amp; Features entry, and GitMultiverse
+                  integrations
                 </span>
               </div>
             </div>
 
-            <p className="text-[11px] text-[#555555]">
-              Your Git repositories, source code folders, SSH key files, and personal{' '}
-              <code className="font-mono text-[#222222]">.gitconfig</code> will not be modified.
-            </p>
+            <div className="bg-[#FAFAFA] border border-[#CCCCCC] p-2.5 text-[11px] text-[#333333] space-y-1">
+              <div className="font-medium text-[#1A1A1A]">
+                How <code className="font-mono">~/.gitconfig</code> is cleaned:
+              </div>
+              <p className="text-[#444444] leading-relaxed">
+                Uninstall removes <strong>only</strong> GitMultiverse-managed keys (
+                <code className="font-mono">credential.helper = !gitm credential</code>,{' '}
+                <code className="font-mono">credential.useHttpPath</code>,{' '}
+                <code className="font-mono">core.hooksPath</code> pointing to GitMultiverse, and{' '}
+                <code className="font-mono">includeIf</code> profile links). Your personal{' '}
+                <code className="font-mono">[user]</code> config, Git repositories, and SSH key files
+                are never deleted.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2 pt-0.5 text-[12px] text-[#1A1A1A] cursor-pointer w-fit">
+              <input
+                type="checkbox"
+                checked={keepVault}
+                onChange={(e) => setKeepVault(e.target.checked)}
+                className="w-3.5 h-3.5 mt-0.5 accent-[#0067C0] cursor-pointer shrink-0"
+              />
+              <div>
+                <div className="font-medium">
+                  Keep my saved accounts, tokens &amp; rules (Vault &amp; config)
+                </div>
+                <div className="text-[11px] text-[#555555]">
+                  Check this only if you plan to reinstall GitMultiverse soon. Leave unchecked for a
+                  completely clean uninstall.
+                </div>
+              </div>
+            </label>
           </div>
         )}
 
@@ -276,13 +323,15 @@ export default function UninstallWizardView() {
           <div className="space-y-3">
             {remainingPaths.length === 0 ? (
               <p className="text-[12px] text-[#1A1A1A] leading-relaxed">
-                GitMultiverse has been removed from your computer, including shortcuts, PATH entries,
-                credential helpers, and local vault data.
+                {keepVault
+                  ? 'GitMultiverse binaries, shortcuts, PATH entries, and Git integrations have been removed. Your Vault & config folder was preserved for a future reinstall.'
+                  : 'GitMultiverse has been removed from your computer, including shortcuts, PATH entries, credential helpers, and local vault data.'}
               </p>
             ) : (
               <div className="space-y-2">
                 <p className="text-[12px] text-[#1A1A1A]">
-                  Uninstall finished. Remaining files will be cleaned up automatically after you click Finish:
+                  Uninstall finished. Remaining files will be cleaned up automatically after you click
+                  Finish:
                 </p>
                 <div className="bg-white border border-[#ADADAD] p-2.5 font-mono text-[11px] text-[#333333] space-y-1 break-all">
                   {remainingPaths.map((p) => (
@@ -299,16 +348,16 @@ export default function UninstallWizardView() {
         )}
       </main>
 
-      {/* Authentic Classic Windows Footer */}
+      {/* Authentic Classic Windows Wizard Footer */}
       <footer className="h-[46px] shrink-0 bg-[#F0F0F0] border-t border-[#D9D9D9] px-5 flex items-center justify-end gap-2">
         {step === 1 && (
-          <button type="button" onClick={startUninstall} className={btnPrimary}>
+          <button type="button" onClick={startUninstall} className={btnDanger}>
             Uninstall
           </button>
         )}
 
         {step === 2 && progress.error && (
-          <button type="button" onClick={startUninstall} className={btnPrimary}>
+          <button type="button" onClick={startUninstall} className={btnDanger}>
             Retry
           </button>
         )}

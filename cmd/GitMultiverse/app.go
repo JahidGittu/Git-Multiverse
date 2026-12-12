@@ -241,6 +241,126 @@ func (a *App) OpenInFileExplorer(folderPath string) error {
 	return cmd.Start()
 }
 
+// OpenInTerminal launches an interactive terminal window in the specified folder path.
+func (a *App) OpenInTerminal(folderPath string) error {
+	trimmed := strings.TrimSpace(folderPath)
+	if trimmed == "" {
+		return fmt.Errorf("folder path is empty")
+	}
+	clean := filepath.Clean(trimmed)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return fmt.Errorf("folder does not exist: %w", err)
+	}
+	if !info.IsDir() {
+		clean = filepath.Dir(clean)
+	}
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		if wtPath, lErr := exec.LookPath("wt.exe"); lErr == nil {
+			cmd = exec.Command(wtPath, "-d", clean)
+		} else {
+			cmd = exec.Command("cmd.exe", "/c", "start", "", "powershell.exe", "-NoExit")
+			cmd.Dir = clean
+		}
+	case "darwin":
+		cmd = exec.Command("open", "-a", "Terminal", clean)
+	default:
+		started := false
+		for _, cand := range []struct {
+			bin  string
+			args []string
+		}{
+			{"x-terminal-emulator", nil},
+			{"gnome-terminal", []string{"--working-directory=" + clean}},
+			{"konsole", []string{"--workdir", clean}},
+			{"xfce4-terminal", []string{"--working-directory=" + clean}},
+			{"xterm", nil},
+		} {
+			if p, lErr := exec.LookPath(cand.bin); lErr == nil {
+				cmd = exec.Command(p, cand.args...)
+				cmd.Dir = clean
+				started = true
+				break
+			}
+		}
+		if !started {
+			return fmt.Errorf("no supported terminal emulator found on PATH")
+		}
+	}
+	return cmd.Start()
+}
+
+// OpenInEditor opens the specified project folder in VS Code, Cursor, Antigravity, or Zed.
+func (a *App) OpenInEditor(folderPath string) error {
+	trimmed := strings.TrimSpace(folderPath)
+	if trimmed == "" {
+		return fmt.Errorf("folder path is empty")
+	}
+	clean := filepath.Clean(trimmed)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return fmt.Errorf("folder does not exist: %w", err)
+	}
+	if !info.IsDir() {
+		clean = filepath.Dir(clean)
+	}
+
+	candidates := []string{"antigravity", "code", "cursor", "zed"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"antigravity.cmd", "antigravity", "code.cmd", "code", "cursor.cmd", "cursor"}
+	}
+	for _, bin := range candidates {
+		if resolved, lErr := exec.LookPath(bin); lErr == nil {
+			cmd := services.HiddenCmd(resolved, clean)
+			return cmd.Start()
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		for _, appName := range []string{"Visual Studio Code", "Cursor", "Antigravity"} {
+			cmd := exec.Command("open", "-a", appName, clean)
+			if cmd.Start() == nil {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("no supported IDE CLI (code, cursor, antigravity) found on PATH — add VS Code to PATH first")
+}
+
+// GetClipboardErrorText reads clipboard text safely when it looks like a Git or SSH error message.
+func (a *App) GetClipboardErrorText() string {
+	if a.ctx == nil {
+		return ""
+	}
+	txt, err := wailsRuntime.ClipboardGetText(a.ctx)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(txt)
+	if trimmed == "" || len(trimmed) > 8192 {
+		return ""
+	}
+	low := strings.ToLower(trimmed)
+	for _, kw := range []string{"403", "401", "permission to ", "denied to", "fatal:", "remote:", "publickey", "authentication", "could not read from remote", "author identity unknown", "please tell me who you are"} {
+		if strings.Contains(low, kw) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// PreviewConfigAction inspects live files and returns exact Before -> After configuration entries.
+func (a *App) PreviewConfigAction(repoPath, actionKind, accountName, scope string) (*services.ConfigPreviewResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.PreviewConfigMutation(a.db, ctx, user.ID, repoPath, actionKind, accountName, scope)
+}
+
 // --- Shared Response Types ---
 
 type DashboardStats struct {
@@ -819,11 +939,15 @@ func (a *App) RemoveAccountCompletely(id string) error {
 }
 
 func (a *App) RemoveUserCompletely() error {
+	return a.RemoveUserCompletelyWithOptions(true)
+}
+
+func (a *App) RemoveUserCompletelyWithOptions(revertGitConfig bool) error {
 	user, err := a.getGuestUser()
 	if err != nil {
 		return err
 	}
-	return services.RemoveUserDataInProcess(a.db, a.safeCtx(), user.ID)
+	return services.RemoveUserDataInProcessWithOptions(a.db, a.safeCtx(), user.ID, revertGitConfig)
 }
 
 // --- OAuth / Device Flow / Provider Import ---
@@ -1035,6 +1159,14 @@ func (a *App) RemoveDirectoryRule(dir string) error {
 	return services.RemoveDirectoryRule(dir)
 }
 
+func (a *App) PruneStaleDirectoryRules() (int, error) {
+	return services.PruneStaleDirectoryRules()
+}
+
+func (a *App) MatchDirectoryRuleForPath(folderPath string) (*services.DirectoryRule, error) {
+	return services.FindMatchingDirectoryRule(folderPath)
+}
+
 func (a *App) GetHookStatus(repoPath string) (*HookStatusResult, error) {
 	repoInstalled := false
 	if repoPath != "" {
@@ -1204,6 +1336,65 @@ func (a *App) FindMismatchedCommits(repoPath string, limit int) ([]services.Mism
 
 func (a *App) FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int) (int, error) {
 	return services.FixMismatchedCommits(repoPath, correctName, correctEmail, limit)
+}
+
+// BatchFixUnpushedEmails fixes unpushed author-email mismatches across the given repository paths.
+func (a *App) BatchFixUnpushedEmails(repoPaths []string) (int, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return 0, err
+	}
+	totalFixed := 0
+	var firstErr error
+	for _, rp := range repoPaths {
+		trimmed := strings.TrimSpace(rp)
+		if trimmed == "" {
+			continue
+		}
+		insp, iErr := services.InspectRepoConfig(a.db, ctx, user.ID, trimmed)
+		if iErr != nil {
+			if firstErr == nil {
+				firstErr = iErr
+			}
+			continue
+		}
+		targetName := strings.TrimSpace(insp.EffectiveName)
+		targetEmail := strings.TrimSpace(insp.EffectiveEmail)
+		acctName := insp.ActiveAccount
+		if acctName == "" {
+			acctName = insp.MatchedAccount
+		}
+		if acctName != "" {
+			var acc models.Account
+			if a.db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, acctName).First(&acc).Error == nil {
+				if acc.AuthorName() != "" {
+					targetName = acc.AuthorName()
+				}
+				if acc.Email != "" {
+					targetEmail = acc.Email
+				}
+			}
+		}
+		if targetEmail == "" {
+			continue
+		}
+		if targetName == "" {
+			targetName = acctName
+		}
+		n, fErr := services.FixMismatchedCommits(trimmed, targetName, targetEmail, 50)
+		if fErr != nil {
+			if firstErr == nil {
+				firstErr = fErr
+			}
+			continue
+		}
+		totalFixed += n
+	}
+	if totalFixed == 0 && firstErr != nil {
+		return 0, firstErr
+	}
+	return totalFixed, nil
 }
 
 // --- Backup & Restore ---
@@ -1481,6 +1672,7 @@ type SetupAccountSelection struct {
 	Provider    string `json:"provider"`
 	AccountType string `json:"accountType"`
 	Source      string `json:"source"`
+	Token       string `json:"token,omitempty"`
 	IsDefault   bool   `json:"isDefault"`
 	Selected    bool   `json:"selected"`
 }
@@ -1729,24 +1921,7 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 		if useSelection {
 			savedCount := 0
 			for _, sel := range selections {
-				if !sel.Selected || strings.TrimSpace(sel.Email) == "" {
-					continue
-				}
-				settings := models.MapJSON{"displayName": sel.DisplayName}
-				if sel.Source != "" {
-					settings["source"] = sel.Source
-				}
-				acc := models.Account{
-					Name:        sel.Name,
-					DisplayName: sel.DisplayName,
-					Username:    sel.Username,
-					Email:       sel.Email,
-					Provider:    sel.Provider,
-					AccountType: sel.AccountType,
-					IsDefault:   sel.IsDefault,
-					Settings:    settings,
-				}
-				if a.saveImportedAccountIfNew(ctx, user.ID, acc) {
+				if a.saveSetupAccountSelection(ctx, user.ID, sel) {
 					savedCount++
 				}
 			}
@@ -1856,6 +2031,10 @@ func (a *App) GetUninstallSummary() UninstallSummary {
 }
 
 func (a *App) RunUninstallation() error {
+	return a.RunUninstallationConfigured(false)
+}
+
+func (a *App) RunUninstallationConfigured(keepVault bool) error {
 	if !a.isUninstalling.CompareAndSwap(false, true) {
 		return fmt.Errorf("uninstallation is already in progress")
 	}
@@ -1886,7 +2065,7 @@ func (a *App) RunUninstallation() error {
 			a.db = nil
 		}
 		a.mu.Unlock()
-		remaining, selfDirs := platformPerformUninstall(func(step, total, pct int, msg string) {
+		remaining, selfDirs := platformPerformUninstallWithOptions(keepVault, func(step, total, pct int, msg string) {
 			pushUninst(UninstallProgress{
 				Step:       step,
 				TotalSteps: total,
@@ -1972,6 +2151,52 @@ func (a *App) ImportGitAccounts() (int, error) {
 			count++
 		}
 	}
+	return count, nil
+}
+
+// saveSetupAccountSelection persists a checked wizard/import account and any supplied PAT token.
+func (a *App) saveSetupAccountSelection(ctx context.Context, userID uuid.UUID, sel SetupAccountSelection) bool {
+	if !sel.Selected || strings.TrimSpace(sel.Email) == "" {
+		return false
+	}
+	settings := models.MapJSON{"displayName": sel.DisplayName}
+	if sel.Source != "" {
+		settings["source"] = sel.Source
+	}
+	acc := models.Account{
+		Name:        sel.Name,
+		DisplayName: sel.DisplayName,
+		Username:    sel.Username,
+		Email:       sel.Email,
+		Provider:    sel.Provider,
+		AccountType: sel.AccountType,
+		IsDefault:   sel.IsDefault,
+		Settings:    settings,
+	}
+	added := a.saveImportedAccountIfNew(ctx, userID, acc)
+	if tok := strings.TrimSpace(sel.Token); tok != "" {
+		var saved models.Account
+		if a.db.WithContext(ctx).Where("user_id = ? AND (LOWER(email) = LOWER(?) OR LOWER(name) = LOWER(?))", userID, sel.Email, sel.Name).First(&saved).Error == nil {
+			_ = services.StorePAT(a.db, ctx, userID, saved.ID, saved.Provider, saved.Username, tok, "pat")
+		}
+	}
+	return added
+}
+
+// ImportSelectedAccounts saves user-selected accounts from the pre-import preview modal and runs SSH discovery.
+func (a *App) ImportSelectedAccounts(selections []SetupAccountSelection) (int, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, sel := range selections {
+		if a.saveSetupAccountSelection(ctx, user.ID, sel) {
+			count++
+		}
+	}
+	_, _ = a.DiscoverSSHKeys()
 	return count, nil
 }
 

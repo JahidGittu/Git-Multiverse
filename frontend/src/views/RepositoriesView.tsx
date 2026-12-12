@@ -1,31 +1,37 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
+  Code2,
   DownloadCloud,
   FolderOpen,
   FolderPlus,
+  Loader2,
+  RotateCcw,
+  Terminal,
 } from 'lucide-react';
+import Modal from '../components/Modal';
 import {
   cloneRepository,
   detectAccount,
   initRepository,
+  openInEditor,
+  openInFileExplorer,
+  openInTerminal,
   selectDirectory,
 } from '../api';
-import type {
-  Account,
-  CloneEntry,
-  DetectResult,
-} from '../api/types';
+import type { Account, CloneEntry, DetectResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
-interface RepositoriesViewProps {
+interface CloneAndNewContentProps {
   accounts: Account[];
   history: CloneEntry[];
   onSelectRepo: (repoPath: string) => void;
   onRefresh: () => Promise<void>;
   onScan: () => Promise<void>;
-  onOpenRules?: () => void;
+  onOpenAccounts: () => void;
+  onClose?: () => void;
 }
 
 const ASSET_NAMES = new Set([
@@ -42,14 +48,22 @@ const ASSET_NAMES = new Set([
   'static',
 ]);
 
-export default function RepositoriesView({
+function extractRepoSlug(url: string): string {
+  const cleaned = url.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
+  if (!cleaned) return '';
+  const seg = cleaned.split(/[/:]/).filter(Boolean).pop() || '';
+  return seg;
+}
+
+export function CloneAndNewContent({
   accounts = [],
   history = [],
   onSelectRepo,
   onRefresh,
   onScan,
-  onOpenRules,
-}: RepositoriesViewProps) {
+  onOpenAccounts,
+  onClose,
+}: CloneAndNewContentProps) {
   const { toast } = useToast();
   const [cloneURL, setCloneURL] = useState('');
   const [cloneDir, setCloneDir] = useState('');
@@ -58,7 +72,9 @@ export default function RepositoriesView({
   const [detectPreview, setDetectPreview] = useState<DetectResult | null>(null);
   const [initDir, setInitDir] = useState('');
   const [initAcct, setInitAcct] = useState(accounts[0]?.name || '');
-  const [busy, setBusy] = useState(false);
+  const [busyMode, setBusyMode] = useState<'clone' | 'init' | null>(null);
+  const [completedRepoPath, setCompletedRepoPath] = useState('');
+  const [completedLabel, setCompletedLabel] = useState('');
   const detectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -99,25 +115,40 @@ export default function RepositoriesView({
 
   const handleURLChange = (url: string) => {
     setCloneURL(url);
+    setCompletedRepoPath('');
     runURLDetection(url);
   };
+
+  const resolvedCloneTargetPreview = useMemo(() => {
+    const slug = extractRepoSlug(cloneURL);
+    if (!slug && !cloneDir.trim()) return '~/Projects/<repo-name>';
+    if (cloneDir.trim()) {
+      const cleanDir = cloneDir.trim().replace(/[\\/]+$/, '');
+      if (!slug) return cleanDir;
+      const base = cleanDir.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() || '';
+      return base === slug.toLowerCase() ? cleanDir : `${cleanDir}\\${slug}`;
+    }
+    return `~/Projects/${slug || '<repo>'}`;
+  }, [cloneURL, cloneDir]);
 
   const handleClone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cloneURL.trim()) return;
-    setBusy(true);
+    setBusyMode('clone');
     try {
       const msg = await cloneRepository(cloneURL.trim(), cloneDir.trim(), cloneAcct);
       toast(msg || 'Repository cloned cleanly', 'success');
-      await onRefresh();
-      await onScan();
+      await Promise.all([onRefresh(), onScan()]);
       const clonedMatch = /Cloned into (.+?) \(/i.exec(msg || '');
       const target = clonedMatch?.[1]?.trim() || cloneDir.trim() || '';
-      if (target) onSelectRepo(target);
+      if (target) {
+        setCompletedRepoPath(target);
+        setCompletedLabel(`Cloned into ${target}`);
+      }
     } catch (err) {
       toast(String(err), 'error');
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
   };
 
@@ -130,82 +161,143 @@ export default function RepositoriesView({
       toast('Choose a project directory first', 'warning');
       return;
     }
-    setBusy(true);
+    if (accounts.length === 0) {
+      toast('Add or import an account first', 'warning');
+      onOpenAccounts();
+      return;
+    }
+    setBusyMode('init');
     try {
       const status = await initRepository(initDir.trim(), initAcct || accounts[0]?.name || '');
       toast(`Initialized repo & bound ${status.account || status.email}`, 'success');
-      await onRefresh();
-      await onScan();
-      onSelectRepo(initDir.trim());
+      await Promise.all([onRefresh(), onScan()]);
+      setCompletedRepoPath(initDir.trim());
+      setCompletedLabel(`Initialized ${initDir.trim()}`);
     } catch (err) {
       toast(String(err), 'error');
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
   };
 
+  const isOverridingAutoMatch =
+    Boolean(detectPreview) &&
+    Boolean(cloneAcct) &&
+    detectPreview!.account.name.toLowerCase() !== cloneAcct.toLowerCase();
+
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
-        <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">Clone &amp; New Project</h1>
-          <p className="text-xs text-app-muted mt-0.5">
-            Automatically picks the right account for any URL and warns you before running <code className="font-mono">git init</code> inside a subfolder.
-          </p>
+    <div className="space-y-4">
+      {completedRepoPath && (
+        <div className="rounded-lg border border-app-ok/40 bg-app-ok/5 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-app-ok flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Ready to Code</span>
+            </div>
+            <div className="text-xs font-mono text-app-text truncate mt-0.5">{completedLabel}</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openInEditor(completedRepoPath).catch((err) => toast(String(err), 'error'))}
+              className="btn-primary py-1"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              VS Code
+            </button>
+            <button
+              type="button"
+              onClick={() => openInTerminal(completedRepoPath).catch((err) => toast(String(err), 'error'))}
+              className="btn-secondary py-1"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              Terminal
+            </button>
+            <button
+              type="button"
+              onClick={() => openInFileExplorer(completedRepoPath).catch((err) => toast(String(err), 'error'))}
+              className="btn-secondary py-1"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Folder
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectRepo(completedRepoPath);
+                onClose?.();
+              }}
+              className="btn-ghost py-1 text-app-accent-soft"
+            >
+              Project Details <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
         </div>
-        {onOpenRules && (
-          <button onClick={onOpenRules} className="btn-secondary shrink-0">
-            Auto-Switch Rules →
-          </button>
-        )}
-      </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <form onSubmit={handleClone} className="surface p-5 space-y-3.5">
+        <form onSubmit={handleClone} className="surface p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-app-text">
               <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
               Clone a Repository
             </div>
-            <span className="text-[10px] font-mono text-app-dim">gitm clone</span>
+            <span className="text-[11px] font-mono text-app-dim">gitm clone</span>
           </div>
+
           <div>
             <label className="field-label">Repository URL</label>
             <input
               required
               value={cloneURL}
               onChange={(e) => handleURLChange(e.target.value)}
-              placeholder="https://github.com/org/repo.git"
+              placeholder="https://github.com/org/repo.git or git@..."
               className="input font-mono"
             />
           </div>
+
           {detectPreview && (
-            <div className="text-xs text-emerald-500 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Auto-matched {detectPreview.account.name} ({(detectPreview.confidence * 100).toFixed(0)}%)
+            <div
+              className={`text-xs flex items-center gap-1.5 ${
+                isOverridingAutoMatch ? 'text-app-warn' : 'text-app-ok'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isOverridingAutoMatch
+                  ? `Manual override: ${cloneAcct} (URL matched ${detectPreview.account.name})`
+                  : `Auto-matched ${detectPreview.account.name} (${(detectPreview.confidence * 100).toFixed(0)}%)`}
+              </span>
             </div>
           )}
+
           <div>
-            <label className="field-label">Destination Folder</label>
+            <label className="field-label">Parent or Destination Folder</label>
             <div className="flex gap-2">
               <input
                 value={cloneDir}
                 onChange={(e) => setCloneDir(e.target.value)}
-                placeholder="Optional folder path"
+                placeholder="Default: ~/Projects"
                 className="input font-mono flex-1"
               />
               <button
                 type="button"
+                aria-label="Browse destination folder"
                 onClick={async () => {
                   const d = await selectDirectory('Choose Clone Destination');
                   if (d) setCloneDir(d);
                 }}
-                className="btn-secondary px-2.5"
+                className="btn-secondary px-2.5 shrink-0"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
+                Browse
               </button>
             </div>
+            <div className="text-[11px] font-mono text-app-dim mt-1 truncate">
+              Target: {resolvedCloneTargetPreview}
+            </div>
           </div>
+
           <div>
             <label className="field-label">Account to Use</label>
             <select
@@ -220,25 +312,28 @@ export default function RepositoriesView({
               <option value="">Auto-detect from URL</option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.name}>
-                  {a.name} ({a.email})
+                  {a.name} ({a.email}) [{a.provider}]
                 </option>
               ))}
             </select>
           </div>
-          <button type="submit" disabled={busy} className="btn-primary w-full">
-            Clone Repository
+
+          <button type="submit" disabled={busyMode !== null || !cloneURL.trim()} className="btn-primary w-full">
+            {busyMode === 'clone' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {busyMode === 'clone' ? 'Cloning...' : 'Clone Repository'}
           </button>
         </form>
 
-        <div className="surface p-5 space-y-3.5 flex flex-col justify-between">
-          <div className="space-y-3.5">
+        <div className="surface p-4 space-y-3 flex flex-col justify-between">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold text-app-text">
-                <FolderPlus className="w-4 h-4 text-sky-500" />
+                <FolderPlus className="w-4 h-4 text-app-accent-soft" />
                 Start a New Git Repo
               </div>
-              <span className="text-[10px] font-mono text-app-dim">gitm init</span>
+              <span className="text-[11px] font-mono text-app-dim">gitm init</span>
             </div>
+
             <div>
               <label className="field-label">Main Project Folder</label>
               <div className="flex gap-2">
@@ -250,22 +345,25 @@ export default function RepositoriesView({
                 />
                 <button
                   type="button"
+                  aria-label="Browse new project folder"
                   onClick={async () => {
                     const d = await selectDirectory('Select Project Root Folder');
                     if (d) setInitDir(d);
                   }}
-                  className="btn-secondary px-2.5"
+                  className="btn-secondary px-2.5 shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
+                  Browse
                 </button>
               </div>
             </div>
+
             {isAssetDir && parentSuggestion && (
               <div className="banner-warn flex-col gap-2">
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
                   <span>
-                    <code className="font-mono">{initBase}/</code> looks like a subfolder inside a project. Do you want to use the main folder{' '}
+                    <code className="font-mono">{initBase}/</code> looks like an asset subfolder. Use parent folder{' '}
                     <code className="font-mono">{parentSuggestion}</code> instead?
                   </span>
                 </div>
@@ -274,59 +372,132 @@ export default function RepositoriesView({
                 </button>
               </div>
             )}
+
             <div>
               <label className="field-label">Account for This Project</label>
-              <select
-                value={initAcct || accounts[0]?.name || ''}
-                onChange={(e) => setInitAcct(e.target.value)}
-                className="select"
-              >
-                {accounts.length === 0 ? (
-                  <option value="">Import or add an account first</option>
-                ) : (
-                  accounts.map((a) => (
+              {accounts.length === 0 ? (
+                <div className="p-2.5 rounded-md bg-app-input border border-dashed border-app-border-strong flex items-center justify-between gap-2 text-xs">
+                  <span className="text-app-muted">No saved account yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose?.();
+                      onOpenAccounts();
+                    }}
+                    className="text-app-accent-soft hover:underline font-medium shrink-0"
+                  >
+                    Add Account →
+                  </button>
+                </div>
+              ) : (
+                <select
+                  value={initAcct || accounts[0]?.name || ''}
+                  onChange={(e) => setInitAcct(e.target.value)}
+                  className="select"
+                >
+                  {accounts.map((a) => (
                     <option key={a.id} value={a.name}>
-                      {a.name} — {a.email}
+                      {a.name} — {a.email} [{a.provider}]
                     </option>
-                  ))
-                )}
-              </select>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
-          <button type="button" disabled={busy || !initDir.trim()} onClick={handleInit} className="btn-primary w-full">
-            Create Repo &amp; Set Account
+
+          <button
+            type="button"
+            disabled={busyMode !== null || !initDir.trim() || accounts.length === 0}
+            onClick={handleInit}
+            className="btn-primary w-full"
+          >
+            {busyMode === 'init' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {busyMode === 'init' ? 'Creating...' : 'Create Repo & Set Account'}
           </button>
         </div>
       </div>
 
       {history.length > 0 && (
         <div className="surface divide-y divide-app-border">
-          <div className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-dim">
-            Recent Clones (click to reuse URL or open folder)
+          <div className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-app-dim">
+            Recent Clones
           </div>
           {history.slice(0, 5).map((h) => (
-            <button
+            <div
               key={h.id}
-              type="button"
-              onClick={() => {
-                if (h.localPath) {
-                  onSelectRepo(h.localPath);
-                } else {
-                  setAcctManuallyChosen(false);
-                  handleURLChange(h.url);
-                }
-              }}
-              className="w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-app-hover/50 transition-colors cursor-pointer"
+              className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
             >
               <div className="min-w-0">
                 <div className="font-mono text-app-text truncate">{h.url}</div>
-                {h.localPath && <div className="text-[10px] font-mono text-app-dim truncate">{h.localPath}</div>}
+                {h.localPath && <div className="text-[11px] font-mono text-app-dim truncate">{h.localPath}</div>}
               </div>
-              <span className="pill-muted shrink-0">{h.accountName || 'Auto'}</span>
-            </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="pill-muted">{h.accountName || 'Auto'}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAcctManuallyChosen(false);
+                    handleURLChange(h.url);
+                  }}
+                  className="btn-ghost py-1 text-[11px]"
+                  title="Fill this repository URL into the clone box"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reuse URL
+                </button>
+                {h.localPath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectRepo(h.localPath!);
+                      onClose?.();
+                    }}
+                    className="btn-secondary py-1 text-[11px]"
+                  >
+                    Inspect
+                  </button>
+                )}
+              </div>
+            </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+interface CloneModalProps extends Omit<CloneAndNewContentProps, 'onClose'> {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function CloneAndNewModal({ open, onClose, ...rest }: CloneModalProps) {
+  return (
+    <Modal open={open} onClose={onClose} title="Clone or Create Repository" width="max-w-3xl">
+      <CloneAndNewContent {...rest} onClose={onClose} />
+    </Modal>
+  );
+}
+
+export default function RepositoriesView(props: {
+  accounts: Account[];
+  history: CloneEntry[];
+  onSelectRepo: (repoPath: string) => void;
+  onRefresh: () => Promise<void>;
+  onScan: () => Promise<void>;
+  onOpenAccounts?: () => void;
+  onOpenRules?: () => void;
+}) {
+  return (
+    <div className="px-6 py-5 max-w-5xl mx-auto">
+      <CloneAndNewContent
+        accounts={props.accounts}
+        history={props.history}
+        onSelectRepo={props.onSelectRepo}
+        onRefresh={props.onRefresh}
+        onScan={props.onScan}
+        onOpenAccounts={props.onOpenAccounts || props.onOpenRules || (() => {})}
+      />
     </div>
   );
 }

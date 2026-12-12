@@ -391,3 +391,190 @@ func TestScanRepositories_ConcurrentOrderAndLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestAppV22OverhaulRPCs(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "workbench")
+	t.Setenv("LOCALAPPDATA", tmpHome)
+	t.Setenv("GITM_UI_STATE_FILE", filepath.Join(tmpHome, "ui-state.json"))
+
+	gitCfgPath := filepath.Join(tmpHome, ".gitconfig")
+	if err := os.WriteFile(gitCfgPath, []byte("[user]\n\tname = Init User\n\temail = init@example.com\n"), 0644); err != nil {
+		t.Fatalf("write .gitconfig: %v", err)
+	}
+
+	// Seed default account + test ImportSelectedAccounts (only selected imported + token saved)
+	importedCount, err := app.ImportSelectedAccounts([]SetupAccountSelection{
+		{
+			Name:        "JahidGittu",
+			DisplayName: "Jahid Hossen",
+			Username:    "JahidGittu",
+			Email:       "jahid.hossen.me@gmail.com",
+			Provider:    "github",
+			AccountType: "personal",
+			Token:       "ghp_test_wizard_import_token_123456",
+			IsDefault:   true,
+			Selected:    true,
+		},
+		{
+			Name:        "SkippedAccount",
+			DisplayName: "Skipped User",
+			Username:    "SkippedAccount",
+			Email:       "skipped@example.com",
+			Provider:    "github",
+			AccountType: "personal",
+			Selected:    false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("ImportSelectedAccounts failed: %v", err)
+	}
+	if importedCount != 1 {
+		t.Fatalf("expected ImportSelectedAccounts to import 1 account, got %d", importedCount)
+	}
+	accs, err := app.GetAccounts()
+	if err != nil || len(accs) != 1 || accs[0].Name != "JahidGittu" {
+		t.Fatalf("expected only JahidGittu after ImportSelectedAccounts, got %+v err=%v", accs, err)
+	}
+	if credStatus, err := app.GetAccountCredentialStatus(accs[0].ID.String()); err != nil || !credStatus.HasToken {
+		t.Fatalf("expected stored token for imported account, got %+v err=%v", credStatus, err)
+	}
+
+	// Setup bare remote + repo with upstream tracking, dirty working tree, and wrong-email unpushed commit
+	bareDir := filepath.Join(tmpHome, "bare-live.git")
+	runGitTest(t, tmpHome, "init", "--bare", bareDir)
+
+	liveRoot := filepath.Join(tmpHome, "LiveProjects")
+	repoDir := filepath.Join(liveRoot, "live-telemetry-repo")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatalf("mkdir repoDir: %v", err)
+	}
+	runGitTest(t, repoDir, "init")
+	runGitTest(t, repoDir, "config", "user.name", "JahidGittu")
+	runGitTest(t, repoDir, "config", "user.email", "jahid.hossen.me@gmail.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("init\n"), 0644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGitTest(t, repoDir, "add", "README.md")
+	runGitTest(t, repoDir, "commit", "-m", "initial clean commit")
+	runGitTest(t, repoDir, "remote", "add", "origin", "file://"+filepath.ToSlash(bareDir))
+	runGitTest(t, repoDir, "push", "-u", "origin", "HEAD")
+
+	// Point origin to HTTPS URL so scanner classifies HTTPS + unpushed mismatch + dirty file
+	runGitTest(t, repoDir, "remote", "set-url", "origin", "https://github.com/JahidGittu/live-telemetry-repo.git")
+	if err := os.WriteFile(filepath.Join(repoDir, "feature.txt"), []byte("wip\n"), 0644); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitTest(t, repoDir, "add", "feature.txt")
+	runGitTest(t, repoDir, "-c", "user.name=Wrong Name", "-c", "user.email=wrong@example.com", "commit", "-m", "mismatched local commit")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("modified tracked file\n"), 0644); err != nil {
+		t.Fatalf("modify README.md: %v", err)
+	}
+
+	scanned, err := app.ScanRepositories(liveRoot)
+	if err != nil || len(scanned) != 1 {
+		t.Fatalf("ScanRepositories failed: len=%d err=%v", len(scanned), err)
+	}
+	r := scanned[0]
+	if r.Branch == "" || !strings.EqualFold(r.Protocol, "https") {
+		t.Fatalf("expected non-empty Branch and HTTPS Protocol, got Branch=%q Protocol=%q", r.Branch, r.Protocol)
+	}
+	if r.DirtyCount < 1 || r.UnpushedCount != 1 || r.UnpushedMismatchCount != 1 {
+		t.Fatalf("expected DirtyCount>=1 UnpushedCount=1 UnpushedMismatchCount=1, got dirty=%d unpushed=%d mismatch=%d",
+			r.DirtyCount, r.UnpushedCount, r.UnpushedMismatchCount)
+	}
+
+	// PreviewConfigAction for switch-repo, switch-remote-ssh, switch-remote-https
+	for _, action := range []string{"switch-repo", "switch-remote-ssh", "switch-remote-https"} {
+		prev, err := app.PreviewConfigAction(repoDir, action, "JahidGittu", "local")
+		if err != nil {
+			t.Fatalf("PreviewConfigAction(%s) failed: %v", action, err)
+		}
+		if prev == nil || prev.ActionTitle == "" || len(prev.Changes) == 0 {
+			t.Fatalf("expected non-empty ConfigPreviewResult for %s, got %+v", action, prev)
+		}
+	}
+
+	// Attach an SSH key to JahidGittu, then test bidirectional remote protocol toggle: HTTPS -> SSH -> HTTPS
+	sshKey, err := app.GenerateSSHKey("id_ed25519_live", "ed25519")
+	if err != nil {
+		t.Fatalf("GenerateSSHKey failed: %v", err)
+	}
+	sshKeyID := sshKey.ID.String()
+	if _, err := app.UpdateAccount(accs[0].ID.String(), models.UpdateAccountInput{SSHKeyID: &sshKeyID}); err != nil {
+		t.Fatalf("UpdateAccount SSHKeyID failed: %v", err)
+	}
+	if fixSSH, err := app.ApplyRescueFix(repoDir, "switch-remote-ssh", map[string]string{"account": "JahidGittu"}); err != nil || !fixSSH.Success {
+		t.Fatalf("ApplyRescueFix(switch-remote-ssh) failed: %+v err=%v", fixSSH, err)
+	}
+	sshRemote := runGitTest(t, repoDir, "remote", "get-url", "origin")
+	if !strings.HasPrefix(sshRemote, "git@") {
+		t.Fatalf("expected SSH remote URL after switch-remote-ssh, got %q", sshRemote)
+	}
+	if fixHTTPS, err := app.ApplyRescueFix(repoDir, "switch-remote-https", nil); err != nil || !fixHTTPS.Success {
+		t.Fatalf("ApplyRescueFix(switch-remote-https) failed: %+v err=%v", fixHTTPS, err)
+	}
+	httpsRemote := runGitTest(t, repoDir, "remote", "get-url", "origin")
+	if !strings.HasPrefix(httpsRemote, "https://github.com/JahidGittu/") {
+		t.Fatalf("expected HTTPS remote URL after switch-remote-https, got %q", httpsRemote)
+	}
+
+	// Clean dirty working-tree change before rewriting unpushed commit author emails
+	runGitTest(t, repoDir, "checkout", "--", "README.md")
+
+	// BatchFixUnpushedEmails fixes the unpushed mismatched commit email
+	fixedCount, err := app.BatchFixUnpushedEmails([]string{repoDir})
+	if err != nil {
+		t.Fatalf("BatchFixUnpushedEmails failed: %v", err)
+	}
+	if fixedCount != 1 {
+		t.Fatalf("expected BatchFixUnpushedEmails to fix 1 repo, got %d", fixedCount)
+	}
+	afterFixScan, err := app.ScanRepositories(liveRoot)
+	if err != nil || len(afterFixScan) != 1 || afterFixScan[0].UnpushedMismatchCount != 0 {
+		t.Fatalf("expected UnpushedMismatchCount=0 after BatchFixUnpushedEmails, got %+v err=%v", afterFixScan, err)
+	}
+
+	// Directory rules: MatchDirectoryRuleForPath + PruneStaleDirectoryRules
+	validDir := filepath.Join(tmpHome, "ValidWork")
+	staleDir := filepath.Join(tmpHome, "StaleWork")
+	if err := os.MkdirAll(validDir, 0755); err != nil {
+		t.Fatalf("mkdir validDir: %v", err)
+	}
+	if err := os.MkdirAll(staleDir, 0755); err != nil {
+		t.Fatalf("mkdir staleDir: %v", err)
+	}
+	if err := app.AddDirectoryRule(validDir, "JahidGittu"); err != nil {
+		t.Fatalf("AddDirectoryRule validDir: %v", err)
+	}
+	if err := app.AddDirectoryRule(staleDir, "JahidGittu"); err != nil {
+		t.Fatalf("AddDirectoryRule staleDir: %v", err)
+	}
+	matched, err := app.MatchDirectoryRuleForPath(filepath.Join(validDir, "sub-project"))
+	if err != nil || matched == nil || matched.AccountName != "JahidGittu" {
+		t.Fatalf("expected MatchDirectoryRuleForPath to match JahidGittu, got %+v err=%v", matched, err)
+	}
+	if err := os.RemoveAll(staleDir); err != nil {
+		t.Fatalf("remove staleDir: %v", err)
+	}
+	pruned, err := app.PruneStaleDirectoryRules()
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected PruneStaleDirectoryRules=1, got %d err=%v", pruned, err)
+	}
+
+	// RemoveUserCompletelyWithOptions(false): wipes DB accounts while keeping ~/.gitconfig entries intact
+	sentinelCfg := "[user]\n\tname = Init User\n\temail = init@example.com\n[credential]\n\thelper = !gitm credential\n"
+	if err := os.WriteFile(gitCfgPath, []byte(sentinelCfg), 0644); err != nil {
+		t.Fatalf("write sentinel .gitconfig: %v", err)
+	}
+	if err := app.RemoveUserCompletelyWithOptions(false); err != nil {
+		t.Fatalf("RemoveUserCompletelyWithOptions(false) failed: %v", err)
+	}
+	postWipeAccs, err := app.GetAccounts()
+	if err != nil || len(postWipeAccs) != 0 {
+		t.Fatalf("expected 0 accounts after RemoveUserCompletelyWithOptions(false), got %d err=%v", len(postWipeAccs), err)
+	}
+	afterCfgBytes, err := os.ReadFile(gitCfgPath)
+	if err != nil || !strings.Contains(string(afterCfgBytes), "!gitm credential") {
+		t.Fatalf("expected ~/.gitconfig credential helper preserved when revertGitConfig=false, got %q err=%v", string(afterCfgBytes), err)
+	}
+}

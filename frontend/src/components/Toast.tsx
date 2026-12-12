@@ -1,5 +1,5 @@
 import { useEffect, useState, createContext, useContext, useCallback, useRef } from 'react';
-import { CheckCircle2, XCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { CheckCircle2, XCircle, AlertTriangle, Info, X, Copy } from 'lucide-react';
 import { humanizeError } from '../utils/errorMessages';
 
 interface ToastItem {
@@ -57,7 +57,7 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
 
   useEffect(() => {
     if (paused) return;
-    const leaveDelay = item.type === 'error' ? 5000 : 3500;
+    const leaveDelay = item.type === 'error' ? 11000 : 4000;
     const timer = window.setTimeout(() => setLeaving(true), leaveDelay);
     const removeTimer = window.setTimeout(() => onDoneRef.current(), leaveDelay + 350);
     return () => {
@@ -96,11 +96,22 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
     >
       <Icon className="w-4 h-4 shrink-0 mt-0.5" />
       <span className="text-xs leading-relaxed text-app-text flex-1 select-text">{item.message}</span>
+      {item.type === 'error' && (
+        <button
+          type="button"
+          aria-label="Copy error message"
+          title="Copy error message"
+          onClick={() => void navigator.clipboard?.writeText(item.message)}
+          className="text-app-dim hover:text-app-text p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+        >
+          <Copy className="w-3.5 h-3.5" />
+        </button>
+      )}
       <button
         type="button"
         aria-label="Dismiss notification"
         onClick={onDone}
-        className="text-app-dim hover:text-app-text ml-1"
+        className="text-app-dim hover:text-app-text ml-0.5 p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
       >
         <X className="w-3.5 h-3.5" />
       </button>

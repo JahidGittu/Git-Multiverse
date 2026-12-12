@@ -1014,6 +1014,12 @@ func SchedulePostExitDirRemoval(dirs []string) {
 
 // ExecuteFullUninstallStepwise runs complete GitMultiverse cleanup while reporting stepwise progress.
 func ExecuteFullUninstallStepwise(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	return ExecuteFullUninstallStepwiseWithOptions(false, onProgress)
+}
+
+// ExecuteFullUninstallStepwiseWithOptions uninstalls binaries, shortcuts, PATH, and integrations,
+// optionally preserving the user's vault database and config files when keepVault is true.
+func ExecuteFullUninstallStepwiseWithOptions(keepVault bool, onProgress func(step, total, pct int, msg string)) ([]string, []string) {
 	const total = 6
 	report := func(step, pct int, msg string) {
 		if onProgress != nil {
@@ -1042,7 +1048,7 @@ func ExecuteFullUninstallStepwise(onProgress func(step, total, pct int, msg stri
 	removeShortcuts()
 
 	report(3, 52, "Removing hooks, credential helpers & managed SSH aliases...")
-	cleanupRes := services.CleanupGitMultiverseArtifacts()
+	cleanupRes := services.CleanupGitMultiverseArtifactsWithOptions(keepVault)
 	remainingPaths = append(remainingPaths, cleanupRes.RemainingPaths...)
 
 	report(4, 74, "Unregistering Windows Add/Remove Programs entry...")

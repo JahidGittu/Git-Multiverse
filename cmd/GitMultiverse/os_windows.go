@@ -30,7 +30,11 @@ func platformNeedsElevationForUninstall() bool {
 }
 
 func platformPerformUninstall(onProgress func(step, total, pct int, msg string)) ([]string, []string) {
-	return installer.ExecuteFullUninstallStepwise(onProgress)
+	return installer.ExecuteFullUninstallStepwiseWithOptions(false, onProgress)
+}
+
+func platformPerformUninstallWithOptions(keepVault bool, onProgress func(step, total, pct int, msg string)) ([]string, []string) {
+	return installer.ExecuteFullUninstallStepwiseWithOptions(keepVault, onProgress)
 }
 
 func platformFinalizeSelfUninstall(selfCleanupDirs []string) {

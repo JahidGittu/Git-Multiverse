@@ -36,6 +36,7 @@ import type {
   SupportBundleResult,
   UpdateCheckResult,
   UpdateApplyResult,
+  ConfigPreviewResult,
 } from './types';
 
 declare global {
@@ -158,6 +159,7 @@ const previewState = (() => {
       accountName: 'JahidGittu',
       email: 'jahid.hossen.me@gmail.com',
       profilePath: 'C:/Users/USAMA/.gitconfig-jahid',
+      exists: true,
     },
   ];
 
@@ -170,7 +172,15 @@ const previewState = (() => {
       accountName: '',
       status: 'unknown-identity',
       hasIssue: true,
+      issueTag: 'Subfolder .git',
       issueReason: 'Local placeholder overrides global profile; initialized in images/ subfolder',
+      fixId: 'move-repo-up',
+      fixLabel: 'Move .git Up',
+      branch: 'main',
+      protocol: 'https',
+      dirtyCount: 2,
+      unpushedCount: 2,
+      unpushedMismatchCount: 1,
     },
     {
       path: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
@@ -181,6 +191,11 @@ const previewState = (() => {
       namespace: 'gitmultiverse:JahidGittu',
       status: 'ok',
       hasIssue: false,
+      branch: 'main',
+      protocol: 'ssh',
+      dirtyCount: 0,
+      unpushedCount: 1,
+      unpushedMismatchCount: 0,
     },
   ];
 
@@ -740,7 +755,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.1.0',
+        appVersion: '2.2.0',
         installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -800,9 +815,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.1.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.2.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.1.0',
+        appVersion: '2.2.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -868,6 +883,90 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       }
       return undefined as T;
     }
+    case 'OpenInTerminal':
+    case 'OpenInEditor':
+      return undefined as T;
+    case 'GetClipboardErrorText':
+      return '' as T;
+    case 'PruneStaleDirectoryRules':
+      return 0 as T;
+    case 'MatchDirectoryRuleForPath': {
+      const target = String(args[0] || '').toLowerCase();
+      return (previewState.rules.find((r) => target.includes('learn web dev') && r.directory.toLowerCase().includes('learn web dev')) || null) as T;
+    }
+    case 'BatchFixUnpushedEmails':
+      return 1 as T;
+    case 'RemoveUserCompletelyWithOptions':
+      return undefined as T;
+    case 'RunUninstallationConfigured':
+      return undefined as T;
+    case 'ImportSelectedAccounts': {
+      const sels = Array.isArray(args[0]) ? args[0] : [];
+      return sels.filter((s: SetupAccountSelection) => s.selected).length as T;
+    }
+    case 'PreviewConfigAction': {
+      const repoPath = String(args[0] || '');
+      const kind = String(args[1] || '');
+      const acct = String(args[2] || 'JahidGittu');
+      const scope = String(args[3] || '');
+      const matched = previewState.accounts.find((a) => a.name.toLowerCase() === acct.toLowerCase()) || previewState.accounts[0];
+      const cfgFile = repoPath ? `${repoPath}\\.git\\config` : '~/.gitconfig';
+      const curRemote = previewState.repos[0]?.remoteUrl || 'https://github.com/PTTABD/app.git';
+      if (kind === 'switch-remote-ssh') {
+        return {
+          actionTitle: 'Switch Origin Remote to SSH',
+          summary: `Updates remote.origin.url to push with ${acct}'s isolated SSH key alias.`,
+          changes: [
+            {
+              targetFile: cfgFile,
+              key: 'remote.origin.url',
+              before: curRemote,
+              after: `git@github.com-${acct.toLowerCase()}:PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git`,
+            },
+          ],
+          undoNote: 'You can switch back to HTTPS or restore remotes anytime under Project Details -> Remotes & Config.',
+        } satisfies ConfigPreviewResult as T;
+      }
+      if (kind === 'switch-remote-https') {
+        return {
+          actionTitle: 'Switch Origin Remote to HTTPS',
+          summary: 'Converts remote.origin.url back to standard HTTPS (paired with Per-Repo PAT isolation).',
+          changes: [
+            {
+              targetFile: cfgFile,
+              key: 'remote.origin.url',
+              before: `git@github.com-${acct.toLowerCase()}:PTTABD/repo.git`,
+              after: curRemote,
+            },
+          ],
+          undoNote: 'You can switch back to SSH anytime under Project Details -> Remotes & Config.',
+        } satisfies ConfigPreviewResult as T;
+      }
+      return {
+        actionTitle:
+          scope === 'global'
+            ? `Set Global Default Profile (${acct})`
+            : scope === 'dir'
+            ? `Bind Parent Folder to ${acct}`
+            : `Apply ${acct} Profile in This Repo`,
+        summary: 'Updates commit author identity and isolates push authentication for this target.',
+        changes: [
+          {
+            targetFile: scope === 'global' ? '~/.gitconfig' : cfgFile,
+            key: 'user.name',
+            before: 'Your Name',
+            after: matched?.display_name || matched?.name || acct,
+          },
+          {
+            targetFile: scope === 'global' ? '~/.gitconfig' : cfgFile,
+            key: 'user.email',
+            before: 'your.email@example.com',
+            after: matched?.email || 'jahid.hossen.me@gmail.com',
+          },
+        ],
+        undoNote: 'You can inspect or clear keys anytime in Project Details -> Remotes & Config.',
+      } satisfies ConfigPreviewResult as T;
+    }
     default:
       return undefined as T;
   }
@@ -899,6 +998,15 @@ export const saveFileDialog = (title = 'Save File', defaultFilename = 'gitmultiv
 export const openExternalURL = (url: string) => callGo<void>('OpenExternalURL', url);
 export const openInFileExplorer = (folderPath: string) =>
   callGo<void>('OpenInFileExplorer', folderPath);
+export const openInTerminal = (folderPath: string) => callGo<void>('OpenInTerminal', folderPath);
+export const openInEditor = (folderPath: string) => callGo<void>('OpenInEditor', folderPath);
+export const getClipboardErrorText = () => callGo<string>('GetClipboardErrorText');
+export const previewConfigAction = (
+  repoPath: string,
+  actionKind: string,
+  accountName = '',
+  scope = ''
+) => callGo<ConfigPreviewResult>('PreviewConfigAction', repoPath, actionKind, accountName, scope);
 
 // Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
@@ -929,6 +1037,8 @@ export const launchInstalledAppAndQuit = (targetDir = '') =>
 export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
 export const getUninstallSummary = () => callGo<UninstallSummary>('GetUninstallSummary');
 export const runUninstallation = () => callGo<void>('RunUninstallation');
+export const runUninstallationConfigured = (keepVault: boolean) =>
+  callGo<void>('RunUninstallationConfigured', keepVault);
 export const getUninstallProgress = () => callGo<UninstallProgress | null>('GetUninstallProgress');
 export const finishUninstallAndQuit = () => callGo<void>('FinishUninstallAndQuit');
 export const launchUninstallerAndQuit = () => callGo<void>('LaunchUninstallerAndQuit');
@@ -965,6 +1075,10 @@ export const getAccountCredentialStatus = (accountID: string) =>
   callGo<CredentialStatusInfo>('GetAccountCredentialStatus', accountID);
 export const removeAccountCompletely = (id: string) => callGo<void>('RemoveAccountCompletely', id);
 export const removeUserCompletely = () => callGo<void>('RemoveUserCompletely');
+export const removeUserCompletelyWithOptions = (revertGitConfig: boolean) =>
+  callGo<void>('RemoveUserCompletelyWithOptions', revertGitConfig);
+export const importSelectedAccounts = (selections: SetupAccountSelection[]) =>
+  callGo<number>('ImportSelectedAccounts', selections);
 
 // OAuth / Device Flow
 export const startGitHubDeviceFlow = (clientID: string) => callGo<DeviceCodeResponse>('StartGitHubDeviceFlow', clientID);
@@ -990,6 +1104,9 @@ export const getDirectoryRules = () => asList(callGo<DirectoryRule[]>('GetDirect
 export const addDirectoryRule = (dir: string, accountName: string) =>
   callGo<void>('AddDirectoryRule', dir, accountName);
 export const removeDirectoryRule = (dir: string) => callGo<void>('RemoveDirectoryRule', dir);
+export const pruneStaleDirectoryRules = () => callGo<number>('PruneStaleDirectoryRules');
+export const matchDirectoryRuleForPath = (folderPath: string) =>
+  callGo<DirectoryRule | null>('MatchDirectoryRuleForPath', folderPath);
 export const getHookStatus = (repoPath = '') => callGo<HookStatusResult>('GetHookStatus', repoPath);
 export const installHook = (scope: 'local' | 'global', repoPath = '') => callGo<void>('InstallHook', scope, repoPath);
 export const removeHook = (scope: 'local' | 'global', repoPath = '') => callGo<void>('RemoveHook', scope, repoPath);
@@ -1038,6 +1155,8 @@ export const findMismatchedCommits = (repoPath: string, limit = 30) =>
   asList(callGo<MismatchedCommit[]>('FindMismatchedCommits', repoPath, limit));
 export const fixMismatchedCommits = (repoPath: string, name: string, email: string, limit = 30) =>
   callGo<number>('FixMismatchedCommits', repoPath, name, email, limit);
+export const batchFixUnpushedEmails = (repoPaths: string[]) =>
+  callGo<number>('BatchFixUnpushedEmails', repoPaths);
 export const createBackup = (outputPath: string, password: string, includeKeys: boolean) =>
   callGo<BackupActionResult>('CreateBackup', outputPath, password, includeKeys);
 export const restoreBackup = (inputPath: string, password: string) =>

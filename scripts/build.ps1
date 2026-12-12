@@ -1,6 +1,6 @@
 # GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Server + Interceptor)
 $ErrorActionPreference = "Stop"
-$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.1.0" }
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.2.0" }
 $LdflagsCLI = "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
 $LdflagsDesktop = "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
 

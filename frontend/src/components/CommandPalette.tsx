@@ -21,15 +21,24 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const mouseDownOnBackdropRef = useRef(false);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const listboxId = useId();
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 15);
-    }
+    if (!open) return;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    setQuery('');
+    setIdx(0);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 15);
+    return () => {
+      window.clearTimeout(t);
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        prevFocus.focus();
+      }
+    };
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -62,10 +71,26 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
         e.preventDefault();
         e.stopPropagation();
         onClose();
-      } else if (e.key === 'ArrowDown') {
+      } else if (e.key === 'Tab' && dialogRef.current) {
+        const nodes = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (nodes.length === 0) return;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      } else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key.toLowerCase() === 'n')) {
         e.preventDefault();
         setIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key.toLowerCase() === 'p')) {
         e.preventDefault();
         setIdx((i) => Math.max(0, i - 1));
       } else if (e.key === 'Enter' && filtered[idx]) {
@@ -89,10 +114,20 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
 
   return createPortal(
     <div
+      ref={overlayRef}
       className="!m-0 fixed inset-0 z-[80] flex items-start justify-center pt-16 bg-black/60 backdrop-blur-[2px] wails-no-drag"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === overlayRef.current;
+      }}
+      onClick={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === overlayRef.current) {
+          onClose();
+        }
+        mouseDownOnBackdropRef.current = false;
+      }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -109,10 +144,17 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
             aria-activedescendant={filtered[idx] ? `${listboxId}-opt-${idx}` : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Switch account, open repository, run fix..."
+            placeholder="Switch account, open project, diagnose error..."
             className="flex-1 bg-transparent text-xs text-app-text placeholder:text-app-dim focus:outline-none"
           />
-          <span className="kbd">ESC</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="kbd hover:text-app-text cursor-pointer"
+            title="Close (Esc)"
+          >
+            ESC
+          </button>
         </div>
 
         <div id={listboxId} role="listbox" className="max-h-80 overflow-y-auto p-1.5">

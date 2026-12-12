@@ -227,6 +227,12 @@ func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) er
 // RemoveUserDataInProcess clears all saved accounts, credentials, SSH keys, profiles, and
 // OS credential targets while leaving the active SQLite file open so a running desktop UI stays functional.
 func RemoveUserDataInProcess(db *gorm.DB, ctx context.Context, userID uuid.UUID) error {
+	return RemoveUserDataInProcessWithOptions(db, ctx, userID, true)
+}
+
+// RemoveUserDataInProcessWithOptions clears app database records and optionally reverts
+// Git hooks, credential helpers, directory rules, and SSH config blocks.
+func RemoveUserDataInProcessWithOptions(db *gorm.DB, ctx context.Context, userID uuid.UUID, revertGitConfig bool) error {
 	var user models.User
 	if err := db.WithContext(ctx).Preload("Accounts.Patterns").Preload("SSHKeys").First(&user, "id = ?", userID).Error; err != nil {
 		return fmt.Errorf("user not found: %w", err)
@@ -281,9 +287,13 @@ func RemoveUserDataInProcess(db *gorm.DB, ctx context.Context, userID uuid.UUID)
 		return err
 	}
 
-	performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
+	if revertGitConfig {
+		performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
+	}
 	for _, dir := range AppConfigCandidateDirs() {
-		_ = os.RemoveAll(filepath.Join(dir, "profiles"))
+		if revertGitConfig {
+			_ = os.RemoveAll(filepath.Join(dir, "profiles"))
+		}
 		_ = os.Remove(filepath.Join(dir, ".master_key"))
 		_ = os.Remove(filepath.Join(dir, ".jwt_secret"))
 		_ = os.Remove(filepath.Join(dir, "ui-state.json"))

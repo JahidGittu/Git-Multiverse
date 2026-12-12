@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   FolderOpen,
   GitBranch,
+  KeyRound,
   Minus,
   Plus,
   RefreshCw,
@@ -28,7 +31,7 @@ interface SetupWizardViewProps {
   onEnterWorkbench: () => void;
 }
 
-type WizardStep = 1 | 2 | 3 | 4 | 5;
+type WizardStep = 1 | 2 | 3 | 4;
 
 const SOURCE_LABELS: Record<string, string> = {
   'global-git': 'Global Git',
@@ -85,9 +88,10 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
   const [step, setStep] = useState<WizardStep>(1);
   const [licenseAccepted, setLicenseAccepted] = useState(false);
+  const [showLicenseText, setShowLicenseText] = useState(false);
 
   const [accounts, setAccounts] = useState<SetupAccountSelection[]>([]);
-  const [scanning, setScanning] = useState(true);
+  const [scanning, setScanning] = useState(false);
   const [targetDir, setTargetDir] = useState('');
   const [enableCredIsolation, setEnableCredIsolation] = useState(true);
   const [enableCommitGuard, setEnableCommitGuard] = useState(true);
@@ -97,6 +101,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [manualEmail, setManualEmail] = useState('');
   const [manualUsername, setManualUsername] = useState('');
   const [manualProvider, setManualProvider] = useState('github');
+  const [manualToken, setManualToken] = useState('');
 
   const [progress, setProgress] = useState<InstallProgress>({
     step: 0,
@@ -109,6 +114,8 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [logs, setLogs] = useState<string[]>([]);
   const [launchOnFinish, setLaunchOnFinish] = useState(true);
   const [finishing, setFinishing] = useState(false);
+
+  const hasScannedRef = useRef(false);
   const pollTimerRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -136,7 +143,6 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   };
 
   useEffect(() => {
-    scanIdentities();
     getDefaultInstallDir()
       .then((dir) => {
         if (dir) setTargetDir(dir);
@@ -144,8 +150,16 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       .catch(() => {});
 
     return () => stopPolling();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Defer local credential & Git identity discovery until the user accepts terms and enters Step 2.
+  useEffect(() => {
+    if (step === 2 && !hasScannedRef.current) {
+      hasScannedRef.current = true;
+      scanIdentities();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -154,7 +168,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   }, [logs]);
 
   const selectedCount = useMemo(() => accounts.filter((a) => a.selected).length, [accounts]);
-  const isInstallingActively = step === 4 && !progress.error && !progress.done;
+  const isInstallingActively = step === 3 && !progress.error && !progress.done;
 
   const toggleSelected = (idx: number) => {
     setAccounts((prev) =>
@@ -176,6 +190,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     const email = manualEmail.trim();
     const username = manualUsername.trim() || manualName.trim();
     const name = manualName.trim() || username;
+    const token = manualToken.trim();
     if (!email || !email.includes('@')) {
       toast('Enter a valid email address.', 'error');
       return;
@@ -198,6 +213,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
         provider: manualProvider,
         accountType: 'personal',
         source: 'manual',
+        token: token || undefined,
         isDefault: prev.length === 0,
         selected: true,
       },
@@ -205,6 +221,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     setManualName('');
     setManualEmail('');
     setManualUsername('');
+    setManualToken('');
     setShowAddForm(false);
   };
 
@@ -219,7 +236,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
   const startInstall = async () => {
     stopPolling();
-    setStep(4);
+    setStep(3);
     setProgress({
       step: 1,
       totalSteps: 10,
@@ -254,7 +271,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
           }
           if (update.done) {
             stopPolling();
-            setStep(5);
+            setStep(4);
             return;
           }
         }
@@ -266,28 +283,24 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   };
 
   const handleNext = () => {
-    if (step === 1) {
+    if (step === 1 && licenseAccepted) {
       setStep(2);
       return;
     }
-    if (step === 2 && licenseAccepted) {
-      setStep(3);
-      return;
-    }
-    if (step === 3 && !scanning && targetDir.trim()) {
+    if (step === 2 && !scanning && targetDir.trim()) {
       startInstall();
     }
   };
 
   const handleBack = () => {
     if (step === 2) setStep(1);
-    else if (step === 3) setStep(2);
-    else if (step === 4 && progress.error) setStep(3);
+    else if (step === 3 && progress.error) setStep(2);
   };
 
   const handleCancel = () => {
     if (isInstallingActively) return;
     if (wails) windowClose();
+    else toast('Setup cancelled in preview mode.', 'info');
   };
 
   const handleFinish = async () => {
@@ -310,15 +323,11 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
   const innerHeader: Record<number, { title: string; subtitle: string }> = {
     2: {
-      title: 'License Agreement',
-      subtitle: 'Please read the following important information before continuing.',
+      title: 'Choose Install Folder & Accounts',
+      subtitle: 'Pick where to install GitMultiverse, confirm accounts, and review Git options.',
     },
     3: {
-      title: 'Choose Install Folder & Accounts',
-      subtitle: 'Pick where to install GitMultiverse and confirm your Git accounts.',
-    },
-    4: {
-      title: 'Installing',
+      title: 'Installing GitMultiverse',
       subtitle: 'Please wait while Setup installs GitMultiverse on your computer.',
     },
   };
@@ -336,7 +345,9 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
           <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
-          <span className="text-[12px] text-[#1A1A1A] truncate">Setup - GitMultiverse</span>
+          <span className="text-[12px] text-[#1A1A1A] truncate">
+            Setup - GitMultiverse · Step {step} of 4
+          </span>
         </div>
 
         {wails && (
@@ -364,43 +375,88 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
       {/* Body Area: Classic Split on Welcome/Finish OR White Header + #F0F0F0 Body on Inner Steps */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {(step === 1 || step === 5) ? (
+        {step === 1 || step === 4 ? (
           <div className="flex-1 flex min-h-0 bg-white">
             {/* Left Vertical Brand Panel */}
             <div className="w-[164px] shrink-0 bg-[#1B2230] border-r border-[#D9D9D9] p-5 flex flex-col justify-between text-white">
               <div className="w-10 h-10 rounded-[4px] bg-white/10 border border-white/15 flex items-center justify-center">
                 <GitBranch className="w-5 h-5 text-white" />
               </div>
-              <div className="space-y-0.5 text-[11px] text-slate-400">
+              <div className="space-y-1 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 2.1.0</div>
+                <div>Version 2.2.0</div>
+                <div className="text-slate-300 font-medium pt-1">Step {step} of 4</div>
               </div>
             </div>
 
             {/* Pure White Content Pane */}
             {step === 1 ? (
-              <div className="flex-1 px-7 py-6 flex flex-col justify-between">
+              <div className="flex-1 px-7 py-5 flex flex-col justify-between overflow-y-auto">
                 <div>
+                  <div className="text-[11px] font-medium text-[#0067C0] uppercase tracking-wider mb-1">
+                    Step 1 of 4 · Welcome &amp; License
+                  </div>
                   <h1 className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
                     Welcome to the GitMultiverse Setup Wizard
                   </h1>
-                  <p className="text-[12px] text-[#333333] leading-[1.6] mt-4">
-                    This will install GitMultiverse 2.1.0 on your computer.
-                  </p>
                   <p className="text-[12px] text-[#333333] leading-[1.6] mt-3">
-                    Setup installs the GitMultiverse Desktop app, the{' '}
-                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> terminal tool, and
-                    automatic multi-account Git helpers.
+                    Setup installs the GitMultiverse Desktop control center, the{' '}
+                    <code className="font-mono text-[11px] text-[#111111]">gitm</code> CLI, and optional
+                    per-repository identity &amp; push protections for multi-account Git workflows.
                   </p>
+                  <ul className="mt-3 space-y-1 text-[11px] text-[#444444] list-disc pl-4">
+                    <li>Keep work, freelance, and personal Git logins cleanly separated (prevent HTTP 403).</li>
+                    <li>Warn before committing with the wrong email or from nested subfolders.</li>
+                    <li>Uninstall cleanly anytime — GitMultiverse restores managed entries and removes app files.</li>
+                  </ul>
+
+                  <div className="mt-4 pt-3 border-t border-[#E5E5E5] space-y-2">
+                    <label className="flex items-start gap-2 text-[12px] text-[#1A1A1A] cursor-pointer w-fit">
+                      <input
+                        type="checkbox"
+                        checked={licenseAccepted}
+                        onChange={(e) => setLicenseAccepted(e.target.checked)}
+                        className="w-3.5 h-3.5 mt-0.5 accent-[#0067C0] cursor-pointer shrink-0"
+                      />
+                      <span>
+                        I accept the{' '}
+                        <span className="font-medium">MIT License</span> terms (free, open-source software).
+                      </span>
+                    </label>
+
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowLicenseText((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] text-[#0067C0] hover:underline cursor-pointer"
+                      >
+                        {showLicenseText ? (
+                          <ChevronDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
+                        <span>{showLicenseText ? 'Hide MIT License text' : 'View MIT License text'}</span>
+                      </button>
+
+                      {showLicenseText && (
+                        <pre className="mt-1.5 max-h-[125px] overflow-y-auto bg-[#FAFAFA] border border-[#CCCCCC] p-2.5 font-mono text-[10px] leading-relaxed text-[#333333] whitespace-pre-wrap select-text">
+                          {MIT_LICENSE_TEXT}
+                        </pre>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                <p className="text-[12px] text-[#333333]">
-                  Click Next to continue, or Cancel to exit Setup.
+                <p className="text-[11px] text-[#555555] pt-3">
+                  Local account discovery starts only after you accept terms and click Next.
                 </p>
               </div>
             ) : (
               <div className="flex-1 px-7 py-6 flex flex-col justify-between">
                 <div>
+                  <div className="text-[11px] font-medium text-[#0067C0] uppercase tracking-wider mb-1">
+                    Step 4 of 4 · Complete
+                  </div>
                   <h1 className="text-[17px] font-semibold text-[#1A1A1A] leading-snug">
                     Completing the GitMultiverse Setup Wizard
                   </h1>
@@ -428,7 +484,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
         ) : (
           <div className="flex-1 flex flex-col min-h-0 bg-[#F0F0F0]">
             {/* Classic Crisp White Header Strip */}
-            <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between">
+            <div className="h-[58px] shrink-0 bg-white border-b border-[#D9D9D9] px-6 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h1 className="text-[12px] font-semibold text-[#1A1A1A] truncate">
                   {innerHeader[step]?.title}
@@ -437,51 +493,21 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                   {innerHeader[step]?.subtitle}
                 </p>
               </div>
-              <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
-                <GitBranch className="w-4 h-4 text-white" />
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span className="text-[11px] font-medium text-[#555555]">
+                  Step {step} of 4
+                </span>
+                <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center">
+                  <GitBranch className="w-4 h-4 text-white" />
+                </div>
               </div>
             </div>
 
             {/* Inner Step Body */}
-            <div className="flex-1 min-h-0 px-6 py-4 overflow-y-auto">
-              {/* STEP 2: LICENSE AGREEMENT */}
+            <div className="flex-1 min-h-0 px-6 py-3.5 overflow-y-auto">
+              {/* STEP 2: DESTINATION & ACCOUNTS */}
               {step === 2 && (
-                <div className="flex flex-col h-full">
-                  <p className="text-[12px] text-[#1A1A1A] mb-2.5">
-                    Please read the following License Agreement. You must accept the terms of this
-                    agreement before continuing with the installation.
-                  </p>
-                  <pre className="flex-1 min-h-[155px] overflow-y-auto bg-white border border-[#ADADAD] p-3 font-mono text-[11px] leading-relaxed text-[#222222] whitespace-pre-wrap select-text">
-                    {MIT_LICENSE_TEXT}
-                  </pre>
-                  <div className="mt-3 space-y-1.5 text-[12px] text-[#1A1A1A]">
-                    <label className="flex items-center gap-2 cursor-pointer w-fit">
-                      <input
-                        type="radio"
-                        name="license-choice"
-                        checked={licenseAccepted}
-                        onChange={() => setLicenseAccepted(true)}
-                        className="accent-[#0067C0] cursor-pointer"
-                      />
-                      <span>I accept the agreement</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer w-fit">
-                      <input
-                        type="radio"
-                        name="license-choice"
-                        checked={!licenseAccepted}
-                        onChange={() => setLicenseAccepted(false)}
-                        className="accent-[#0067C0] cursor-pointer"
-                      />
-                      <span>I do not accept the agreement</span>
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              {/* STEP 3: DESTINATION & ACCOUNTS */}
-              {step === 3 && (
-                <div className="space-y-3.5">
+                <div className="space-y-3">
                   <div>
                     <label className="block text-[12px] text-[#1A1A1A] mb-1">
                       Setup will install GitMultiverse into the following folder:
@@ -505,13 +531,13 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between mb-1.5">
+                    <div className="flex items-center justify-between mb-1.5 gap-2">
                       <span className="text-[12px] text-[#1A1A1A]">
                         {scanning
                           ? 'Searching this PC for saved Git accounts...'
                           : `Git accounts found on this PC (${selectedCount} of ${accounts.length} selected):`}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={scanIdentities}
@@ -533,17 +559,17 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                     </div>
 
                     {showAddForm && (
-                      <div className="bg-white border border-[#ADADAD] p-2 mb-2 space-y-1.5">
+                      <div className="bg-white border border-[#ADADAD] p-2.5 mb-2 space-y-1.5">
                         <div className="grid grid-cols-12 gap-1.5">
                           <input
                             className={`${flatInput} col-span-4`}
-                            placeholder="Username"
+                            placeholder="Username *"
                             value={manualUsername}
                             onChange={(e) => setManualUsername(e.target.value)}
                           />
                           <input
                             className={`${flatInput} col-span-5`}
-                            placeholder="Email"
+                            placeholder="Commit Email *"
                             value={manualEmail}
                             onChange={(e) => setManualEmail(e.target.value)}
                           />
@@ -558,47 +584,58 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                             <option value="custom">Custom</option>
                           </select>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="grid grid-cols-12 gap-1.5 items-center">
                           <input
-                            className={`${flatInput} flex-1`}
+                            className={`${flatInput} col-span-4`}
                             placeholder="Display Name (optional)"
                             value={manualName}
                             onChange={(e) => setManualName(e.target.value)}
                           />
-                          <button
-                            type="button"
-                            onClick={() => setShowAddForm(false)}
-                            className="h-[24px] px-2.5 rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[11px]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleAddManual}
-                            className="h-[24px] px-2.5 rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-white text-[11px] inline-flex items-center gap-1"
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>Add</span>
-                          </button>
+                          <input
+                            type="password"
+                            className={`${flatInput} col-span-5 font-mono text-[11px]`}
+                            placeholder="PAT Token (optional — HTTPS push)"
+                            value={manualToken}
+                            onChange={(e) => setManualToken(e.target.value)}
+                          />
+                          <div className="col-span-3 flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setShowAddForm(false)}
+                              className="h-[24px] px-2 rounded-[2px] border border-[#ADADAD] bg-[#FDFDFD] text-[11px] cursor-pointer hover:bg-[#E5F1FB]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleAddManual}
+                              className="h-[24px] px-2.5 rounded-[2px] border border-[#005A9E] bg-[#0067C0] text-white text-[11px] inline-flex items-center gap-1 cursor-pointer hover:bg-[#005A9E]"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
 
-                    <div className="bg-white border border-[#ADADAD] overflow-y-auto divide-y divide-[#ECECEC] max-h-[110px]">
+                    <div className="bg-white border border-[#ADADAD] overflow-y-auto divide-y divide-[#ECECEC] min-h-[210px] max-h-[240px]">
                       {scanning ? (
-                        <div className="py-10 text-center text-[11px] text-[#555555]">
+                        <div className="h-[210px] flex items-center justify-center text-[11px] text-[#555555]">
                           Discovering existing Git identities...
                         </div>
                       ) : accounts.length === 0 ? (
-                        <div className="py-8 px-4 text-center text-[11px] text-[#555555]">
-                          No local identities found. Click <strong>Add Account</strong> or continue
-                          to configure accounts later.
+                        <div className="h-[210px] flex flex-col items-center justify-center px-6 text-center text-[11px] text-[#555555] gap-1">
+                          <div>No local Git identities found yet.</div>
+                          <div>
+                            Click <strong>Add Account</strong> above or continue and configure accounts later.
+                          </div>
                         </div>
                       ) : (
                         accounts.map((acc, idx) => (
                           <div
                             key={`${acc.email}-${idx}`}
-                            className={`px-2.5 py-1.5 flex items-center justify-between gap-2 ${
+                            className={`px-2.5 py-2 flex items-center justify-between gap-2 ${
                               acc.selected ? 'bg-white' : 'bg-[#F7F7F7] text-[#777777]'
                             }`}
                           >
@@ -614,7 +651,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                                   <span className="font-medium text-[#1A1A1A] truncate">
                                     {acc.displayName || acc.username}
                                   </span>
-                                  <span className="font-mono text-[11px] text-[#666666]">
+                                  <span className="font-mono text-[11px] text-[#666666] truncate">
                                     &lt;{acc.email}&gt;
                                   </span>
                                 </div>
@@ -622,24 +659,40 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                             </label>
 
                             <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                              {acc.token && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[2px] bg-[#EBF7EE] border border-[#B7DFC1] text-[#17692C]"
+                                  title="HTTPS Personal Access Token included"
+                                >
+                                  <KeyRound className="w-2.5 h-2.5" />
+                                  <span>Token</span>
+                                </span>
+                              )}
                               <span className="text-[#666666]">
                                 {SOURCE_LABELS[acc.source || 'global-git'] || acc.source}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => markDefault(idx)}
-                                className={`p-0.5 rounded hover:bg-[#EAEAEA] ${
-                                  acc.isDefault ? 'text-[#C27803]' : 'text-[#AAAAAA] hover:text-[#555555]'
+                                className={`px-2 py-0.5 rounded-[2px] border inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                  acc.isDefault
+                                    ? 'border-[#D99B26] bg-[#FFF8E6] text-[#8A5300] font-medium'
+                                    : 'border-[#CCCCCC] bg-[#FAFAFA] text-[#555555] hover:border-[#0078D4] hover:text-[#0067C0]'
                                 }`}
-                                title={acc.isDefault ? 'Default profile' : 'Set as default profile'}
+                                title={
+                                  acc.isDefault
+                                    ? 'Default fallback Git profile'
+                                    : 'Make this the default Git profile'
+                                }
                               >
-                                <Star className={`w-3.5 h-3.5 ${acc.isDefault ? 'fill-current' : ''}`} />
+                                <Star className={`w-3 h-3 ${acc.isDefault ? 'fill-current' : ''}`} />
+                                <span>{acc.isDefault ? 'Default' : 'Set Default'}</span>
                               </button>
                               {acc.source === 'manual' && (
                                 <button
                                   type="button"
                                   onClick={() => setAccounts((prev) => prev.filter((_, i) => i !== idx))}
-                                  className="p-0.5 rounded text-[#888888] hover:text-[#C42B1C]"
+                                  className="p-0.5 rounded text-[#888888] hover:text-[#C42B1C] cursor-pointer"
                                   title="Remove"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -651,32 +704,62 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                       )}
                     </div>
 
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#1A1A1A]">
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={enableCredIsolation}
-                          onChange={(e) => setEnableCredIsolation(e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
-                        />
-                        <span>Separate HTTPS push logins (prevent HTTP 403)</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={enableCommitGuard}
-                          onChange={(e) => setEnableCommitGuard(e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
-                        />
-                        <span>Enable wrong-email commit blocker</span>
-                      </label>
+                    <div className="mt-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-[#1A1A1A]">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={enableCredIsolation}
+                            onChange={(e) => setEnableCredIsolation(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
+                          />
+                          <span className="font-medium">
+                            Separate HTTPS push logins (prevent HTTP 403)
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={enableCommitGuard}
+                            onChange={(e) => setEnableCommitGuard(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
+                          />
+                          <span className="font-medium">Enable wrong-email commit blocker</span>
+                        </label>
+                      </div>
+
+                      <div className="bg-[#FAFAFA] border border-[#D4D4D4] px-2.5 py-2 text-[10.5px] text-[#444444] space-y-0.5">
+                        <div className="font-medium text-[#222222]">
+                          Exact global <code className="font-mono">~/.gitconfig</code> changes:
+                        </div>
+                        <div>
+                          • HTTPS push isolation:{' '}
+                          {enableCredIsolation ? (
+                            <span className="font-mono text-[#1A1A1A]">
+                              credential.helper = !gitm credential, credential.useHttpPath = true
+                            </span>
+                          ) : (
+                            <span className="italic text-[#666666]">skipped (existing helper kept)</span>
+                          )}
+                        </div>
+                        <div>
+                          • Commit email blocker:{' '}
+                          {enableCommitGuard ? (
+                            <span className="font-mono text-[#1A1A1A]">
+                              core.hooksPath = ~/.config/gitmultiverse/hooks
+                            </span>
+                          ) : (
+                            <span className="italic text-[#666666]">skipped (no global hook set)</span>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* STEP 4: INSTALLING */}
-              {step === 4 && (
+              {/* STEP 3: INSTALLING */}
+              {step === 3 && (
                 <div className="flex flex-col h-full">
                   <div className="flex items-center justify-between text-[12px] text-[#1A1A1A] mb-1.5">
                     <span className="truncate">{progress.error || progress.message}</span>
@@ -716,19 +799,13 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
       {/* Authentic Classic Windows Wizard Footer */}
       <footer className="h-[46px] shrink-0 bg-[#F0F0F0] border-t border-[#D9D9D9] px-5 flex items-center justify-end gap-2">
-        {(step === 2 || step === 3 || (step === 4 && Boolean(progress.error))) && (
+        {(step === 2 || (step === 3 && Boolean(progress.error))) && (
           <button type="button" onClick={handleBack} className={btnSecondary}>
             &lt; Back
           </button>
         )}
 
         {step === 1 && (
-          <button type="button" onClick={handleNext} className={btnPrimary}>
-            Next &gt;
-          </button>
-        )}
-
-        {step === 2 && (
           <button
             type="button"
             disabled={!licenseAccepted}
@@ -739,7 +816,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
           </button>
         )}
 
-        {step === 3 && (
+        {step === 2 && (
           <button
             type="button"
             disabled={scanning || !targetDir.trim()}
@@ -750,19 +827,19 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
           </button>
         )}
 
-        {step === 4 && progress.error && (
+        {step === 3 && progress.error && (
           <button type="button" onClick={startInstall} className={btnPrimary}>
             Retry
           </button>
         )}
 
-        {step === 5 && (
+        {step === 4 && (
           <button type="button" disabled={finishing} onClick={handleFinish} className={btnPrimary}>
             Finish
           </button>
         )}
 
-        {step < 5 && (
+        {step < 4 && (
           <button
             type="button"
             disabled={isInstallingActively}

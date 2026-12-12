@@ -15,17 +15,21 @@ type UninstallCleanupResult struct {
 	RemainingPaths []string
 }
 
-// CleanupGitMultiverseArtifacts removes all GitMultiverse-managed integrations and local data:
-// - Global pre-commit hook installed by GitMultiverse
-// - Global git credential.helper entries referencing `gitm credential`
-// - Global credential.namespace (`gitmultiverse:*`) and `gitmultiverse.account` keys
-// - Global includeIf rules pointing into ~/.config/gitmultiverse/profiles
-// - Managed `# GitMultiverse:` blocks in ~/.ssh/config
-// - Shell prompt integrations in PowerShell and bash/zsh/profile rc files
-// - App config/database directories (~/.config/gitmultiverse and $XDG_CONFIG_HOME/gitmultiverse)
-//
+// CleanupGitMultiverseArtifacts removes all GitMultiverse-managed integrations and local data.
 // Personal user.name, user.email, repositories, and SSH key files are never deleted.
 func CleanupGitMultiverseArtifacts() UninstallCleanupResult {
+	return CleanupGitMultiverseArtifactsWithOptions(false)
+}
+
+// CleanupGitIntegrationsOnly reverts Git hooks, credential helpers, includeIf rules,
+// managed SSH aliases, and shell prompt snippets while preserving the app vault/database.
+func CleanupGitIntegrationsOnly() UninstallCleanupResult {
+	return CleanupGitMultiverseArtifactsWithOptions(true)
+}
+
+// CleanupGitMultiverseArtifactsWithOptions removes managed Git/SSH/shell integrations
+// and optionally preserves ~/.config/gitmultiverse when keepConfigVault is true.
+func CleanupGitMultiverseArtifactsWithOptions(keepConfigVault bool) UninstallCleanupResult {
 	res := UninstallCleanupResult{}
 
 	if err := RemoveGlobalPreCommitHook(); err == nil {
@@ -48,14 +52,16 @@ func CleanupGitMultiverseArtifacts() UninstallCleanupResult {
 		res.RemovedItems = append(res.RemovedItems, "Shell prompt integrations")
 	}
 
-	for _, dir := range AppConfigCandidateDirs() {
-		if _, err := os.Stat(dir); err != nil {
-			continue
-		}
-		if err := os.RemoveAll(dir); err == nil {
-			res.RemovedItems = append(res.RemovedItems, dir)
-		} else {
-			res.RemainingPaths = append(res.RemainingPaths, fmt.Sprintf("%s (%v)", dir, err))
+	if !keepConfigVault {
+		for _, dir := range AppConfigCandidateDirs() {
+			if _, err := os.Stat(dir); err != nil {
+				continue
+			}
+			if err := os.RemoveAll(dir); err == nil {
+				res.RemovedItems = append(res.RemovedItems, dir)
+			} else {
+				res.RemainingPaths = append(res.RemainingPaths, fmt.Sprintf("%s (%v)", dir, err))
+			}
 		}
 	}
 

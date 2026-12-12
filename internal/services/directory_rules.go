@@ -15,6 +15,7 @@ type DirectoryRule struct {
 	AccountName string `json:"accountName"`
 	Email       string `json:"email"`
 	ProfilePath string `json:"profilePath"`
+	Exists      bool   `json:"exists"`
 }
 
 func getProfilesDir() string {
@@ -350,10 +351,91 @@ func ListDirectoryRules() ([]DirectoryRule, error) {
 			AccountName: accountName,
 			Email:       email,
 			ProfilePath: profilePath,
+			Exists:      directoryRuleTargetExists(dirKey),
 		})
 	}
 
 	return rules, nil
+}
+
+func resolveDirectoryRuleDiskPath(dirKey string) string {
+	cleaned := strings.ReplaceAll(dirKey, `\[`, "[")
+	cleaned = strings.ReplaceAll(cleaned, `\]`, "]")
+	cleaned = strings.ReplaceAll(cleaned, `\*`, "*")
+	cleaned = strings.ReplaceAll(cleaned, `\?`, "?")
+	cleaned = strings.TrimRight(cleaned, "/\\")
+	if cleaned == "" {
+		return ""
+	}
+	if exp, err := expandHomePath(cleaned); err == nil && exp != "" {
+		return exp
+	}
+	return filepath.FromSlash(cleaned)
+}
+
+func directoryRuleTargetExists(dirKey string) bool {
+	disk := resolveDirectoryRuleDiskPath(dirKey)
+	if disk == "" {
+		return false
+	}
+	info, err := os.Stat(disk)
+	return err == nil && info.IsDir()
+}
+
+// PruneStaleDirectoryRules removes global includeIf folder rules whose target directory no longer exists.
+func PruneStaleDirectoryRules() (int, error) {
+	rules, err := ListDirectoryRules()
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, r := range rules {
+		if !r.Exists {
+			if rmErr := RemoveDirectoryRule(r.Directory); rmErr == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
+}
+
+// FindMatchingDirectoryRule returns the most specific managed folder rule matching targetDir, if any.
+func FindMatchingDirectoryRule(targetDir string) (*DirectoryRule, error) {
+	absTarget, err := expandHomePath(targetDir)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, rErr := filepath.EvalSymlinks(absTarget); rErr == nil && resolved != "" {
+		absTarget = resolved
+	}
+	slashTarget := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(absTarget)), "/") + "/"
+
+	rules, err := ListDirectoryRules()
+	if err != nil {
+		return nil, err
+	}
+	var best *DirectoryRule
+	bestLen := -1
+	for i := range rules {
+		ruleDisk := resolveDirectoryRuleDiskPath(rules[i].Directory)
+		if ruleDisk == "" {
+			continue
+		}
+		if resolvedRule, rErr := filepath.EvalSymlinks(ruleDisk); rErr == nil && resolvedRule != "" {
+			ruleDisk = resolvedRule
+		}
+		slashRule := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(ruleDisk)), "/") + "/"
+		matched := strings.HasPrefix(slashTarget, slashRule)
+		if runtime.GOOS == "windows" {
+			matched = strings.HasPrefix(strings.ToLower(slashTarget), strings.ToLower(slashRule))
+		}
+		if matched && len(slashRule) > bestLen {
+			cp := rules[i]
+			best = &cp
+			bestLen = len(slashRule)
+		}
+	}
+	return best, nil
 }
 
 func readProfileValue(path, key string) string {
