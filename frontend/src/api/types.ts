@@ -114,10 +114,14 @@ export interface RepoScanResult {
   userName: string;
   userEmail: string;
   accountName: string;
+  expectedAccount?: string;
   namespace?: string;
   status: string;
   hasIssue: boolean;
+  issueTag?: string;
   issueReason?: string;
+  fixId?: string;
+  fixLabel?: string;
 }
 
 export interface ConfigScopeEntry {
@@ -401,7 +405,7 @@ export interface WorkbenchUIState {
   theme: 'dark' | 'light';
   explorerOpen: boolean;
   outputOpen: boolean;
-  activeTab: 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
+  activeTab: 'overview' | 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'oauth';
   reposSub: 'clone' | 'rules';

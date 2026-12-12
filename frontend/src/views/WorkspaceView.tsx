@@ -39,7 +39,14 @@ import type {
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
-export type NavPage = 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
+export type NavPage =
+  | 'overview'
+  | 'workspace'
+  | 'accounts'
+  | 'repos'
+  | 'rules'
+  | 'guard'
+  | 'system';
 
 interface WorkspaceViewProps {
   repoPath: string;
@@ -79,7 +86,7 @@ export default function WorkspaceView({
   onImportAccounts,
 }: WorkspaceViewProps) {
   const { toast } = useToast();
-  const [selectedAcct, setSelectedAcct] = useState(accounts[0]?.name || '');
+  const [selectedAcct, setSelectedAcct] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [errText, setErrText] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
@@ -100,12 +107,15 @@ export default function WorkspaceView({
   const [bulkAcct, setBulkAcct] = useState(accounts[0]?.name || '');
   const [forcePushed, setForcePushed] = useState(false);
 
-  useEffect(() => {
-    if (!selectedAcct && accounts.length > 0) setSelectedAcct(accounts[0].name);
-    if (!bulkAcct && accounts.length > 0) setBulkAcct(accounts[0].name);
-  }, [accounts, selectedAcct, bulkAcct]);
-
   const effectiveRepo = inspection?.repoPath || repoPath || '';
+
+  useEffect(() => {
+    setSelectedAcct('');
+  }, [effectiveRepo]);
+
+  useEffect(() => {
+    if (!bulkAcct && accounts.length > 0) setBulkAcct(accounts[0].name);
+  }, [accounts, bulkAcct]);
 
   const loadCommits = async (target = effectiveRepo) => {
     if (!target.trim()) {
@@ -197,6 +207,9 @@ export default function WorkspaceView({
   const activeAcctChoice =
     selectedAcct || inspection?.matchedAccount || accounts[0]?.name || '';
 
+  const remoteMismatchIssue = issues.find((i) => i.id === 'remote-account-mismatch');
+  const expectedRemoteAcct = remotes.find((r) => r.expectedAccount)?.expectedAccount || inspection?.matchedAccount || '';
+
   const showProtectionChecklist = accounts.length === 0 || !credIsolated || !globalHookOn;
 
   const handleDiagnose = async (e: React.FormEvent) => {
@@ -258,6 +271,13 @@ export default function WorkspaceView({
       {/* Project Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
         <div className="min-w-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('overview')}
+            className="text-[11px] font-medium text-app-accent-soft hover:underline mb-1 inline-block"
+          >
+            ← Back to Control Center
+          </button>
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-lg font-semibold text-app-text tracking-tight truncate">
               {repoTitle}
@@ -434,36 +454,38 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* 4-Tile Live Protection Matrix: Every key safeguard visible at a glance */}
+      {/* 4-Tile Live Protection Matrix: Every key safeguard visible in plain English */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Author Identity</span>
+            <span>Commit Author</span>
             <span className="pill-muted">{emailScopeLabel}</span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
-            {inspection?.effectiveName || stats?.activeAccount || 'Unset'}
+            {inspection?.effectiveName || stats?.activeAccount || 'Not set'}
           </div>
-          <div className="text-[10px] font-mono text-app-muted truncate">
-            {inspection?.effectiveEmail || stats?.activeEmail || 'gitm use <name>'}
+          <div className="text-[11px] font-mono text-app-muted truncate">
+            {inspection?.effectiveEmail || stats?.activeEmail || 'Pick a profile below'}
           </div>
         </div>
 
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Push Transport</span>
+            <span>Push Auth Safety</span>
             <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-              {credIsolated ? 'Isolated' : 'Risk'}
+              {credIsolated ? 'Isolated' : '403 Risk'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
             {remotes[0]?.protocol === 'ssh'
-              ? 'SSH IdentitiesOnly'
+              ? 'SSH Key Isolated'
               : credIsolated
-              ? '!gitm credential'
-              : 'OS Shared Cache'}
+              ? 'Per-Repo Token (!gitm)'
+              : 'Shared Windows Login'}
           </div>
-          <div className="text-[10px] font-mono text-app-muted truncate">gitm rescue / whoami</div>
+          <div className="text-[11px] text-app-muted truncate">
+            {credIsolated ? 'Protected against token mix-ups' : 'Use Isolate Push Auth below'}
+          </div>
         </div>
 
         <button
@@ -474,30 +496,40 @@ export default function WorkspaceView({
           title="Click to toggle Pre-Commit Identity Guard"
         >
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Wrong-Email Guard</span>
+            <span>Pre-Commit Guard</span>
             <span className={hookProtected ? 'pill-ok' : 'pill-muted'}>
               {hookProtected ? 'Active' : 'Off'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
-            {repoHookOn ? 'Repo Hook Active' : globalHookOn ? 'Global Guard Active' : 'Click to Enable'}
+            {repoHookOn ? 'Repo Guard Active' : globalHookOn ? 'Global Guard Active' : 'Click to Enable'}
           </div>
-          <div className="text-[10px] font-mono text-app-muted truncate">gitm hook install</div>
+          <div className="text-[11px] text-app-muted truncate">
+            {hookProtected ? 'Blocks wrong commit emails' : 'Protect against wrong emails'}
+          </div>
         </button>
 
         <div className="surface p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] text-app-dim">
-            <span>Commit Audit</span>
-            <span className={alertCommitCount > 0 ? 'pill-warn' : 'pill-ok'}>
-              {alertCommitCount > 0 ? `${alertCommitCount} Alert` : 'Verified'}
-            </span>
+            <span>Commit History</span>
+            {alertCommitCount > 0 ? (
+              <span className="pill-warn">{alertCommitCount} Unpushed</span>
+            ) : remoteMismatchIssue ? (
+              <span className="pill-warn">Wrong Profile</span>
+            ) : (
+              <span className="pill-ok">Clean</span>
+            )}
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
             {alertCommitCount > 0
-              ? `${alertCommitCount} Wrong / Placeholder`
-              : `${commits.length} Checked Clean`}
+              ? `${alertCommitCount} Unpushed Fix Needed`
+              : remoteMismatchIssue && expectedRemoteAcct
+              ? `Repo expects ${expectedRemoteAcct}`
+              : `${commits.length} Commit${commits.length === 1 ? '' : 's'} Clean`}
           </div>
-          <div className="text-[10px] font-mono text-app-muted truncate">gitm fix --apply</div>
+          <div className="text-[11px] text-app-muted truncate">
+            {remoteMismatchIssue ? 'Active author differs from remote' : 'Reword or fix unpushed commits'}
+          </div>
         </div>
       </div>
 
@@ -512,14 +544,14 @@ export default function WorkspaceView({
                 Switch Commit Identity
               </div>
               <button onClick={() => onNavigate('accounts')} className="text-[11px] text-app-accent-soft hover:underline">
-                Manage Vault →
+                Manage Accounts →
               </button>
             </div>
 
             <div className="p-3 rounded-md bg-app-input border border-app-border">
               <div className="flex items-center justify-between text-[11px] text-app-dim">
                 <span>Currently committing as</span>
-                <span className="font-mono">gitm use &lt;name&gt;</span>
+                <span>{emailScopeLabel} scope</span>
               </div>
               <div className="text-xs font-semibold text-app-text mt-1 truncate">
                 {inspection?.effectiveName || stats?.activeAccount || 'Not configured'}
@@ -548,20 +580,20 @@ export default function WorkspaceView({
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'local')}
                   className="btn-primary"
                 >
-                  Use in Project
+                  Apply to This Repo
                 </button>
                 <button
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'global')}
                   className="btn-secondary"
                 >
-                  Global
+                  Apply Globally
                 </button>
                 <button
                   onClick={() => activeAcctChoice && onSwitchProfile(activeAcctChoice, 'dir')}
                   className="btn-secondary"
-                  title="Bind this profile automatically for this directory tree"
+                  title="Bind this profile automatically for all repos in this folder tree"
                 >
-                  Folder Rule
+                  Save Folder Rule
                 </button>
               </div>
             </div>
@@ -662,9 +694,11 @@ export default function WorkspaceView({
             <GitCommitHorizontal className="w-4 h-4 text-app-muted" />
             <span className="text-xs font-semibold text-app-text">Recent Commits &amp; Author Check</span>
             {alertCommitCount > 0 ? (
-              <span className="pill-warn">{alertCommitCount} Author Issue{alertCommitCount > 1 ? 's' : ''}</span>
+              <span className="pill-warn">{alertCommitCount} Unpushed Issue{alertCommitCount > 1 ? 's' : ''}</span>
+            ) : remoteMismatchIssue && expectedRemoteAcct ? (
+              <span className="pill-warn">Repo expects {expectedRemoteAcct}</span>
             ) : (
-              commits.length > 0 && <span className="pill-ok">All Authors Match</span>
+              commits.length > 0 && <span className="pill-ok">Authors Match</span>
             )}
           </div>
           <div className="flex items-center gap-1.5">

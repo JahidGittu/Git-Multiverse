@@ -14,15 +14,19 @@ import (
 
 // RepoScanResult holds the result of scanning a single repository
 type RepoScanResult struct {
-	Path        string `json:"path"`
-	RemoteURL   string `json:"remoteUrl"`
-	UserName    string `json:"userName"`
-	UserEmail   string `json:"userEmail"`
-	AccountName string `json:"accountName"`
-	Namespace   string `json:"namespace,omitempty"`
-	Status      string `json:"status"`
-	HasIssue    bool   `json:"hasIssue"`
-	IssueReason string `json:"issueReason,omitempty"`
+	Path            string `json:"path"`
+	RemoteURL       string `json:"remoteUrl"`
+	UserName        string `json:"userName"`
+	UserEmail       string `json:"userEmail"`
+	AccountName     string `json:"accountName"`
+	ExpectedAccount string `json:"expectedAccount,omitempty"`
+	Namespace       string `json:"namespace,omitempty"`
+	Status          string `json:"status"`
+	HasIssue        bool   `json:"hasIssue"`
+	IssueTag        string `json:"issueTag,omitempty"`
+	IssueReason     string `json:"issueReason,omitempty"`
+	FixID           string `json:"fixId,omitempty"`
+	FixLabel        string `json:"fixLabel,omitempty"`
 }
 
 // ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files),
@@ -103,7 +107,8 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		Status: "ok",
 	}
 
-	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.origin\.url|user\.name|user\.email|credential\.namespace)$`); err == nil {
+	var credHelpers []string
+	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.origin\.url|user\.name|user\.email|credential\.namespace|credential\.helper)$`); err == nil {
 		for _, rec := range strings.Split(out, "\x00") {
 			if rec == "" {
 				continue
@@ -123,6 +128,10 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 				result.UserEmail = val
 			case "credential.namespace":
 				result.Namespace = val
+			case "credential.helper":
+				if val != "" {
+					credHelpers = append(credHelpers, val)
+				}
 			}
 		}
 	} else {
@@ -140,7 +149,18 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		if out, err := runGitInDir(repoPath, "config", "--get", "credential.namespace"); err == nil {
 			result.Namespace = strings.TrimSpace(out)
 		}
+		if out, err := runGitInDir(repoPath, "config", "--get-all", "credential.helper"); err == nil {
+			for _, h := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+				if trimmed := strings.TrimSpace(h); trimmed != "" {
+					credHelpers = append(credHelpers, trimmed)
+				}
+			}
+		}
 	}
+
+	credIsolated := strings.Contains(strings.Join(credHelpers, ","), "gitm credential")
+	lowerRemote := strings.ToLower(strings.TrimSpace(result.RemoteURL))
+	isHTTPSRemote := strings.HasPrefix(lowerRemote, "https://") || strings.HasPrefix(lowerRemote, "http://")
 
 	var matchedAccount *models.Account
 	for i := range accounts {
@@ -163,6 +183,20 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			patternExpected = res.Account
 		}
 	}
+	if patternExpected != nil {
+		result.ExpectedAccount = patternExpected.Name
+	}
+
+	defaultAcctName := ""
+	for _, a := range accounts {
+		if a.IsDefault {
+			defaultAcctName = a.Name
+			break
+		}
+	}
+	if defaultAcctName == "" && len(accounts) > 0 {
+		defaultAcctName = accounts[0].Name
+	}
 
 	isPlaceholder := strings.Contains(strings.ToLower(result.UserName), "your name") ||
 		strings.Contains(strings.ToLower(result.UserEmail), "your.email@") ||
@@ -173,23 +207,57 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
+		result.IssueTag = "No Email"
 		result.IssueReason = "No Git email configured"
+		if target := result.ExpectedAccount; target != "" {
+			result.FixID = "bind-account-https"
+			result.FixLabel = "Bind " + target
+		} else if defaultAcctName != "" {
+			result.ExpectedAccount = defaultAcctName
+			result.FixID = "bind-account-https"
+			result.FixLabel = "Bind " + defaultAcctName
+		}
 	case isPlaceholder:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
+		result.IssueTag = "Placeholder"
 		result.IssueReason = "Placeholder 'Your Name' overrides your Git profile"
+		result.FixID = "unset-local-identity"
+		result.FixLabel = "Remove Placeholder"
 	case wrongFolder.Detected:
 		result.Status = "wrong-folder"
 		result.HasIssue = true
+		result.IssueTag = "Subfolder"
 		result.IssueReason = "Git initialized inside subfolder '" + filepath.Base(repoPath) + "/'"
-	case len(accounts) > 0 && matchedAccount == nil:
-		result.Status = "unknown-identity"
-		result.HasIssue = true
-		result.IssueReason = "Email '" + result.UserEmail + "' does not match any saved profile"
+		result.FixID = "move-repo-up"
+		result.FixLabel = "Move .git Up"
 	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID:
 		result.Status = "remote-mismatch"
 		result.HasIssue = true
-		result.IssueReason = "Remote belongs to " + patternExpected.Name + ", currently using " + matchedAccount.Name
+		result.IssueTag = "Wrong Acct"
+		result.IssueReason = "Remote expects " + patternExpected.Name + ", active is " + matchedAccount.Name
+		result.FixID = "bind-account-https"
+		result.FixLabel = "Switch to " + patternExpected.Name
+	case len(accounts) > 0 && matchedAccount == nil:
+		result.Status = "unknown-identity"
+		result.HasIssue = true
+		result.IssueTag = "Unknown ID"
+		result.IssueReason = "Email '" + result.UserEmail + "' is not in your saved profiles"
+		if target := result.ExpectedAccount; target != "" {
+			result.FixID = "bind-account-https"
+			result.FixLabel = "Bind " + target
+		} else if defaultAcctName != "" {
+			result.ExpectedAccount = defaultAcctName
+			result.FixID = "bind-account-https"
+			result.FixLabel = "Bind " + defaultAcctName
+		}
+	case isHTTPSRemote && !credIsolated && len(accounts) > 1:
+		result.Status = "https-403-risk"
+		result.HasIssue = true
+		result.IssueTag = "403 Risk"
+		result.IssueReason = "HTTPS push uses shared OS login (403 risk)"
+		result.FixID = "enable-gitm-credential"
+		result.FixLabel = "Isolate Push Auth"
 	case len(accounts) == 0:
 		result.Status = "unlinked"
 		result.HasIssue = false

@@ -952,11 +952,11 @@ func schedulePostExitDirRemoval(dirs []string) {
 	}
 	var ops []string
 	for _, d := range dirs {
-		clean := filepath.Clean(d)
-		ops = append(ops, fmt.Sprintf(`if exist "%s" rmdir /S /Q "%s"`, clean, clean))
+		clean := strings.ReplaceAll(filepath.Clean(d), "'", "''")
+		ops = append(ops, fmt.Sprintf(`if (Test-Path -LiteralPath '%s') { Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue }`, clean, clean))
 	}
-	cmdLine := fmt.Sprintf(`ping 127.0.0.1 -n 3 >nul & %s`, strings.Join(ops, " & "))
-	cmd := exec.Command("cmd.exe", "/C", cmdLine)
+	psScript := "Start-Sleep -Seconds 2; " + strings.Join(ops, "; ")
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	_ = cmd.Start()

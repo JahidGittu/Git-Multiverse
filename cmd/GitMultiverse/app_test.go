@@ -162,7 +162,7 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 
 	// Initial load uses sane defaults
 	def := LoadWorkbenchUIState()
-	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen || def.Theme != "dark" || def.ActiveTab != "workspace" {
+	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen || def.Theme != "dark" || def.ActiveTab != "overview" {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 

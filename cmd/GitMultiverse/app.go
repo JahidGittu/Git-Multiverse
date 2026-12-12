@@ -52,6 +52,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if a.ctx == nil {
 		a.ctx = ctx
 	}
+	if a.BootMode == "uninstaller" && len(a.selfCleanupDirs) > 0 {
+		platformFinalizeSelfUninstall(a.selfCleanupDirs)
+	}
 	a.captureAndSaveWindowBounds()
 	return false
 }

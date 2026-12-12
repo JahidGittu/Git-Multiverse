@@ -4,38 +4,38 @@
 
 :root,
 [data-theme='dark'] {
-  --app-chrome: 27 30 37;
-  --app-bg: 32 36 45;
-  --app-surface: 40 45 56;
-  --app-hover: 50 57 71;
-  --app-selected: 42 74 128;
+  --app-chrome: 22 25 32;
+  --app-bg: 28 32 40;
+  --app-surface: 36 41 51;
+  --app-hover: 46 53 66;
+  --app-selected: 43 76 130;
   --app-selected-text: 248 250 252;
-  --app-input: 24 27 34;
-  --app-border: 55 62 78;
-  --app-border-strong: 72 82 102;
+  --app-input: 20 23 29;
+  --app-border: 52 58 72;
+  --app-border-strong: 70 79 98;
   --app-accent: 37 99 235;
   --app-accent-hover: 59 130 246;
-  --app-accent-soft: 110 175 255;
-  --app-text: 235 240 247;
-  --app-muted: 168 179 197;
-  --app-dim: 128 141 163;
-  --app-scroll-thumb: 66 75 94;
-  --app-scroll-hover: 88 100 124;
-  --pill-ok-bg: rgba(16, 185, 129, 0.16);
+  --app-accent-soft: 125 180 255;
+  --app-text: 237 242 249;
+  --app-muted: 168 179 198;
+  --app-dim: 125 138 160;
+  --app-scroll-thumb: 62 71 90;
+  --app-scroll-hover: 84 96 120;
+  --pill-ok-bg: rgba(16, 185, 129, 0.15);
   --pill-ok-text: #34d399;
   --pill-ok-border: rgba(16, 185, 129, 0.34);
-  --pill-warn-bg: rgba(245, 158, 11, 0.16);
+  --pill-warn-bg: rgba(245, 158, 11, 0.15);
   --pill-warn-text: #fbbf24;
   --pill-warn-border: rgba(245, 158, 11, 0.34);
-  --pill-err-bg: rgba(239, 68, 68, 0.16);
+  --pill-err-bg: rgba(239, 68, 68, 0.15);
   --pill-err-text: #f87171;
   --pill-err-border: rgba(239, 68, 68, 0.34);
-  --pill-acc-bg: rgba(59, 130, 246, 0.18);
+  --pill-acc-bg: rgba(59, 130, 246, 0.16);
   --pill-acc-text: #93c5fd;
-  --pill-acc-border: rgba(59, 130, 246, 0.36);
+  --pill-acc-border: rgba(59, 130, 246, 0.34);
   --pill-mut-bg: rgba(148, 163, 184, 0.14);
   --pill-mut-text: #b8c4d6;
-  --pill-mut-border: #3d4659;
+  --pill-mut-border: #3c4457;
 }
 
 [data-theme='light'] {

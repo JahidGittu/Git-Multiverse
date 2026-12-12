@@ -113,7 +113,7 @@ func runGUI(bootMode string, showSetupBanner bool) {
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
 	windowState := options.Normal
-	bgColor := &options.RGBA{R: 27, G: 30, B: 37, A: 1}
+	bgColor := &options.RGBA{R: 22, G: 25, B: 32, A: 1}
 	winTheme := windows.Dark
 	switch bootMode {
 	case "installer":

@@ -32,7 +32,7 @@ func defaultWorkbenchUIState() WorkbenchUIState {
 		Theme:        "dark",
 		ExplorerOpen: true,
 		OutputOpen:   false,
-		ActiveTab:    "workspace",
+		ActiveTab:    "overview",
 		AccountsSub:  "profiles",
 		ReposSub:     "clone",
 		SystemSub:    "general",
@@ -71,7 +71,7 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 		st.Theme = "dark"
 	}
 	switch st.ActiveTab {
-	case "workspace", "accounts", "repos", "rules", "guard", "system":
+	case "overview", "workspace", "accounts", "repos", "rules", "guard", "system":
 	default:
 		st.ActiveTab = def.ActiveTab
 	}
