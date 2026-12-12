@@ -4,38 +4,38 @@
 
 :root,
 [data-theme='dark'] {
-  --app-chrome: 18 20 26;
-  --app-bg: 22 25 32;
-  --app-surface: 28 32 41;
-  --app-hover: 38 43 56;
-  --app-selected: 37 64 112;
-  --app-selected-text: 248 250 252;
-  --app-input: 16 18 24;
-  --app-border: 40 46 58;
-  --app-border-strong: 56 64 80;
-  --app-accent: 37 99 235;
-  --app-accent-hover: 59 130 246;
-  --app-accent-soft: 125 180 255;
-  --app-text: 232 238 246;
-  --app-muted: 155 166 184;
-  --app-dim: 110 122 142;
-  --app-scroll-thumb: 54 62 78;
-  --app-scroll-hover: 74 85 108;
-  --pill-ok-bg: rgba(16, 185, 129, 0.11);
-  --pill-ok-text: #34d399;
-  --pill-ok-border: rgba(16, 185, 129, 0.26);
-  --pill-warn-bg: rgba(245, 158, 11, 0.11);
-  --pill-warn-text: #fbbf24;
-  --pill-warn-border: rgba(245, 158, 11, 0.26);
-  --pill-err-bg: rgba(239, 68, 68, 0.11);
-  --pill-err-text: #f87171;
-  --pill-err-border: rgba(239, 68, 68, 0.26);
-  --pill-acc-bg: rgba(59, 130, 246, 0.12);
+  --app-chrome: 33 37 45;
+  --app-bg: 40 44 52;
+  --app-surface: 49 54 66;
+  --app-hover: 59 66 80;
+  --app-selected: 47 79 128;
+  --app-selected-text: 244 247 252;
+  --app-input: 35 40 49;
+  --app-border: 62 70 86;
+  --app-border-strong: 78 88 108;
+  --app-accent: 56 122 232;
+  --app-accent-hover: 83 148 250;
+  --app-accent-soft: 134 185 255;
+  --app-text: 226 232 240;
+  --app-muted: 164 175 194;
+  --app-dim: 126 138 158;
+  --app-scroll-thumb: 72 82 100;
+  --app-scroll-hover: 94 107 130;
+  --pill-ok-bg: rgba(52, 211, 153, 0.14);
+  --pill-ok-text: #6ee7b7;
+  --pill-ok-border: rgba(52, 211, 153, 0.30);
+  --pill-warn-bg: rgba(251, 191, 36, 0.14);
+  --pill-warn-text: #fcd34d;
+  --pill-warn-border: rgba(251, 191, 36, 0.30);
+  --pill-err-bg: rgba(248, 113, 113, 0.14);
+  --pill-err-text: #fca5a5;
+  --pill-err-border: rgba(248, 113, 113, 0.30);
+  --pill-acc-bg: rgba(96, 165, 250, 0.16);
   --pill-acc-text: #93c5fd;
-  --pill-acc-border: rgba(59, 130, 246, 0.28);
-  --pill-mut-bg: rgba(148, 163, 184, 0.10);
-  --pill-mut-text: #a5b2c5;
-  --pill-mut-border: rgba(148, 163, 184, 0.18);
+  --pill-acc-border: rgba(96, 165, 250, 0.32);
+  --pill-mut-bg: rgba(148, 163, 184, 0.14);
+  --pill-mut-text: #cbd5e1;
+  --pill-mut-border: rgba(148, 163, 184, 0.24);
 }
 
 [data-theme='light'] {

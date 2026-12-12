@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   FolderOpen,
   FolderPlus,
@@ -1079,28 +1078,29 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             title="View Project Health Across All Repositories"
           >
             {allWarnCount > 0 ? (
-              <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--pill-warn-text)' }}>
-                <AlertTriangle className="w-3 h-3" /> {allWarnCount} Project Warning{allWarnCount > 1 ? 's' : ''}
+              <span className="flex items-center gap-1.5 text-app-muted">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                {allWarnCount} Warning{allWarnCount > 1 ? 's' : ''}
               </span>
             ) : (
               <span className="text-app-muted flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3 text-emerald-500" /> All Clean
+                <CheckCircle2 className="w-3 h-3 text-emerald-400" /> All Clean
               </span>
             )}
           </button>
 
           <button
             onClick={() => setPage('overview')}
-            className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1 transition-colors shrink-0"
+            className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
             title="HTTPS Push Login Protection"
           >
             {credActive ? (
-              <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--pill-ok-text)' }}>
-                <ShieldCheck className="w-3 h-3" /> Separate Push Logins
+              <span className="flex items-center gap-1 text-app-muted">
+                <ShieldCheck className="w-3 h-3 text-emerald-400" /> Push Logins Isolated
               </span>
             ) : (
-              <span className="font-medium" style={{ color: 'var(--pill-warn-text)' }}>
-                Shared Login Warning
+              <span className="flex items-center gap-1.5 text-app-muted">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> Shared Login
               </span>
             )}
           </button>
