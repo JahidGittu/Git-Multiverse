@@ -1103,11 +1103,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           >
             {credActive ? (
               <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--pill-ok-text)' }}>
-                <ShieldCheck className="w-3 h-3" /> 403 Protection Active
+                <ShieldCheck className="w-3 h-3" /> Push Isolation Active
               </span>
             ) : (
               <span className="font-medium" style={{ color: 'var(--pill-warn-text)' }}>
-                Shared Login (403 Risk)
+                Shared Login Risk
               </span>
             )}
           </button>

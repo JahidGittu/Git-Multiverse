@@ -226,8 +226,8 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
-		result.IssueTag = "No Email"
-		result.IssueReason = "No Git email configured"
+		result.IssueTag = "Missing Email"
+		result.IssueReason = "Git user.email is empty — commits cannot identify who authored them"
 		if target := result.ExpectedAccount; target != "" {
 			result.FixID = "bind-account-https"
 			result.FixLabel = "Bind " + target
@@ -239,29 +239,29 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	case isPlaceholder:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
-		result.IssueTag = "Placeholder"
-		result.IssueReason = "Placeholder 'Your Name' overrides your Git profile"
+		result.IssueTag = "Fake Email"
+		result.IssueReason = "Dummy placeholder 'Your Name' overrides your real Git identity"
 		result.FixID = "unset-local-identity"
 		result.FixLabel = "Remove Placeholder"
 	case wrongFolder.Detected:
 		result.Status = "wrong-folder"
 		result.HasIssue = true
-		result.IssueTag = "Subfolder"
-		result.IssueReason = "Git initialized inside subfolder '" + filepath.Base(repoPath) + "/'"
+		result.IssueTag = "Subfolder .git"
+		result.IssueReason = "Git initialized inside asset subfolder '" + filepath.Base(repoPath) + "/' instead of project root"
 		result.FixID = "move-repo-up"
 		result.FixLabel = "Move .git Up"
 	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID:
 		result.Status = "remote-mismatch"
 		result.HasIssue = true
-		result.IssueTag = "Wrong Acct"
-		result.IssueReason = "Remote expects " + patternExpected.Name + ", active is " + matchedAccount.Name
+		result.IssueTag = "Wrong Account"
+		result.IssueReason = "Repo belongs to " + patternExpected.Name + ", but currently committing as " + matchedAccount.Name
 		result.FixID = "bind-account-https"
 		result.FixLabel = "Switch to " + patternExpected.Name
 	case len(accounts) > 0 && matchedAccount == nil:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
-		result.IssueTag = "Unknown ID"
-		result.IssueReason = "Email '" + result.UserEmail + "' is not in your saved profiles"
+		result.IssueTag = "Unlinked Email"
+		result.IssueReason = "Commit email '" + result.UserEmail + "' is not linked to any saved profile"
 		if target := result.ExpectedAccount; target != "" {
 			result.FixID = "bind-account-https"
 			result.FixLabel = "Bind " + target
@@ -273,8 +273,8 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	case isHTTPSRemote && !credIsolated && len(accounts) > 1:
 		result.Status = "https-403-risk"
 		result.HasIssue = true
-		result.IssueTag = "403 Risk"
-		result.IssueReason = "HTTPS push uses shared OS login (403 risk)"
+		result.IssueTag = "Shared Login"
+		result.IssueReason = "Shared Windows login across accounts may block pushes"
 		result.FixID = "enable-gitm-credential"
 		result.FixLabel = "Isolate Push Auth"
 	case len(accounts) == 0:

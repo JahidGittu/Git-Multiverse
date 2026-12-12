@@ -610,14 +610,14 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 
 	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
 	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && (len(accounts) > 1 || hasBypassRisk) {
-		desc := "Shared Windows/OS Git login can cause 403 Push Denied when using multiple accounts."
+		desc := "Shared Windows/OS login across multiple accounts can unexpectedly block pushes."
 		if bypassOwner != "" {
-			desc = fmt.Sprintf("Pushing HTTPS to '%s' uses shared OS credentials (403 risk). Isolate with GitMultiverse.", bypassOwner)
+			desc = fmt.Sprintf("Pushing HTTPS to '%s' currently uses your shared OS login instead of an isolated account token.", bypassOwner)
 		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "multi-account-https-risk",
 			Severity:    "warning",
-			Title:       "HTTPS push uses shared OS login (403 risk)",
+			Title:       "Shared OS login may block HTTPS push",
 			RootCause:   "Git credential helper is not isolated per account.",
 			Explanation: desc,
 			FixID:       "enable-gitm-credential",
@@ -763,9 +763,9 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-403-wrong-transport-user",
 			Severity:    "critical",
-			Title:       fmt.Sprintf("HTTP 403 Push Denied: Authenticated as '%s' on '%s'", deniedUser, deniedRepo),
+			Title:       fmt.Sprintf("Push blocked by wrong cached login ('%s' tried on '%s')", deniedUser, deniedRepo),
 			RootCause:   rootCause,
-			Explanation: "Setting user.name/user.email only changes commit metadata — NOT HTTP push auth. Clear or isolate cached credentials and bind a token or SSH key for the authorized account.",
+			Explanation: "Setting user.name/user.email only changes commit metadata — NOT HTTPS push auth. Clear or isolate cached credentials and bind a token or SSH key for the authorized account.",
 			FixID:       fixID,
 			FixLabel:    fixLabel,
 			FixCommand:  fixCmd,
@@ -775,11 +775,45 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-403-generic",
 			Severity:    "critical",
-			Title:       "HTTP 403 Authentication / Permission Error",
-			RootCause:   "Remote rejected push credentials or token lacks repo/org write scope (or SSO authorization).",
-			Explanation: "Verify the account bound to this repository has a stored token or isolated SSH key, and has collaborator/write access on the remote repository.",
+			Title:       "Push blocked — active login lacks write access to this repo",
+			RootCause:   "Remote server denied push permission because cached credentials or token lack repo write scope.",
+			Explanation: "Bind this repository to an authorized account with a stored PAT or SSH key and clear stale Windows logins.",
 			FixID:       "enable-gitm-credential",
-			FixLabel:    "Enable GitMultiverse credential helper & clear stale cache",
+			FixLabel:    "Isolate Push Login & Clear Cache",
+			FixCommand:  "gitm switch <authorized-account>",
+			Params:      map[string]string{"clearCached": "true"},
+		}}, insp.Issues...)
+	}
+
+	lowerTrim := strings.ToLower(trimmed)
+
+	if strings.Contains(lowerTrim, "401") ||
+		strings.Contains(lowerTrim, "authentication failed") ||
+		strings.Contains(lowerTrim, "invalid username or password") ||
+		strings.Contains(lowerTrim, "logon failed") ||
+		strings.Contains(lowerTrim, "bad credentials") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-auth-rejected",
+			Severity:    "critical",
+			Title:       "Login rejected — invalid or expired token / password",
+			RootCause:   "Git server rejected the Personal Access Token (PAT) or password supplied for this repository.",
+			Explanation: "Save a valid token (or link an SSH key) for the repository profile in Accounts & SSH, then re-bind this repo.",
+			FixID:       "bind-account-https",
+			FixLabel:    "Re-Bind Account & Clear Stale Login",
+			FixCommand:  "gitm switch <account>",
+			Params:      map[string]string{"clearCached": "true"},
+		}}, insp.Issues...)
+	}
+
+	if strings.Contains(lowerTrim, "repository not found") || strings.Contains(lowerTrim, "returned error: 404") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-repo-not-found",
+			Severity:    "critical",
+			Title:       "Repository not accessible — wrong account for private repo or bad URL",
+			RootCause:   "Git servers return 'Repository not found' when the active login lacks permission to view a private repo, or when the URL has a typo.",
+			Explanation: "Verify git remote URL spelling and make sure the repo is bound to the exact account that owns or has collaborator access.",
+			FixID:       "bind-account-https",
+			FixLabel:    "Bind Authorized Account",
 			FixCommand:  "gitm switch <authorized-account>",
 			Params:      map[string]string{"clearCached": "true"},
 		}}, insp.Issues...)
@@ -789,11 +823,11 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-missing-author",
 			Severity:    "critical",
-			Title:       "Git refused commit: Author identity unknown",
-			RootCause:   "user.name and user.email are unset in the effective Git config.",
-			Explanation: "Bind a GitMultiverse account locally or globally before committing.",
+			Title:       "Commit refused — Git author name and email are missing",
+			RootCause:   "user.name and user.email are unset in effective Git config.",
+			Explanation: "Bind a GitMultiverse profile locally or globally before committing.",
 			FixID:       "bind-account-https",
-			FixLabel:    "Bind default account identity",
+			FixLabel:    "Bind Default Profile",
 			FixCommand:  "gitm switch <account>",
 		}}, insp.Issues...)
 	}
@@ -802,12 +836,38 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-ssh-publickey",
 			Severity:    "critical",
-			Title:       "SSH Permission denied (publickey)",
+			Title:       "SSH key rejected — wrong or missing SSH key for this host",
 			RootCause:   "OpenSSH offered either no key or the wrong account's SSH key (without IdentitiesOnly yes).",
 			Explanation: "Bind your account's SSH key with an isolated SSH Host alias and ensure the public key is uploaded to your Git provider.",
 			FixID:       "switch-remote-ssh",
 			FixLabel:    "Configure isolated SSH Host alias (IdentitiesOnly yes)",
 			FixCommand:  "gitm ssh add && update ~/.ssh/config",
+		}}, insp.Issues...)
+	}
+
+	if strings.Contains(lowerTrim, "non-fast-forward") || strings.Contains(lowerTrim, "fetch first") || strings.Contains(lowerTrim, "[rejected]") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-non-fast-forward",
+			Severity:    "warning",
+			Title:       "Remote branch has newer commits — pull changes before pushing",
+			RootCause:   "Someone else (or another device) pushed commits to this branch that you do not have locally yet.",
+			Explanation: "This is not a login error. Run 'git pull --rebase' cleanly first to sync remote commits, then push again.",
+			FixID:       "bind-account-https",
+			FixLabel:    "Verify Repo Login & Sync",
+			FixCommand:  "git pull --rebase && git push",
+		}}, insp.Issues...)
+	}
+
+	if strings.Contains(lowerTrim, "could not resolve host") || strings.Contains(lowerTrim, "connection timed out") {
+		insp.Issues = append([]RescueDiagnosis{{
+			ID:          "error-network-unreachable",
+			Severity:    "warning",
+			Title:       "Server unreachable — network, DNS, or proxy connection failed",
+			RootCause:   "Git could not connect to the remote host over your internet connection.",
+			Explanation: "Check Wi-Fi, VPN, firewall, or proxy settings and verify the remote host domain name.",
+			FixID:       "enable-gitm-credential",
+			FixLabel:    "Verify Auth Config",
+			FixCommand:  "gitm doctor",
 		}}, insp.Issues...)
 	}
 

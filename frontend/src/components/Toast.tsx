@@ -1,5 +1,6 @@
 import { useEffect, useState, createContext, useContext, useCallback } from 'react';
 import { CheckCircle2, XCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { humanizeError } from '../utils/errorMessages';
 
 interface ToastItem {
   id: number;
@@ -24,7 +25,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const toast = useCallback((message: string, type: ToastItem['type'] = 'info') => {
     const id = nextId++;
-    setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
+    const formatted = type === 'error' ? humanizeError(message) : message;
+    setToasts((prev) => [...prev.slice(-3), { id, message: formatted, type }]);
   }, []);
 
   const remove = useCallback((id: number) => {

@@ -594,7 +594,7 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing mistimukh in scan results: %+v", results)
 	}
-	if gotPTT.OwnerAccount != "PTTABD" || gotPTT.Status != "remote-mismatch" || gotPTT.IssueTag != "Wrong Acct" || gotPTT.FixID != "bind-account-https" {
+	if gotPTT.OwnerAccount != "PTTABD" || gotPTT.Status != "remote-mismatch" || gotPTT.IssueTag != "Wrong Account" || gotPTT.FixID != "bind-account-https" {
 		t.Fatalf("unexpected PTTABD repo scan result: %+v", gotPTT)
 	}
 
@@ -602,7 +602,7 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing hero-resources in scan results: %+v", results)
 	}
-	if gotThird.OwnerAccount != "JahidGittu" || gotThird.ExpectedAccount != "" || gotThird.Status != "https-403-risk" || gotThird.IssueTag != "403 Risk" {
+	if gotThird.OwnerAccount != "JahidGittu" || gotThird.ExpectedAccount != "" || gotThird.Status != "https-403-risk" || gotThird.IssueTag != "Shared Login" {
 		t.Fatalf("unexpected 3rd-party repo scan result: %+v", gotThird)
 	}
 
@@ -610,7 +610,17 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing images in scan results: %+v", results)
 	}
-	if gotSub.OwnerAccount != "PTTABD" || gotSub.Status != "wrong-folder" || gotSub.IssueTag != "Subfolder" || gotSub.FixID != "move-repo-up" {
+	if gotSub.OwnerAccount != "PTTABD" || gotSub.Status != "wrong-folder" || gotSub.IssueTag != "Subfolder .git" || gotSub.FixID != "move-repo-up" {
 		t.Fatalf("unexpected wrong-folder repo scan result: %+v", gotSub)
+	}
+
+	// Verify expanded plain-English error diagnosis for common Git failure messages (401 auth, remote ahead)
+	diag401, err := AnalyzeAndDiagnoseError(db, ctx, userID, repoPTT, "fatal: Authentication failed for 'https://github.com/PTTABD/mistimukh.git/' (401)")
+	if err != nil || len(diag401.Issues) == 0 || diag401.Issues[0].ID != "error-auth-rejected" {
+		t.Fatalf("expected error-auth-rejected diagnosis, got %+v err=%v", diag401, err)
+	}
+	diagPull, err := AnalyzeAndDiagnoseError(db, ctx, userID, repoPTT, "! [rejected] main -> main (non-fast-forward) error: failed to push some refs")
+	if err != nil || len(diagPull.Issues) == 0 || diagPull.Issues[0].ID != "error-non-fast-forward" {
+		t.Fatalf("expected error-non-fast-forward diagnosis, got %+v err=%v", diagPull, err)
 	}
 }

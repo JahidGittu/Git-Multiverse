@@ -262,7 +262,7 @@ export default function OverviewView({
             )}
           </div>
           <p className="text-xs text-app-muted max-w-2xl leading-relaxed">
-            Pick an account below to view its own <code className="font-mono text-app-text">.git</code> projects, isolate HTTP 403 push credentials, and keep commit emails accurate.
+            Pick an account below to view its own <code className="font-mono text-app-text">.git</code> projects, isolate shared push logins, and keep commit emails accurate.
           </p>
         </div>
 
@@ -284,7 +284,7 @@ export default function OverviewView({
             className="btn-primary"
           >
             <Wrench className="w-3.5 h-3.5" />
-            Rescue 403 Error
+            Troubleshoot Git Error
           </button>
           <button
             onClick={onImportAccounts}
@@ -332,13 +332,13 @@ export default function OverviewView({
 
             <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
               <div className="flex items-center justify-between text-xs font-semibold text-app-text">
-                <span>2. Enable 403 &amp; Email Guards</span>
+                <span>2. Enable Login &amp; Email Guards</span>
                 <span className={credIsolated && globalHookOn ? 'pill-ok' : 'pill-warn'}>
                   {credIsolated && globalHookOn ? 'Protected' : '1-Click Below'}
                 </span>
               </div>
               <p className="text-[11px] text-app-muted leading-relaxed">
-                Turn on <code className="font-mono">Push Login Isolation</code> to stop HTTP 403 collisions and{' '}
+                Turn on <code className="font-mono">Push Login Isolation</code> to stop blocked wrong-account pushes and{' '}
                 <code className="font-mono">Commit Guard</code> to block wrong emails.
               </p>
             </div>
@@ -383,16 +383,16 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-500" />
-                Global 403 Push Auth Isolation (!gitm credential)
+                Per-Account Push Login Isolation
               </span>
               <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-                {credIsolated ? 'Isolated' : `${total403RiskCount || 'Shared'} 403 Risk`}
+                {credIsolated ? 'Isolated' : total403RiskCount > 0 ? `${total403RiskCount} Shared Logins` : 'Shared Login'}
               </span>
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
               {credIsolated
                 ? 'Active globally. Each Git repository uses its own encrypted account login instead of colliding inside Windows Credential Manager.'
-                : 'Shared Windows Git login causes HTTP 403 Permission Denied across multiple accounts. Isolate all HTTPS repositories in one click.'}
+                : 'Windows Credential Manager shares one login across accounts, which blocks pushes with permission denied errors. Isolate all repositories in one click.'}
             </p>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -749,12 +749,12 @@ export default function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Wrench className="w-4 h-4 text-amber-500" />
-                Fix HTTP 403 Push Blocks
+                Fix Blocked Pushes &amp; Git Errors
               </span>
               <ArrowRight className="w-3.5 h-3.5 text-app-dim" />
             </div>
             <p className="text-xs text-app-muted leading-relaxed">
-              Stop Windows Credential Manager from pushing with the wrong cached account. Paste any 403 error to fix in 1 click.
+              Paste any Git failure (push denied, invalid token, SSH rejected, or pull conflict) to see what failed in plain English and fix it.
             </p>
           </button>
 
@@ -844,7 +844,7 @@ export default function OverviewView({
       <Modal
         open={rescueOpen}
         onClose={() => setRescueOpen(false)}
-        title="403 Push Rescue & Repository Troubleshooter"
+        title="Git Error Troubleshooter (Plain-English Fix)"
       >
         <form onSubmit={handleDiagnoseSubmit} className="space-y-3.5">
           <div>
@@ -867,12 +867,12 @@ export default function OverviewView({
           </div>
 
           <div>
-            <label className="field-label">Paste Terminal Error Output (Optional — e.g. HTTP 403)</label>
+            <label className="field-label">Paste Any Terminal Error (Push Blocked, Auth Failed, SSH Rejected, etc.)</label>
             <textarea
               rows={3}
               value={rescueErrorText}
               onChange={(e) => setRescueErrorText(e.target.value)}
-              placeholder="remote: Permission to PTTABD/repo.git denied to other-user. fatal: unable to access ... The requested URL returned error: 403"
+              placeholder="Paste raw git terminal error text here (e.g. Permission denied, Authentication failed, non-fast-forward, publickey)..."
               className="input font-mono resize-none"
             />
           </div>

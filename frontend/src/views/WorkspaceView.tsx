@@ -487,7 +487,7 @@ export default function WorkspaceView({
           <div className="flex items-center justify-between text-[11px] text-app-dim">
             <span>Push Auth Safety</span>
             <span className={credIsolated ? 'pill-ok' : 'pill-warn'}>
-              {credIsolated ? 'Isolated' : '403 Risk'}
+              {credIsolated ? 'Isolated' : 'Shared Login'}
             </span>
           </div>
           <div className="text-xs font-semibold text-app-text truncate">
@@ -629,7 +629,7 @@ export default function WorkspaceView({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-app-text flex items-center gap-2">
                 <Lock className="w-4 h-4 text-emerald-500" />
-                403 Push Rescue &amp; Auth
+                Push Login &amp; Error Rescue
               </div>
               <span className="text-[10px] font-mono text-app-dim">gitm rescue</span>
             </div>
@@ -638,7 +638,7 @@ export default function WorkspaceView({
               <div className="text-xs font-medium text-app-text">
                 {credIsolated
                   ? 'Push credentials are isolated for this project.'
-                  : 'Push may hit 403 Permission Denied if cached OS credentials mismatch.'}
+                  : 'Push may be blocked if cached Windows credentials belong to another account.'}
               </div>
               <div className="text-[11px] text-app-muted">
                 {remotes.length > 0
@@ -670,7 +670,7 @@ export default function WorkspaceView({
                 onClick={() => setPasteOpen((v) => !v)}
                 className="btn-secondary"
               >
-                {pasteOpen ? 'Hide 403 Box' : 'Diagnose 403 Error'}
+                {pasteOpen ? 'Hide Error Box' : 'Diagnose Git Error'}
               </button>
               <button
                 type="button"
