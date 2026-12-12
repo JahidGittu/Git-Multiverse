@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/pbkdf2"
+	"golang.org/x/crypto/ssh"
 	"gorm.io/gorm"
 )
 
@@ -149,7 +151,10 @@ func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeSec
 			return nil, fmt.Errorf("failed to load SSH keys: %w", err)
 		}
 		for _, k := range keys {
-			privPEM, _ := DecryptSSHPrivateKey(k.EncryptedPrivateKey, userID.String())
+			privPEM, decErr := DecryptSSHPrivateKey(k.EncryptedPrivateKey, userID.String())
+			if decErr != nil && k.EncryptedPrivateKey != "" && k.EncryptedPrivateKey != "imported-public-only" {
+				return nil, fmt.Errorf("failed to decrypt SSH private key '%s' during backup: %w", k.Name, decErr)
+			}
 			bKey := BackupSSHKey{
 				Name:          k.Name,
 				PublicKey:     k.PublicKey,
@@ -180,6 +185,9 @@ func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeSec
 
 // SaveBackup writes backup data to a file, enforcing password encryption whenever secrets (tokens or private keys) are included.
 func SaveBackup(backup *BackupData, outputPath, password string) error {
+	if resolved, rErr := expandHomePath(outputPath); rErr == nil {
+		outputPath = resolved
+	}
 	if backup != nil && password == "" {
 		hasPrivKey := false
 		for _, k := range backup.SSHKeys {
@@ -211,14 +219,17 @@ func SaveBackup(backup *BackupData, outputPath, password string) error {
 	return nil
 }
 
-// LoadBackup reads and parses a backup file, auto-detecting GMV2 encrypted envelopes.
+// LoadBackup reads and parses a backup file, enforcing decryption on encrypted envelopes and refusing plaintext downgrade when a password is specified.
 func LoadBackup(inputPath, password string) (*BackupData, error) {
+	if resolved, rErr := expandHomePath(inputPath); rErr == nil {
+		inputPath = resolved
+	}
 	data, err := os.ReadFile(inputPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read backup file: %w", err)
 	}
 
-	if bytes.HasPrefix(data, backupMagicV2) {
+	if bytes.HasPrefix(data, backupMagicV3) || bytes.HasPrefix(data, backupMagicV2) {
 		if password == "" {
 			return nil, fmt.Errorf("this backup file is encrypted — enter the backup password to restore it")
 		}
@@ -226,7 +237,11 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
 		}
-	} else if password != "" && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+	} else if password != "" {
+		// Fail closed when password is provided: never allow plaintext JSON to bypass passphrase verification!
+		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+			return nil, fmt.Errorf("backup file is not encrypted (expected encrypted backup for this password; leave password blank only for unencrypted metadata JSON)")
+		}
 		data, err = decrypt(data, password)
 		if err != nil {
 			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
@@ -242,7 +257,18 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 
 // RestoreBackup imports accounts, patterns, SSH keys, credentials, settings, and folder rules cleanly onto the target machine.
 func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *BackupData) error {
+	if backup == nil {
+		return errors.New("backup payload is empty")
+	}
 	var restoredAccounts []models.Account
+	var createdSSHFiles []string
+	defer func() {
+		// Only executes if outer error leaves partial files; cleared on success below.
+		for _, p := range createdSSHFiles {
+			_ = os.Remove(p)
+			_ = os.Remove(p + ".pub")
+		}
+	}()
 
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		accountMap := make(map[string]uuid.UUID)
@@ -251,31 +277,60 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 		// 1. Restore SSH keys first so accounts can re-link by key name.
 		masterKey, mkErr := GetOrCreateDeviceMasterKey()
 		for _, bk := range backup.SSHKeys {
+			bk.Name = strings.TrimSpace(bk.Name)
+			if bk.Name != "" {
+				if vErr := ValidateSSHKeyName(bk.Name); vErr != nil {
+					return fmt.Errorf("unsafe SSH key name in backup '%s': %w", bk.Name, vErr)
+				}
+			}
+			if bk.PrivateKeyPEM != "" {
+				if _, pErr := ssh.ParseRawPrivateKey([]byte(bk.PrivateKeyPEM)); pErr != nil {
+					return fmt.Errorf("invalid private SSH key payload for '%s': %w", bk.Name, pErr)
+				}
+			}
+
 			var existingKey models.SSHKey
 			if tx.Where("user_id = ? AND (fingerprint = ? OR name = ?)", userID, bk.Fingerprint, bk.Name).First(&existingKey).Error == nil {
+				// Upgrade existing public-only key if backup provides real private key material
+				if bk.PrivateKeyPEM != "" && (existingKey.EncryptedPrivateKey == "" || existingKey.EncryptedPrivateKey == "imported-public-only") {
+					if mkErr != nil {
+						return fmt.Errorf("vault master key error during SSH restore: %w", mkErr)
+					}
+					enc, eErr := NewEncryptionService(masterKey)
+					if eErr != nil {
+						return eErr
+					}
+					sealed, sErr := enc.Encrypt(bk.PrivateKeyPEM)
+					if sErr != nil {
+						return sErr
+					}
+					if uErr := tx.Model(&models.SSHKey{}).Where("id = ?", existingKey.ID).Update("encrypted_private_key", sealed).Error; uErr != nil {
+						return uErr
+					}
+					if writtenPath, wErr := WriteSSHKeyToDisk(bk.Name, bk.PrivateKeyPEM, bk.PublicKey); wErr == nil && writtenPath != "" {
+						createdSSHFiles = append(createdSSHFiles, writtenPath)
+					}
+				}
 				sshKeyByName[bk.Name] = existingKey.ID
 				continue
 			}
 
 			encPriv := bk.EncryptedPrivateKey
 			if bk.PrivateKeyPEM != "" {
-				if mkErr == nil {
-					if enc, eErr := NewEncryptionService(masterKey); eErr == nil {
-						if sealed, sErr := enc.Encrypt(bk.PrivateKeyPEM); sErr == nil {
-							encPriv = sealed
-						}
-					}
+				if mkErr != nil {
+					return fmt.Errorf("vault master key unavailable during SSH restore: %w", mkErr)
 				}
-				if ValidateSSHKeyName(bk.Name) == nil {
-					sshDir := ""
-					if home, hErr := os.UserHomeDir(); hErr == nil {
-						sshDir = filepath.Join(home, ".ssh", bk.Name)
-					}
-					if sshDir != "" {
-						if _, statErr := os.Stat(sshDir); os.IsNotExist(statErr) {
-							_, _ = WriteSSHKeyToDisk(bk.Name, bk.PrivateKeyPEM, bk.PublicKey)
-						}
-					}
+				enc, eErr := NewEncryptionService(masterKey)
+				if eErr != nil {
+					return fmt.Errorf("initialize encryption service: %w", eErr)
+				}
+				sealed, sErr := enc.Encrypt(bk.PrivateKeyPEM)
+				if sErr != nil {
+					return fmt.Errorf("encrypt restored SSH key '%s': %w", bk.Name, sErr)
+				}
+				encPriv = sealed
+				if writtenPath, wErr := WriteSSHKeyToDisk(bk.Name, bk.PrivateKeyPEM, bk.PublicKey); wErr == nil && writtenPath != "" {
+					createdSSHFiles = append(createdSSHFiles, writtenPath)
 				}
 			} else if encPriv == "" {
 				encPriv = "imported-public-only"
@@ -307,7 +362,7 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 
 			var linkedSSHID *uuid.UUID
 			if ba.SSHKeyName != "" {
-				if kid, ok := sshKeyByName[ba.SSHKeyName]; ok {
+				if kid, ok := sshKeyByName[strings.TrimSpace(ba.SSHKeyName)]; ok {
 					linkedSSHID = &kid
 				}
 			}
@@ -329,6 +384,14 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 			}
 			if err := tx.Create(&account).Error; err != nil {
 				return fmt.Errorf("failed to restore account '%s': %w", ba.Name, err)
+			}
+			if linkedSSHID != nil {
+				for _, bk := range backup.SSHKeys {
+					if bk.Name == strings.TrimSpace(ba.SSHKeyName) {
+						account.SSHKey = &models.SSHKey{ID: *linkedSSHID, Name: bk.Name, PublicKey: bk.PublicKey}
+						break
+					}
+				}
 			}
 			accountMap[ba.Name] = account.ID
 			restoredAccounts = append(restoredAccounts, account)
@@ -361,7 +424,9 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 		}
 
 		if len(backup.Settings) > 0 {
-			_ = tx.Model(&models.User{}).Where("id = ?", userID).Update("settings", backup.Settings).Error
+			if err := tx.Model(&models.User{}).Where("id = ?", userID).Update("settings", backup.Settings).Error; err != nil {
+				return fmt.Errorf("failed to restore user settings: %w", err)
+			}
 		}
 
 		return nil
@@ -369,36 +434,63 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 	if err != nil {
 		return err
 	}
+	// DB transaction succeeded — preserve newly written SSH files on disk.
+	createdSSHFiles = nil
 
-	// 4. Restore encrypted HTTPS tokens & full directory rules AFTER DB commit.
+	// 4. Restore encrypted HTTPS tokens, SSH host blocks, & full directory rules AFTER DB commit.
 	acctByName := make(map[string]*models.Account, len(restoredAccounts))
+	acctBySlug := make(map[string]*models.Account, len(restoredAccounts))
 	for i := range restoredAccounts {
 		acctByName[strings.ToLower(restoredAccounts[i].Name)] = &restoredAccounts[i]
+		acctBySlug[strings.ToLower(safeProfileFilenameSlug(restoredAccounts[i].Name))] = &restoredAccounts[i]
+		if restoredAccounts[i].SSHKey != nil && restoredAccounts[i].SSHKey.Name != "" {
+			host := providerDefaultHost(restoredAccounts[i].Provider)
+			_, _ = EnsureSSHHostBlock(host, safeProfileFilenameSlug(restoredAccounts[i].Name), restoredAccounts[i].SSHKey.Name)
+		}
 	}
 
+	var postErrs []string
 	for _, bc := range backup.Credentials {
 		if bc.Token == "" {
 			continue
 		}
 		acc := acctByName[strings.ToLower(bc.AccountName)]
 		if acc == nil {
+			acc = acctBySlug[strings.ToLower(bc.AccountName)]
+		}
+		if acc == nil {
 			continue
 		}
-		_ = StorePAT(db, ctx, userID, acc.ID, bc.Provider, bc.Username, bc.Token, bc.TokenType)
+		if err := StorePAT(db, ctx, userID, acc.ID, bc.Provider, bc.Username, bc.Token, bc.TokenType); err != nil {
+			postErrs = append(postErrs, fmt.Sprintf("credential '%s': %v", bc.AccountName, err))
+		}
 	}
 
 	for _, rule := range backup.Rules {
 		acc := acctByName[strings.ToLower(rule.AccountName)]
-		if acc != nil {
-			_ = AddDirectoryRuleForAccount(rule.Directory, acc)
-		} else {
-			_ = AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName)
+		if acc == nil {
+			acc = acctBySlug[strings.ToLower(rule.AccountName)]
 		}
+		if acc != nil {
+			if err := AddDirectoryRuleForAccount(rule.Directory, acc); err != nil {
+				postErrs = append(postErrs, fmt.Sprintf("rule '%s': %v", rule.Directory, err))
+			}
+		} else {
+			if err := AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName); err != nil {
+				postErrs = append(postErrs, fmt.Sprintf("rule '%s': %v", rule.Directory, err))
+			}
+		}
+	}
+	if len(postErrs) > 0 {
+		return fmt.Errorf("backup restored with post-import errors: %s", strings.Join(postErrs, "; "))
 	}
 	return nil
 }
 
-var backupMagicV2 = []byte("GMV2")
+var (
+	backupMagicV2 = []byte("GMV2")
+	backupMagicV3 = []byte("GMV3")
+)
 
 const backupSaltSize = 16
 
@@ -423,9 +515,13 @@ func encrypt(plaintext []byte, password string) ([]byte, error) {
 		return nil, err
 	}
 
-	sealed := gcm.Seal(nil, nonce, plaintext, nil)
-	out := make([]byte, 0, len(backupMagicV2)+backupSaltSize+len(nonce)+len(sealed))
-	out = append(out, backupMagicV2...)
+	aad := make([]byte, 0, len(backupMagicV3)+backupSaltSize)
+	aad = append(aad, backupMagicV3...)
+	aad = append(aad, salt...)
+
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
+	out := make([]byte, 0, len(backupMagicV3)+backupSaltSize+len(nonce)+len(sealed))
+	out = append(out, backupMagicV3...)
 	out = append(out, salt...)
 	out = append(out, nonce...)
 	out = append(out, sealed...)
@@ -433,9 +529,11 @@ func encrypt(plaintext []byte, password string) ([]byte, error) {
 }
 
 func decrypt(ciphertext []byte, password string) ([]byte, error) {
-	// v2 salted PBKDF2 format: "GMV2" + 16-byte salt + nonce + ciphertext
-	if len(ciphertext) > len(backupMagicV2)+backupSaltSize && bytes.Equal(ciphertext[:len(backupMagicV2)], backupMagicV2) {
-		rest := ciphertext[len(backupMagicV2):]
+	decryptPBKDF2 := func(magic, aad []byte) ([]byte, error) {
+		if len(ciphertext) < len(magic)+backupSaltSize {
+			return nil, fmt.Errorf("encrypted backup envelope is truncated")
+		}
+		rest := ciphertext[len(magic):]
 		salt := rest[:backupSaltSize]
 		payload := rest[backupSaltSize:]
 		key := pbkdf2.Key([]byte(password), salt, pbkdf2Iterations, 32, sha256.New)
@@ -452,10 +550,23 @@ func decrypt(ciphertext []byte, password string) ([]byte, error) {
 			return nil, fmt.Errorf("ciphertext too short")
 		}
 		nonce, enc := payload[:nonceSize], payload[nonceSize:]
+		if aad != nil {
+			aadWithSalt := make([]byte, 0, len(magic)+backupSaltSize)
+			aadWithSalt = append(aadWithSalt, magic...)
+			aadWithSalt = append(aadWithSalt, salt...)
+			return gcm.Open(nil, nonce, enc, aadWithSalt)
+		}
 		return gcm.Open(nil, nonce, enc, nil)
 	}
 
-	// Legacy v1 unsalted SHA-256 format fallback
+	if bytes.HasPrefix(ciphertext, backupMagicV3) {
+		return decryptPBKDF2(backupMagicV3, backupMagicV3)
+	}
+	if bytes.HasPrefix(ciphertext, backupMagicV2) {
+		return decryptPBKDF2(backupMagicV2, nil)
+	}
+
+	// Legacy v1 unsalted SHA-256 format fallback (non-GMV2/GMV3 payloads only)
 	key := sha256.Sum256([]byte(password))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {

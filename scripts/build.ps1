@@ -1,7 +1,10 @@
 # GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Server + Interceptor)
 $ErrorActionPreference = "Stop"
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.1.0" }
+$LdflagsCLI = "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
+$LdflagsDesktop = "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
 
-Write-Host "Starting GitMultiverse Production Build..." -ForegroundColor Cyan
+Write-Host "Starting GitMultiverse v$Version Production Build..." -ForegroundColor Cyan
 
 # 1. Clean and recreate directories
 if (Test-Path "bin") { Remove-Item -Recurse -Force "bin" }
@@ -20,7 +23,7 @@ Pop-Location
 
 # 3. Build CLI, Backend & Interceptor
 Write-Host "Building bin/gitm.exe ..." -ForegroundColor Yellow
-go build -ldflags "-s -w" -o "bin/gitm.exe" "./cmd/cli"
+go build -ldflags $LdflagsCLI -o "bin/gitm.exe" "./cmd/cli"
 if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for gitm.exe"; exit $LASTEXITCODE }
 
 Write-Host "Building bin/gitmultiverse-server.exe ..." -ForegroundColor Yellow
@@ -46,13 +49,14 @@ if ((Test-Path "cmd/GitMultiverse/icon.ico") -and (Test-Path "cmd/GitMultiverse/
     Push-Location "cmd/GitMultiverse"
     if (Test-Path "rsrc.syso") { Remove-Item -Force "rsrc.syso" }
     rsrc -arch amd64 -manifest manifest.xml -ico icon.ico -o rsrc_windows_amd64.syso
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "rsrc failed"; exit $LASTEXITCODE }
     Pop-Location
     Write-Host "Resources embedded (icon + asInvoker manifest)" -ForegroundColor Green
 }
 
 # 6. Build Wails v2 Workbench executable
 Write-Host "Building GitMultiverse Desktop App (bin/GitMultiverse.exe)..." -ForegroundColor Green
-go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o "bin/GitMultiverse.exe" "./cmd/GitMultiverse"
+go build -tags desktop,production -ldflags $LdflagsDesktop -o "bin/GitMultiverse.exe" "./cmd/GitMultiverse"
 if ($LASTEXITCODE -ne 0) { Write-Error "Desktop build failed!"; exit $LASTEXITCODE }
 
 # 7. Provide clickable install/uninstall launchers in bin/

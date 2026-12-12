@@ -31,6 +31,11 @@ import type {
   UninstallProgress,
   UninstallSummary,
   WorkbenchUIState,
+  RepoAuthTestResult,
+  TokenHealthResult,
+  SupportBundleResult,
+  UpdateCheckResult,
+  UpdateApplyResult,
 } from './types';
 
 declare global {
@@ -675,7 +680,23 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         { name: 'cli-in-path', status: 'pass', message: 'gitm CLI available', severity: 'warning', canAutoFix: true },
         { name: 'database-health', status: 'pass', message: 'SQLite vault database healthy', severity: 'critical', canAutoFix: false },
       ] as T;
-    case 'ListCommits':
+    case 'ListCommits': {
+      const rp = String(args[0] || '');
+      if (rp.toLowerCase().includes('git-multiverse')) {
+        return [
+          {
+            hash: 'c7f41e82b12d01944b89103f1c4b68c0834a9120',
+            shortHash: 'c7f41e8',
+            authorName: 'Jahid Hossen',
+            authorEmail: 'jahid.hossen.me@gmail.com',
+            committerName: 'Jahid Hossen',
+            committerEmail: 'jahid.hossen.me@gmail.com',
+            subject: 'feat(v2.1): add multi-drive scan roots and live auth probe',
+            date: new Date().toISOString(),
+            isPushed: true,
+          },
+        ] as T;
+      }
       return [
         {
           hash: 'aa05ebe982a10044b2390e53d12c2f1091d85a12',
@@ -689,7 +710,12 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           isPushed: false,
         },
       ] as T;
-    case 'FindMismatchedCommits':
+    }
+    case 'FindMismatchedCommits': {
+      const rp = String(args[0] || '');
+      if (rp.toLowerCase().includes('git-multiverse')) {
+        return [] as T;
+      }
       return [
         {
           hash: 'aa05ebe982a10044b2390e53d12c2f1091d85a12',
@@ -701,6 +727,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           expectedEmail: 'jahid.hossen.me@gmail.com',
         },
       ] as T;
+    }
     case 'FixMismatchedCommits':
       return 1 as T;
     case 'GetHookStatus':
@@ -713,11 +740,95 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.0.0',
+        appVersion: '2.1.0',
         installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
       } as T;
+    case 'GetScanRoots': {
+      try {
+        const raw = localStorage.getItem('gitm_preview_scan_roots');
+        if (raw) return JSON.parse(raw) as T;
+      } catch {
+        // ignore storage restrictions
+      }
+      return [] as T;
+    }
+    case 'SetScanRoots': {
+      try {
+        localStorage.setItem('gitm_preview_scan_roots', JSON.stringify(args[0] || []));
+      } catch {
+        // ignore storage restrictions
+      }
+      return undefined as T;
+    }
+    case 'GetCommitFullMessage': {
+      const rp = String(args[0] || '');
+      const hash = String(args[1] || '');
+      if (rp.toLowerCase().includes('git-multiverse') || hash.startsWith('c7f41e8')) {
+        return 'feat(v2.1): add multi-drive scan roots and live auth probe\n\nIncludes SHA-256 update verification and redacted support diagnostics.' as T;
+      }
+      return 'Grid Responsive Practice Resources\n\nAligned author identity metadata.' as T;
+    }
+    case 'TestRepoAuth': {
+      return {
+        success: true,
+        protocol: 'https',
+        remoteUrl: 'https://github.com/JahidGittu/demo-app.git',
+        accountUsed: previewState.accounts[0]?.name || 'JahidGittu',
+        identityEmail: previewState.accounts[0]?.email || 'jahid.hossen.me@gmail.com',
+        durationMs: 218,
+        message: 'Authentication succeeded (origin via HTTPS in 218 ms).',
+      } satisfies RepoAuthTestResult as T;
+    }
+    case 'CheckAccountTokenHealth': {
+      const id = String(args[0] || '');
+      const acc = previewState.accounts.find((a) => a.id === id);
+      if (!acc || !acc.has_token) {
+        return { valid: false, message: 'No token stored' } satisfies TokenHealthResult as T;
+      }
+      return {
+        valid: true,
+        username: acc.username,
+        scopes: 'repo, read:org, admin:public_key',
+        message: 'Token active (GitHub scopes verified)',
+      } satisfies TokenHealthResult as T;
+    }
+    case 'UploadSSHKeyToAccountGitHub': {
+      return undefined as T;
+    }
+    case 'ExportSupportBundle': {
+      return {
+        summaryText:
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.1.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+        createdAt: new Date().toISOString(),
+        appVersion: '2.1.0',
+        os: 'windows',
+        arch: 'amd64',
+        gitVersion: 'git version 2.47.1',
+        checksPassed: 4,
+        checksWarn: 1,
+        checksFail: 0,
+      } satisfies SupportBundleResult as T;
+    }
+    case 'CheckForUpdates': {
+      return {
+        currentVersion: '2.1.0',
+        latestVersion: '2.1.0',
+        updateAvailable: false,
+        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
+      } satisfies UpdateCheckResult as T;
+    }
+    case 'ApplySelfUpdate': {
+      return {
+        updated: false,
+        oldVersion: '2.1.0',
+        newVersion: '2.1.0',
+        installedPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
+        checksumVerified: true,
+        message: 'Already on latest version (2.1.0).',
+      } satisfies UpdateApplyResult as T;
+    }
     case 'GetSettings':
       return {
         autoStart: false,
@@ -742,7 +853,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         theme: 'dark',
         explorerOpen: true,
         outputOpen: false,
-        activeTab: 'workspace',
+        activeTab: 'overview',
         activeRepo: '',
         accountsSub: 'profiles',
         reposSub: 'clone',
@@ -798,6 +909,21 @@ export const discoverSetupAccounts = () => asList(callGo<Account[]>('DiscoverSet
 export const runInstallation = (targetDir = '') => callGo<void>('RunInstallation', targetDir);
 export const runInstallationWithAccounts = (targetDir: string, accounts: SetupAccountSelection[]) =>
   callGo<void>('RunInstallationWithAccounts', targetDir, accounts);
+export const runInstallationConfigured = (
+  targetDir: string,
+  accounts: SetupAccountSelection[],
+  enableCredIsolation: boolean,
+  enableCommitGuard: boolean,
+  enablePrompt: boolean
+) =>
+  callGo<void>(
+    'RunInstallationConfigured',
+    targetDir,
+    accounts,
+    enableCredIsolation,
+    enableCommitGuard,
+    enablePrompt
+  );
 export const launchInstalledAppAndQuit = (targetDir = '') =>
   callGo<boolean>('LaunchInstalledAppAndQuit', targetDir);
 export const getInstallProgress = () => callGo<InstallProgress | null>('GetInstallProgress');
@@ -886,7 +1012,21 @@ export const switchProfile = (accountName: string, scope: 'local' | 'global' | '
   callGo<SwitchResult>('SwitchProfile', accountName, scope, dir);
 export const getStatus = (repoPath = '') => callGo<RepoStatusOverview>('GetStatus', repoPath);
 
+export const getScanRoots = () => asList(callGo<string[]>('GetScanRoots'));
+export const setScanRoots = (roots: string[]) => callGo<void>('SetScanRoots', roots);
+export const testRepoAuth = (repoPath: string) => callGo<RepoAuthTestResult>('TestRepoAuth', repoPath);
+export const checkAccountTokenHealth = (accountID: string) =>
+  callGo<TokenHealthResult>('CheckAccountTokenHealth', accountID);
+export const uploadSSHKeyToAccountGitHub = (accountID: string, keyID: string) =>
+  callGo<void>('UploadSSHKeyToAccountGitHub', accountID, keyID);
+export const exportSupportBundle = (repoPath = '') =>
+  callGo<SupportBundleResult>('ExportSupportBundle', repoPath);
+export const checkForUpdates = () => callGo<UpdateCheckResult>('CheckForUpdates');
+export const applySelfUpdate = () => callGo<UpdateApplyResult>('ApplySelfUpdate');
+
 // Commits & Backup
+export const getCommitFullMessage = (repoPath: string, hash: string) =>
+  callGo<string>('GetCommitFullMessage', repoPath, hash);
 export const listCommits = (repoPath: string, limit = 50) => asList(callGo<CommitInfo[]>('ListCommits', repoPath, limit));
 export const rewordCommit = (repoPath: string, hash: string, message: string) =>
   callGo<void>('RewordCommit', repoPath, hash, message);

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,8 +35,12 @@ Configure Git to use it:
 			return err
 		}
 
-		proto := strings.ToLower(attrs["protocol"])
-		if proto != "" && proto != "https" && proto != "http" {
+		proto := strings.ToLower(strings.TrimSpace(attrs["protocol"]))
+		if proto != "https" {
+			return nil // never emit stored credentials over cleartext HTTP or unknown protocols
+		}
+		host := strings.TrimSpace(attrs["host"])
+		if host == "" {
 			return nil
 		}
 
@@ -44,33 +49,37 @@ Configure Git to use it:
 			cfg := config.NewConfig()
 			db, err := config.InitializeDB(cfg)
 			if err != nil {
-				return nil // fail open so Git can prompt/fall back gracefully
+				return nil
 			}
 			cwd, _ := os.Getwd()
-			username, secret, acc, err := services.ResolveCredentialForURL(
-				db, context.Background(), uuid.Nil, attrs["host"], attrs["path"], cwd,
+			username, secret, acc, err := services.ResolveCredentialForURLWithUsername(
+				db, context.Background(), uuid.Nil, host, attrs["path"], attrs["username"], cwd,
 			)
 			// Seamless isolated fallback: if bound/matched GitHub account is signed into `gh` CLI
-			// as that exact username, resolve its token via `gh auth token --user <username>` and cache it.
+			// for this host+username, resolve its token via `gh auth token --hostname <host> --user <username>` and cache it.
 			if (err != nil || secret == "") && acc != nil && strings.EqualFold(acc.Provider, "github") && acc.Username != "" {
-				if ghTok, ghErr := services.ImportGHTokenForAccount(acc.Username); ghErr == nil && ghTok != "" {
+				if ghTok, ghErr := services.ImportGHTokenForHostAndUser(host, acc.Username); ghErr == nil && ghTok != "" {
 					_ = services.StorePAT(db, context.Background(), acc.UserID, acc.ID, acc.Provider, acc.Username, ghTok, "gh-cli")
 					username = acc.Username
 					secret = ghTok
 					err = nil
 				}
 			}
-			if err != nil || secret == "" {
+			if err != nil {
+				if errors.Is(err, services.ErrBoundCredentialUnavailable) {
+					fmt.Fprintf(os.Stderr, "[GitMultiverse] %v\n", err)
+					fmt.Print("quit=1\n")
+				}
+				return nil
+			}
+			if secret == "" {
 				return nil
 			}
 			reply := map[string]string{
-				"protocol": attrs["protocol"],
-				"host":     attrs["host"],
+				"protocol": "https",
+				"host":     host,
 				"username": username,
 				"password": secret,
-			}
-			if reply["protocol"] == "" {
-				reply["protocol"] = "https"
 			}
 			fmt.Print(services.FormatGitCredentialStream(reply))
 			return nil

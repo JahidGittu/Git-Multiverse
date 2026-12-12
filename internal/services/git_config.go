@@ -53,13 +53,17 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 		if isPlaceholderName(name) {
 			name = ""
 		}
-		emailKey := strings.ToLower(email)
-		if seenEmails[emailKey] {
+		alias := strings.TrimSpace(preferredAlias)
+		identityKey := strings.ToLower(email) + "|" + strings.ToLower(alias)
+		if alias == "" {
+			identityKey = strings.ToLower(email)
+		}
+		if seenEmails[identityKey] || (alias == "" && seenEmails[strings.ToLower(email)]) {
 			return
 		}
-		seenEmails[emailKey] = true
+		seenEmails[identityKey] = true
+		seenEmails[strings.ToLower(email)] = seenEmails[strings.ToLower(email)] || alias == ""
 
-		alias := strings.TrimSpace(preferredAlias)
 		if alias == "" {
 			alias = name
 		}
@@ -290,6 +294,31 @@ func readPrimaryGitConfigIdentity(home string) (string, string) {
 	return parseUserSectionFromFile(filepath.Join(home, ".gitconfig"))
 }
 
+func stripGitConfigComment(line string) string {
+	line = strings.TrimPrefix(line, "\xef\xbb\xbf") // UTF-8 BOM
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inQuotes = !inQuotes
+			continue
+		}
+		if !inQuotes && (c == '#' || c == ';') {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
 func collectGitConfigPaths(home string) []string {
 	seen := make(map[string]bool)
 	var paths []string
@@ -321,7 +350,10 @@ func collectGitConfigPaths(home string) []string {
 	if data, err := os.ReadFile(mainCfg); err == nil {
 		inInclude := false
 		for _, line := range strings.Split(string(data), "\n") {
-			t := strings.TrimSpace(line)
+			t := stripGitConfigComment(line)
+			if t == "" {
+				continue
+			}
 			if strings.HasPrefix(t, "[") {
 				low := strings.ToLower(t)
 				inInclude = strings.HasPrefix(low, "[includeif") || strings.HasPrefix(low, "[include]")
@@ -334,6 +366,8 @@ func collectGitConfigPaths(home string) []string {
 						v := strings.Trim(strings.TrimSpace(t[idx+1:]), `"'`)
 						if strings.HasPrefix(v, "~/") {
 							v = filepath.Join(home, v[2:])
+						} else if !filepath.IsAbs(v) {
+							v = filepath.Join(home, v)
 						}
 						add(v)
 					}
@@ -389,9 +423,12 @@ func parseUserSectionFromFile(path string) (string, string) {
 	var currentName, currentEmail string
 	inUserSection := false
 	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
+		line = stripGitConfigComment(line)
+		if line == "" {
+			continue
+		}
 		if strings.HasPrefix(line, "[") {
-			inUserSection = strings.EqualFold(line, "[user]") || strings.HasPrefix(strings.ToLower(line), "[user]")
+			inUserSection = strings.EqualFold(line, "[user]") || strings.HasPrefix(strings.ToLower(line), "[user ")
 			continue
 		}
 		if inUserSection {
@@ -590,8 +627,12 @@ func parseGitCredentialsFile(path string) []discoveredAuthUser {
 }
 
 func discoverOSGitCredentials() []discoveredAuthUser {
+	if os.Getenv("GITM_SKIP_OS_CRED_SCAN") == "1" {
+		return nil
+	}
 	var out []discoveredAuthUser
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		if raw, err := HiddenCmd("cmdkey", "/list").Output(); err == nil {
 			var curTarget, curUser string
 			flush := func() {
@@ -608,6 +649,8 @@ func discoverOSGitCredentials() []discoveredAuthUser {
 					host := "github.com"
 					if strings.Contains(low, "gitlab.com") {
 						host = "gitlab.com"
+					} else if strings.Contains(low, "bitbucket.org") {
+						host = "bitbucket.org"
 					}
 					out = append(out, discoveredAuthUser{host: host, user: curUser})
 				}
@@ -625,11 +668,38 @@ func discoverOSGitCredentials() []discoveredAuthUser {
 			}
 			flush()
 		}
+	case "darwin":
+		for _, host := range []string{"github.com", "gitlab.com", "bitbucket.org"} {
+			if raw, err := HiddenCmd("security", "find-internet-password", "-s", host).Output(); err == nil {
+				for _, line := range strings.Split(string(raw), "\n") {
+					t := strings.TrimSpace(line)
+					if strings.HasPrefix(t, `"acct"<blob>=`) {
+						u := strings.Trim(strings.TrimPrefix(t, `"acct"<blob>=`), `"`)
+						if u != "" {
+							out = append(out, discoveredAuthUser{host: host, user: u})
+						}
+					}
+				}
+			}
+		}
+	default:
+		home, err := os.UserHomeDir()
+		if err == nil {
+			for _, credFile := range []string{filepath.Join(home, ".git-credentials"), filepath.Join(home, ".config", "git", "credentials")} {
+				if raw, rErr := os.ReadFile(credFile); rErr == nil {
+					for _, ln := range strings.Split(string(raw), "\n") {
+						if u, pErr := url.Parse(strings.TrimSpace(ln)); pErr == nil && u.User != nil && u.Host != "" && u.User.Username() != "" {
+							out = append(out, discoveredAuthUser{host: u.Hostname(), user: u.User.Username()})
+						}
+					}
+				}
+			}
+		}
 	}
 	return out
 }
 
-// DiscoverSSHKeys looks for existing SSH keys in ~/.ssh
+// DiscoverSSHKeys looks for existing valid SSH keys in ~/.ssh
 func DiscoverSSHKeys() ([]models.SSHKey, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -649,6 +719,9 @@ func DiscoverSSHKeys() ([]models.SSHKey, error) {
 	for _, file := range files {
 		if !file.IsDir() && strings.HasSuffix(file.Name(), ".pub") {
 			name := strings.TrimSuffix(file.Name(), ".pub")
+			if ValidateSSHKeyName(name) != nil {
+				continue
+			}
 			pubKeyBytes, err := os.ReadFile(filepath.Join(sshDir, file.Name()))
 			if err != nil {
 				continue

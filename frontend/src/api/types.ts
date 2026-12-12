@@ -415,4 +415,56 @@ export interface WorkbenchUIState {
   accountsSub: 'profiles' | 'ssh' | 'oauth';
   reposSub: 'clone' | 'rules';
   systemSub: 'general' | 'cli' | 'backup';
+  scanRoots?: string[];
+}
+
+export interface RepoAuthTestResult {
+  success: boolean;
+  protocol: string;
+  remoteUrl: string;
+  accountUsed?: string;
+  identityEmail?: string;
+  durationMs: number;
+  message: string;
+  rawDetail?: string;
+}
+
+export interface TokenHealthResult {
+  valid: boolean;
+  username?: string;
+  expiresAt?: string;
+  scopes?: string;
+  message: string;
+}
+
+export interface SupportBundleResult {
+  summaryText: string;
+  createdAt: string;
+  appVersion: string;
+  os: string;
+  arch: string;
+  gitVersion: string;
+  checksPassed: number;
+  checksWarn: number;
+  checksFail: number;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  releaseNotes?: string;
+  assetName?: string;
+  downloadUrl?: string;
+  checksumUrl?: string;
+}
+
+export interface UpdateApplyResult {
+  updated: boolean;
+  oldVersion: string;
+  newVersion: string;
+  installedPath: string;
+  checksumVerified: boolean;
+  message: string;
 }

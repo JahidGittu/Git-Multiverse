@@ -16,17 +16,21 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/installertui"
 )
 
-var version = "2.0.0"
+var version = "2.1.0"
 
 func main() {
-	if len(os.Args) >= 2 {
-		arg := strings.ToLower(os.Args[1])
+	autoAccept := false
+	for _, rawArg := range os.Args[1:] {
+		arg := strings.ToLower(rawArg)
 		if arg == "--uninstall" || arg == "-uninstall" || arg == "/uninstall" {
 			if err := installertui.RunUninstaller(); err != nil {
 				fmt.Fprintf(os.Stderr, "Uninstall error: %v\n", err)
 				os.Exit(1)
 			}
 			return
+		}
+		if arg == "--yes" || arg == "-y" {
+			autoAccept = true
 		}
 	}
 
@@ -45,7 +49,7 @@ func main() {
 		binDir = abs
 	}
 
-	if err := installertui.RunInstaller(db, binDir, version); err != nil {
+	if err := installertui.RunInstallerWithOptions(db, binDir, version, autoAccept); err != nil {
 		fmt.Fprintf(os.Stderr, "Installation failed: %v\n", err)
 		os.Exit(1)
 	}

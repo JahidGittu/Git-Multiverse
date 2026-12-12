@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -59,6 +60,7 @@ import {
   switchProfile,
   unsetRepoConfig,
   windowClose,
+  windowIsMaximized,
   windowMinimize,
   windowToggleMaximize,
 } from './api';
@@ -243,11 +245,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [showInstaller, setShowInstaller] = useState(false);
   const [importingFromPC, setImportingFromPC] = useState(false);
   const [repoFilter, setRepoFilter] = useState<'all' | 'warn'>('all');
+  const [repoSearch, setRepoSearch] = useState('');
   const [accountFilter, setAccountFilter] = useState<string>('all');
+  const [isMaximized, setIsMaximized] = useState(Boolean(initialState.maximized));
 
   const [activeRepoPath, setActiveRepoPath] = useState(initialState.activeRepo || '');
   const activeRepoRef = useRef(initialState.activeRepo || '');
   activeRepoRef.current = activeRepoPath;
+  const inspectSeqRef = useRef(0);
   const didInitRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const [inspection, setInspection] = useState<RepoConfigInspection | null>(null);
@@ -258,6 +263,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const px = Math.round(13 * zoomLevel * 10) / 10;
+    document.documentElement.style.fontSize = `${px}px`;
+    return () => {
+      document.documentElement.style.fontSize = '';
+    };
+  }, [zoomLevel]);
 
   const addLog = useCallback((source: string, message: string, level: OutputLogEntry['level'] = 'info') => {
     setLogs((prev) =>
@@ -314,43 +327,50 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   ]);
 
   const refreshAll = useCallback(async () => {
-    try {
-      const [st, accs, keys, pats, rls, hist, auds, needInstall] = await Promise.all([
-        getDashboardStats().catch(() => null),
-        getAccounts().catch(() => []),
-        getSSHKeys().catch(() => []),
-        getPatterns().catch(() => []),
-        getDirectoryRules().catch(() => []),
-        getCloneHistory().catch(() => []),
-        getAuditLogs().catch(() => []),
-        shouldShowInstaller().catch(() => false),
-      ]);
-      if (st) setStats(st);
-      setAccounts(Array.isArray(accs) ? accs : []);
-      setSshKeys(Array.isArray(keys) ? keys : []);
-      setPatterns(Array.isArray(pats) ? pats : []);
-      setRules(Array.isArray(rls) ? rls : []);
-      setHistory(Array.isArray(hist) ? hist : []);
-      setAudits(Array.isArray(auds) ? auds : []);
-      setShowInstaller(Boolean(needInstall));
-    } catch {
-      // handled individually
-    }
-  }, []);
+    const logErr = (label: string) => (err: unknown) => {
+      addLog(label, String(err), 'err');
+      return null;
+    };
+    const [st, accs, keys, pats, rls, hist, auds, needInstall] = await Promise.all([
+      getDashboardStats().catch(logErr('stats')),
+      getAccounts().catch(logErr('accounts')),
+      getSSHKeys().catch(logErr('ssh')),
+      getPatterns().catch(logErr('patterns')),
+      getDirectoryRules().catch(logErr('rules')),
+      getCloneHistory().catch(logErr('history')),
+      getAuditLogs().catch(logErr('audit')),
+      shouldShowInstaller().catch(() => false),
+    ]);
+    if (st) setStats(st);
+    if (Array.isArray(accs)) setAccounts(accs);
+    if (Array.isArray(keys)) setSshKeys(keys);
+    if (Array.isArray(pats)) setPatterns(pats);
+    if (Array.isArray(rls)) setRules(rls);
+    if (Array.isArray(hist)) setHistory(hist);
+    if (Array.isArray(auds)) setAudits(auds);
+    setShowInstaller(Boolean(needInstall));
+  }, [addLog]);
 
   const inspectRepo = useCallback(
     async (targetPath: string) => {
       if (!targetPath) return;
+      const seq = ++inspectSeqRef.current;
       setInspecting(true);
       try {
         const res = await inspectRepoConfig(targetPath);
+        if (seq !== inspectSeqRef.current) return;
         setInspection(res);
         setActiveRepoPath(res.repoPath || targetPath);
         addLog('inspect', `Inspected ${res.repoPath} (${(res.issues || []).length} issue(s))`);
       } catch (err) {
-        toast(String(err), 'error');
+        if (seq === inspectSeqRef.current) {
+          toast(String(err), 'error');
+          addLog('inspect', String(err), 'err');
+        }
       } finally {
-        setInspecting(false);
+        if (seq === inspectSeqRef.current) {
+          setInspecting(false);
+        }
       }
     },
     [addLog, toast]
@@ -369,10 +389,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         const insp = await inspectRepoConfig(pick.path).catch(() => null);
         if (insp) setInspection(insp);
       }
+    } catch (err) {
+      addLog('scan', String(err), 'err');
+      toast(String(err), 'error');
     } finally {
       setScanning(false);
     }
-  }, []);
+  }, [addLog, toast]);
 
   useEffect(() => {
     if (didInitRef.current) return;
@@ -560,9 +583,23 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       kind: 'switch',
       run: () => handleSwitchProfile(a.name, activeRepoPath ? 'local' : 'global'),
     }));
-    return [...base, ...switches];
+    const repoCommands: CommandItem[] = repos.slice(0, 60).map((r) => {
+      const base = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+      return {
+        id: `repo-${r.path}`,
+        group: r.hasIssue ? 'Project (Warning)' : 'Open Project',
+        label: base,
+        detail: r.path,
+        kind: r.hasIssue ? 'rescue' : 'repo',
+        run: () => {
+          inspectRepo(r.path);
+          setPage('workspace');
+        },
+      };
+    });
+    return [...base, ...switches, ...repoCommands];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, activeRepoPath, theme, zoomIn, zoomOut, zoomReset]);
+  }, [accounts, repos, activeRepoPath, theme, zoomIn, zoomOut, zoomReset]);
 
   useEffect(() => {
     if (
@@ -581,7 +618,22 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     [repos, accountFilter]
   );
   const warnRepoCount = scopedRepos.filter((r) => r.hasIssue).length;
-  const visibleRepos = repoFilter === 'warn' && warnRepoCount > 0 ? scopedRepos.filter((r) => r.hasIssue) : scopedRepos;
+  const visibleRepos = useMemo(() => {
+    let list = repoFilter === 'warn' && warnRepoCount > 0 ? scopedRepos.filter((r) => r.hasIssue) : scopedRepos;
+    const q = repoSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter((r) => r.path.toLowerCase().includes(q) || (r.accountName || '').toLowerCase().includes(q));
+    }
+    return list;
+  }, [scopedRepos, repoFilter, warnRepoCount, repoSearch]);
+  const dupBaseCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    visibleRepos.forEach((r) => {
+      const base = (r.path.split(/[\\/]/).filter(Boolean).pop() || r.path).toLowerCase();
+      counts.set(base, (counts.get(base) || 0) + 1);
+    });
+    return counts;
+  }, [visibleRepos]);
   const repoLabel = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : 'Open Project';
   const credActive = Boolean(
     inspection?.credentialHelpers?.some((h) => h.includes('gitm credential')) ||
@@ -590,25 +642,26 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const activeIdentityName =
     inspection?.activeAccount || stats?.activeAccount || 'No Active Profile';
   const isFramelessDesktop = isWailsRuntime();
+  const isMacDesktop = isFramelessDesktop && /mac|darwin/i.test(navigator.userAgent);
   const zoomPercent = Math.round(zoomLevel * 100);
 
   return (
-    <div
-      className="flex flex-col bg-app-chrome text-app-text overflow-hidden"
-      style={
-        {
-          zoom: zoomLevel,
-          width: `${100 / zoomLevel}vw`,
-          height: `${100 / zoomLevel}vh`,
-        } as React.CSSProperties
-      }
-    >
+    <div className="h-screen w-screen flex flex-col bg-app-chrome text-app-text overflow-hidden">
       {/* 1. Clean 40px Workbench Header + Quick Command Search */}
-      <header className="h-10 px-3 bg-app-chrome border-b border-app-border flex items-center justify-between select-none wails-drag shrink-0">
-        <div className="flex items-center gap-2 wails-no-drag min-w-0">
+      <header
+        onDoubleClick={(e) => {
+          if (isFramelessDesktop && (e.target as HTMLElement).closest('.wails-no-drag') === null) {
+            windowToggleMaximize()
+              .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
+              .catch(() => {});
+          }
+        }}
+        className={`h-10 pr-3 ${isMacDesktop ? 'pl-20' : 'pl-3'} bg-app-chrome border-b border-app-border flex items-center justify-between gap-2 select-none wails-drag shrink-0`}
+      >
+        <div className="flex items-center gap-2 wails-no-drag shrink-0">
           <button
             onClick={() => setPage('overview')}
-            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-app-hover transition-colors"
+            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-app-hover transition-colors shrink-0"
             title="Go to Control Center"
           >
             <div className="w-5 h-5 rounded bg-app-accent/15 border border-app-accent/40 flex items-center justify-center shrink-0">
@@ -619,25 +672,25 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
           <button
             onClick={handleBrowseRepo}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-app-surface hover:bg-app-hover border border-app-border-strong text-[11px] text-app-muted hover:text-app-text transition-colors"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-app-surface hover:bg-app-hover border border-app-border-strong text-[11px] text-app-muted hover:text-app-text transition-colors max-w-[140px] sm:max-w-[170px]"
             title="Open Repository Folder"
           >
-            <FolderOpen className="w-3 h-3 text-app-accent-soft" />
-            <span className="truncate max-w-[160px] font-mono">{repoLabel}</span>
+            <FolderOpen className="w-3 h-3 text-app-accent-soft shrink-0" />
+            <span className="truncate font-mono">{repoLabel}</span>
           </button>
         </div>
 
         {/* Unified Command Center Bar */}
-        <div className="flex-1 max-w-md mx-4 wails-no-drag">
+        <div className="flex-1 min-w-0 max-w-md mx-2 wails-no-drag">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="w-full h-7 px-3 rounded-md bg-app-input hover:bg-app-hover border border-app-border-strong flex items-center justify-between text-[11px] text-app-muted hover:text-app-text transition-colors"
+            className="w-full h-7 px-3 rounded-md bg-app-input hover:bg-app-hover border border-app-border-strong flex items-center justify-between gap-2 text-[11px] text-app-muted hover:text-app-text transition-colors min-w-0"
           >
-            <span className="flex items-center gap-2 truncate">
+            <span className="flex items-center gap-2 min-w-0 truncate">
               <Search className="w-3 h-3 text-app-accent-soft shrink-0" />
               <span className="truncate">Search repos, switch account, jump to fixes...</span>
             </span>
-            <span className="kbd ml-2 shrink-0">Ctrl+K</span>
+            <span className="kbd shrink-0">Ctrl+K</span>
           </button>
         </div>
 
@@ -670,9 +723,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <PanelBottom className="w-3.5 h-3.5" />
           </button>
 
-          {isFramelessDesktop && (
+          {isFramelessDesktop && !isMacDesktop && (
             <>
               <button
+                type="button"
+                aria-label="Minimize window"
                 onClick={() => windowMinimize()}
                 className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
                 title="Minimize"
@@ -680,13 +735,21 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => windowToggleMaximize()}
+                type="button"
+                aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+                onClick={() =>
+                  windowToggleMaximize()
+                    .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
+                    .catch(() => {})
+                }
                 className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
-                title="Maximize"
+                title={isMaximized ? 'Restore' : 'Maximize'}
               >
-                <Square className="w-3 h-3" />
+                {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
               </button>
               <button
+                type="button"
+                aria-label="Close window"
                 onClick={() => windowClose()}
                 className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-white hover:bg-[#E81123]"
                 title="Close"
@@ -701,10 +764,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       {/* Main Two-Pane Antigravity Shell (NO duplicate icon bar + tab bar + breadcrumb!) */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {explorerOpen ? (
-          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-hidden select-none shrink-0">
-            {/* Primary Clean Navigation (VS Code style: quiet right-aligned numbers, no pill clutter) */}
-            <nav className="p-2 space-y-0.5 border-b border-app-border shrink-0">
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-app-dim">
+          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-y-auto overflow-x-hidden select-none shrink-0">
+            {/* Primary Clean Navigation (compact so Projects always gets generous room) */}
+            <nav className="p-1.5 space-y-0.5 border-b border-app-border shrink-0">
+              <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-app-dim">
                 Navigation
               </div>
               {NAV_ITEMS.map((item) => {
@@ -727,7 +790,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   <button
                     key={item.id}
                     onClick={() => setPage(item.id)}
-                    className={`w-full px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs transition-colors ${
+                    className={`w-full px-2.5 py-1 rounded-md flex items-center justify-between gap-2 text-xs transition-colors ${
                       active
                         ? 'bg-app-selected text-app-selected-text font-medium'
                         : 'text-app-muted hover:bg-app-hover hover:text-app-text'
@@ -796,8 +859,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               )}
             </div>
 
-            {/* Scoped Projects List (Strictly ONLY this list scrolls) */}
-            <div className="flex-1 min-h-0 flex flex-col py-2">
+            {/* Scoped Projects List (minimum height preserved even under 150% zoom) */}
+            <div className="flex-1 min-h-[150px] flex flex-col py-1.5">
               <div className="px-3 py-1 flex items-center justify-between gap-1 shrink-0">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-app-dim truncate">
                   {accountFilter === 'all' ? `Projects (${scopedRepos.length})` : `${accountFilter} (${scopedRepos.length})`}
@@ -838,6 +901,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               {accounts.length > 0 && (
                 <div className="px-2 pt-1 pb-0.5 shrink-0">
                   <select
+                    aria-label="Filter projects by Git account"
                     value={accountFilter}
                     onChange={(e) => setAccountFilter(e.target.value)}
                     className="w-full px-2 py-1 rounded bg-app-input border border-app-border text-[11px] text-app-text focus:outline-none focus:border-app-accent cursor-pointer"
@@ -856,14 +920,29 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 </div>
               )}
 
+              {scopedRepos.length > 5 && (
+                <div className="px-2 pt-1 pb-0.5 shrink-0">
+                  <input
+                    aria-label="Filter projects"
+                    value={repoSearch}
+                    onChange={(e) => setRepoSearch(e.target.value)}
+                    placeholder="Filter projects..."
+                    className="w-full px-2 py-1 rounded bg-app-input border border-app-border text-[11px] text-app-text placeholder:text-app-dim focus:outline-none focus:border-app-accent"
+                  />
+                </div>
+              )}
+
               <div className="flex-1 min-h-0 overflow-y-auto mt-1 space-y-0.5 px-2">
                 {visibleRepos.length === 0 ? (
                   <div className="px-2 py-2 text-[11px] text-app-dim">
-                    {repoFilter === 'warn' ? 'No warnings found' : 'No project repos found'}
+                    {repoFilter === 'warn' ? 'No warnings found' : repoSearch.trim() ? 'No matching projects' : 'No project repos found'}
                   </div>
                 ) : (
                   visibleRepos.map((repo) => {
-                    const base = repo.path.split(/[\\/]/).filter(Boolean).pop() || repo.path;
+                    const segs = repo.path.split(/[\\/]/).filter(Boolean);
+                    const base = segs[segs.length - 1] || repo.path;
+                    const parent = segs.length > 1 ? segs[segs.length - 2] : '';
+                    const isDup = (dupBaseCounts.get(base.toLowerCase()) || 0) > 1;
                     const selected =
                       activeRepoPath &&
                       activeRepoPath.toLowerCase() === repo.path.toLowerCase();
@@ -876,18 +955,22 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                         }}
                         title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueTag || 'Warning'}: ${repo.issueReason || 'Needs attention'}` : ' — Healthy'}`}
                         className={`w-full px-2 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
-                          selected && page === 'workspace'
-                            ? 'bg-app-selected text-app-selected-text font-medium'
+                          selected
+                            ? page === 'workspace'
+                              ? 'bg-app-selected text-app-selected-text font-medium'
+                              : 'bg-app-selected/55 text-app-text font-medium'
                             : 'text-app-muted hover:bg-app-hover hover:text-app-text'
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
                           <span
                             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              repo.hasIssue ? 'bg-amber-400' : 'bg-emerald-500/75'
+                              repo.hasIssue ? 'bg-app-warn' : 'bg-app-ok'
                             }`}
                           />
-                          <span className="truncate font-mono text-[11.5px]">{base}</span>
+                          <span className="truncate font-mono text-[11.5px]">
+                            {isDup && parent ? `${parent}/${base}` : base}
+                          </span>
                         </span>
                       </button>
                     );
@@ -1053,6 +1136,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onZoomOut={zoomOut}
                   onZoomReset={zoomReset}
                   onRefresh={refreshAll}
+                  activeRepoPath={activeRepoPath}
+                  onScanRepos={scanRepos}
                 />
               )}
             </ErrorBoundary>
@@ -1069,52 +1154,54 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       </div>
 
       {/* 5. Calm 24px Status Bar + Theme & Zoom Controls */}
-      <footer className="h-6 bg-app-chrome border-t border-app-border flex items-center justify-between text-[11px] select-none shrink-0">
-        <div className="flex items-center h-full min-w-0">
+      <footer className="h-6 bg-app-chrome border-t border-app-border flex items-center justify-between gap-2 text-[11px] select-none shrink-0 overflow-hidden">
+        <div className="flex items-center h-full min-w-0 flex-1 overflow-hidden">
           <button
             onClick={() => setPaletteOpen(true)}
             className="h-full px-2.5 bg-app-accent hover:bg-app-accent-hover text-white flex items-center gap-1.5 font-medium transition-colors shrink-0"
             title="Switch Active Profile (Ctrl+K)"
           >
             <GitBranch className="w-3 h-3" />
-            <span className="truncate max-w-[160px]">{activeIdentityName}</span>
+            <span className="truncate max-w-[140px]">{activeIdentityName}</span>
           </button>
 
           <button
             onClick={() => setPage(allWarnCount > 0 ? 'overview' : 'workspace')}
-            className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
+            className="h-full px-2 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
             title="View Project Health Across All Repositories"
           >
             {allWarnCount > 0 ? (
               <span className="flex items-center gap-1.5 text-app-muted">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                <span className="w-1.5 h-1.5 rounded-full bg-app-warn" />
                 {allWarnCount} Warning{allWarnCount > 1 ? 's' : ''}
               </span>
             ) : (
               <span className="text-app-muted flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3 text-emerald-400" /> All Clean
+                <CheckCircle2 className="w-3 h-3 text-app-ok" /> All Clean
               </span>
             )}
           </button>
 
           <button
             onClick={() => setPage('overview')}
-            className="h-full px-2.5 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
+            className="h-full px-2 hover:bg-app-hover hidden sm:flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors min-w-0 truncate"
             title="HTTPS Push Login Protection"
           >
             {credActive ? (
-              <span className="flex items-center gap-1 text-app-muted">
-                <ShieldCheck className="w-3 h-3 text-emerald-400" /> Push Logins Isolated
+              <span className="flex items-center gap-1 text-app-muted truncate">
+                <ShieldCheck className="w-3 h-3 text-app-ok shrink-0" />
+                <span className="truncate">Push Logins Isolated</span>
               </span>
             ) : (
-              <span className="flex items-center gap-1.5 text-app-muted">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> Shared Login
+              <span className="flex items-center gap-1.5 text-app-muted truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-app-warn shrink-0" />
+                <span className="truncate">Shared Login</span>
               </span>
             )}
           </button>
 
           {inspection?.effectiveEmail && (
-            <span className="hidden md:inline-block px-2 font-mono text-[10px] text-app-dim truncate">
+            <span className="hidden xl:inline-block px-2 font-mono text-[10px] text-app-dim truncate">
               {inspection.effectiveName} &lt;{inspection.effectiveEmail}&gt;
             </span>
           )}
@@ -1173,7 +1260,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Output ({logs.length})</span>
           </button>
-          <span className="px-2 text-[10px] font-mono text-app-dim">v2.0.0</span>
+          <span className="px-2 text-[10px] font-mono text-app-dim">v2.1.0</span>
         </div>
       </footer>
 

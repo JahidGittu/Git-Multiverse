@@ -21,12 +21,14 @@ import {
   bulkReauthor,
   findMismatchedCommits,
   fixMismatchedCommits,
+  getCommitFullMessage,
   installHook,
   listCommits,
   openInFileExplorer,
   reauthorCommit,
   removeHook,
   rewordCommit,
+  testRepoAuth,
 } from '../api';
 import type {
   Account,
@@ -34,6 +36,7 @@ import type {
   DashboardStats,
   DirectoryRule,
   MismatchedCommit,
+  RepoAuthTestResult,
   RepoConfigInspection,
 } from '../api/types';
 import { useToast } from '../components/Toast';
@@ -91,6 +94,8 @@ export default function WorkspaceView({
   const [analyzing, setAnalyzing] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [hookBusy, setHookBusy] = useState(false);
+  const [authTesting, setAuthTesting] = useState(false);
+  const [authTestRes, setAuthTestRes] = useState<RepoAuthTestResult | null>(null);
   void showInstaller;
   void onRunQuickSetup;
 
@@ -112,6 +117,7 @@ export default function WorkspaceView({
 
   useEffect(() => {
     setSelectedAcct('');
+    setAuthTestRes(null);
   }, [effectiveRepo]);
 
   useEffect(() => {
@@ -515,6 +521,22 @@ export default function WorkspaceView({
                   : 'No remote URL set yet.'}
                 {osCached.length > 0 ? ` · ${osCached.length} cached OS login(s)` : ''}
               </div>
+              {authTestRes && (
+                <div
+                  className={`mt-2 p-2 rounded border text-[11px] ${
+                    authTestRes.success
+                      ? 'border-app-ok/35 bg-app-surface text-app-ok'
+                      : 'border-app-err/35 bg-app-surface text-app-err'
+                  }`}
+                >
+                  <div className="font-medium">{authTestRes.message}</div>
+                  {authTestRes.rawDetail && !authTestRes.success && (
+                    <div className="font-mono text-[10px] text-app-muted mt-0.5 truncate" title={authTestRes.rawDetail}>
+                      {authTestRes.rawDetail}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -534,6 +556,29 @@ export default function WorkspaceView({
                 >
                   <Wrench className="w-3.5 h-3.5" />
                   Turn On Separate Logins
+                </button>
+              )}
+              {remotes.length > 0 && (
+                <button
+                  type="button"
+                  disabled={authTesting}
+                  onClick={async () => {
+                    setAuthTesting(true);
+                    try {
+                      const res = await testRepoAuth(effectiveRepo);
+                      setAuthTestRes(res);
+                      toast(res.message, res.success ? 'success' : 'error');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setAuthTesting(false);
+                    }
+                  }}
+                  className="btn-secondary"
+                  title="Tests live connection to remote server without pushing"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {authTesting ? 'Testing Auth...' : 'Test Push Login'}
                 </button>
               )}
               <button
@@ -642,9 +687,15 @@ export default function WorkspaceView({
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         setRewordTarget(c);
                         setNewMessage(c.subject);
+                        try {
+                          const fullMsg = await getCommitFullMessage(effectiveRepo, c.hash);
+                          if (fullMsg) setNewMessage(fullMsg);
+                        } catch {
+                          // fallback keeps subject cleanly
+                        }
                       }}
                       className="btn-ghost py-1 text-[11px]"
                     >
@@ -786,8 +837,8 @@ export default function WorkspaceView({
           className="space-y-3"
         >
           {rewordTarget?.isPushed && (
-            <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="banner-warn">
+              <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
               <span>This commit is already pushed. Editing its message rewrites Git history and requires a force push to shared remotes.</span>
             </div>
           )}
@@ -830,8 +881,8 @@ export default function WorkspaceView({
           className="space-y-3"
         >
           {reauthorTarget?.isPushed && (
-            <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="banner-warn">
+              <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
               <span>This commit is already pushed. Changing its author rewrites Git history and requires a force push to update the remote.</span>
             </div>
           )}

@@ -10,15 +10,17 @@ import (
 
 // CommitInfo represents a single Git commit with identity details.
 type CommitInfo struct {
-	Hash           string `json:"hash"`
-	ShortHash      string `json:"shortHash"`
-	AuthorName     string `json:"authorName"`
-	AuthorEmail    string `json:"authorEmail"`
-	CommitterName  string `json:"committerName"`
-	CommitterEmail string `json:"committerEmail"`
-	Subject        string `json:"subject"`
-	Date           string `json:"date"`
-	IsPushed       bool   `json:"isPushed"`
+	Hash            string `json:"hash"`
+	ShortHash       string `json:"shortHash"`
+	AuthorName      string `json:"authorName"`
+	AuthorEmail     string `json:"authorEmail"`
+	CommitterName   string `json:"committerName"`
+	CommitterEmail  string `json:"committerEmail"`
+	Subject         string `json:"subject"`
+	FullMessage     string `json:"fullMessage,omitempty"`
+	SignatureStatus string `json:"signatureStatus,omitempty"`
+	Date            string `json:"date"`
+	IsPushed        bool   `json:"isPushed"`
 }
 
 // ReauthorResult holds the outcome of a re-author operation.
@@ -29,7 +31,7 @@ type ReauthorResult struct {
 	ForcePushHint  bool   `json:"forcePushHint"`
 }
 
-// ListCommits returns recent commits from a repository.
+// ListCommits returns recent commits from a repository cleanly (returning empty slice on unborn HEAD).
 func ListCommits(repoPath string, limit int) ([]CommitInfo, error) {
 	if limit <= 0 {
 		limit = 50
@@ -37,11 +39,18 @@ func ListCommits(repoPath string, limit int) ([]CommitInfo, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
+	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--git-dir").Run(); err != nil {
+		return nil, fmt.Errorf("not a git repository")
+	}
+	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", "HEAD").Run(); err != nil {
+		// Unborn repository with zero commits yet
+		return []CommitInfo{}, nil
+	}
 
-	logFmt := "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s%x1f%aI"
+	logFmt := "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%G?%x1f%s%x1f%aI"
 	out, err := HiddenCmd("git", "-C", repoPath, "log", logFmt, "-n", strconv.Itoa(limit)).Output()
 	if err != nil {
-		return nil, fmt.Errorf("not a git repository or no commits found")
+		return nil, fmt.Errorf("failed to inspect commits: %w", err)
 	}
 
 	pushedHashes := getPushedHashes(repoPath)
@@ -51,40 +60,87 @@ func ListCommits(repoPath string, limit int) ([]CommitInfo, error) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\x1f", 8)
-		if len(parts) < 8 {
+		parts := strings.SplitN(line, "\x1f", 9)
+		if len(parts) < 9 {
 			continue
 		}
 
 		commits = append(commits, CommitInfo{
-			Hash:           parts[0],
-			ShortHash:      parts[1],
-			AuthorName:     parts[2],
-			AuthorEmail:    parts[3],
-			CommitterName:  parts[4],
-			CommitterEmail: parts[5],
-			Subject:        parts[6],
-			Date:           parts[7],
-			IsPushed:       pushedHashes[parts[0]],
+			Hash:            parts[0],
+			ShortHash:       parts[1],
+			AuthorName:      parts[2],
+			AuthorEmail:     parts[3],
+			CommitterName:   parts[4],
+			CommitterEmail:  parts[5],
+			SignatureStatus: parts[6],
+			Subject:         parts[7],
+			Date:            parts[8],
+			IsPushed:        pushedHashes[parts[0]],
 		})
 	}
 
 	return commits, nil
 }
 
-// RewordCommit changes the message of a single commit.
-// Only works safely on local history (guards dirty working trees when filter-branch runs).
+// GetCommitFullMessage loads the complete multi-line commit message (%B) before editing.
+func GetCommitFullMessage(repoPath, hash string) (string, error) {
+	if repoPath == "" {
+		repoPath = "."
+	}
+	fullHash, err := resolveReachableCommit(repoPath, hash)
+	if err != nil {
+		return "", err
+	}
+	out, err := HiddenCmd("git", "-C", repoPath, "log", "-n", "1", "--format=%B", fullHash).Output()
+	if err != nil {
+		return "", fmt.Errorf("read commit message: %w", err)
+	}
+	return strings.TrimRight(string(out), "\r\n"), nil
+}
+
+func resolveReachableCommit(repoPath, hashOrRef string) (string, error) {
+	h := strings.TrimSpace(hashOrRef)
+	if h == "" {
+		return "", fmt.Errorf("commit hash is required")
+	}
+	out, err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", h+"^{commit}").Output()
+	if err != nil {
+		return "", fmt.Errorf("commit '%s' not found", h)
+	}
+	full := strings.TrimSpace(string(out))
+	if err := HiddenCmd("git", "-C", repoPath, "merge-base", "--is-ancestor", full, "HEAD").Run(); err != nil {
+		return "", fmt.Errorf("commit '%s' is not reachable from current HEAD", h)
+	}
+	return full, nil
+}
+
+func ensureNoStagedChanges(repoPath string) error {
+	if err := HiddenCmd("git", "-C", repoPath, "diff", "--cached", "--quiet").Run(); err != nil {
+		return fmt.Errorf("you have staged changes ready to commit — commit or reset them before amending HEAD")
+	}
+	return nil
+}
+
+// RewordCommit changes the message of a single commit cleanly.
 func RewordCommit(repoPath, hash, newMessage string) error {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	if newMessage == "" {
+	if strings.TrimSpace(newMessage) == "" {
 		return fmt.Errorf("message cannot be empty")
 	}
+	fullHash, err := resolveReachableCommit(repoPath, hash)
+	if err != nil {
+		return err
+	}
 
-	headHash, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
-	if strings.TrimSpace(string(headHash)) == hash {
-		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "-m", newMessage)
+	headOut, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
+	if strings.TrimSpace(string(headOut)) == fullHash {
+		if err := ensureNoStagedChanges(repoPath); err != nil {
+			return err
+		}
+		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "--no-verify", "-F", "-")
+		cmd.Stdin = strings.NewReader(newMessage)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))
 		}
@@ -114,7 +170,7 @@ func RewordCommit(repoPath, hash, newMessage string) error {
 		"HEAD")
 	cmd.Env = append(os.Environ(),
 		"FILTER_BRANCH_SQUELCH_WARNING=1",
-		"GITM_TARGET_COMMIT="+hash,
+		"GITM_TARGET_COMMIT="+fullHash,
 		"GITM_MSG_FILE="+tmpPath,
 	)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -125,16 +181,27 @@ func RewordCommit(repoPath, hash, newMessage string) error {
 	return nil
 }
 
-// ReauthorCommit changes the author identity of a single commit.
+// ReauthorCommit changes the author identity of a single commit cleanly.
 func ReauthorCommit(repoPath, hash, newName, newEmail string) error {
 	if repoPath == "" {
 		repoPath = "."
 	}
+	fullHash, err := resolveReachableCommit(repoPath, hash)
+	if err != nil {
+		return err
+	}
 
-	headHash, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
-	if strings.TrimSpace(string(headHash)) == hash {
-		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "--no-edit",
+	headOut, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
+	if strings.TrimSpace(string(headOut)) == fullHash {
+		if err := ensureNoStagedChanges(repoPath); err != nil {
+			return err
+		}
+		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "--no-edit", "--no-verify",
 			"--author", fmt.Sprintf("%s <%s>", newName, newEmail))
+		cmd.Env = append(os.Environ(),
+			"GIT_COMMITTER_NAME="+newName,
+			"GIT_COMMITTER_EMAIL="+newEmail,
+		)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))
 		}
@@ -151,7 +218,7 @@ func ReauthorCommit(repoPath, hash, newName, newEmail string) error {
 		"--env-filter", filterScript, "HEAD")
 	cmd.Env = append(os.Environ(),
 		"FILTER_BRANCH_SQUELCH_WARNING=1",
-		"GITM_TARGET_COMMIT="+hash,
+		"GITM_TARGET_COMMIT="+fullHash,
 		"GITM_NEW_NAME="+newName,
 		"GITM_NEW_EMAIL="+newEmail,
 	)
@@ -205,8 +272,24 @@ func BulkReauthor(repoPath, oldEmail, newName, newEmail string, forcePushed bool
 		filterScript = `CUR_LOWER=$(printf '%s' "$GIT_AUTHOR_EMAIL" | tr '[:upper:]' '[:lower:]'); TARGET_LOWER=$(printf '%s' "$GITM_OLD_EMAIL" | tr '[:upper:]' '[:lower:]'); if [ "$CUR_LOWER" = "$TARGET_LOWER" ]; then export GIT_AUTHOR_NAME="$GITM_NEW_NAME"; export GIT_AUTHOR_EMAIL="$GITM_NEW_EMAIL"; export GIT_COMMITTER_NAME="$GITM_NEW_NAME"; export GIT_COMMITTER_EMAIL="$GITM_NEW_EMAIL"; fi`
 	}
 
-	cmd := HiddenCmd("git", "-C", repoPath, "filter-branch", "-f",
-		"--env-filter", filterScript, "--", "--all")
+	var targetRefs []string
+	if brOut, bErr := HiddenCmd("git", "-C", repoPath, "for-each-ref", "--format=%(refname)", "refs/heads/").Output(); bErr == nil {
+		for _, r := range strings.Split(strings.TrimSpace(string(brOut)), "\n") {
+			if rt := strings.TrimSpace(r); rt != "" {
+				targetRefs = append(targetRefs, rt)
+			}
+		}
+	}
+	if _, dErr := HiddenCmd("git", "-C", repoPath, "symbolic-ref", "--quiet", "HEAD").Output(); dErr != nil {
+		// Detached HEAD (e.g. inside submodule) -> include HEAD explicitly
+		targetRefs = append(targetRefs, "HEAD")
+	}
+	if len(targetRefs) == 0 {
+		targetRefs = []string{"HEAD"}
+	}
+
+	args := append([]string{"-C", repoPath, "filter-branch", "-f", "--env-filter", filterScript, "--"}, targetRefs...)
+	cmd := HiddenCmd("git", args...)
 	cmd.Env = append(os.Environ(),
 		"FILTER_BRANCH_SQUELCH_WARNING=1",
 		"GITM_OLD_EMAIL="+oldEmail,

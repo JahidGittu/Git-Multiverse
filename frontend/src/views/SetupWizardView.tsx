@@ -16,7 +16,7 @@ import {
   getInstallProgress,
   isWailsRuntime,
   launchInstalledAppAndQuit,
-  runInstallationWithAccounts,
+  runInstallationConfigured,
   selectDirectory,
   windowClose,
   windowMinimize,
@@ -89,6 +89,8 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [accounts, setAccounts] = useState<SetupAccountSelection[]>([]);
   const [scanning, setScanning] = useState(true);
   const [targetDir, setTargetDir] = useState('');
+  const [enableCredIsolation, setEnableCredIsolation] = useState(true);
+  const [enableCommitGuard, setEnableCommitGuard] = useState(true);
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [manualName, setManualName] = useState('');
@@ -229,7 +231,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
     setLogs(['Preparing installation environment...']);
 
     try {
-      await runInstallationWithAccounts(targetDir, accounts);
+      await runInstallationConfigured(targetDir, accounts, enableCredIsolation, enableCommitGuard, true);
     } catch (err) {
       const msg = String(err);
       setProgress((p) => ({ ...p, error: msg, message: 'Installation failed to start' }));
@@ -371,7 +373,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
               </div>
               <div className="space-y-0.5 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 2.0.0</div>
+                <div>Version 2.1.0</div>
               </div>
             </div>
 
@@ -383,7 +385,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                     Welcome to the GitMultiverse Setup Wizard
                   </h1>
                   <p className="text-[12px] text-[#333333] leading-[1.6] mt-4">
-                    This will install GitMultiverse 2.0.0 on your computer.
+                    This will install GitMultiverse 2.1.0 on your computer.
                   </p>
                   <p className="text-[12px] text-[#333333] leading-[1.6] mt-3">
                     Setup installs the GitMultiverse Desktop app, the{' '}
@@ -582,7 +584,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                       </div>
                     )}
 
-                    <div className="bg-white border border-[#ADADAD] overflow-y-auto divide-y divide-[#ECECEC] max-h-[146px]">
+                    <div className="bg-white border border-[#ADADAD] overflow-y-auto divide-y divide-[#ECECEC] max-h-[110px]">
                       {scanning ? (
                         <div className="py-10 text-center text-[11px] text-[#555555]">
                           Discovering existing Git identities...
@@ -647,6 +649,27 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                           </div>
                         ))
                       )}
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#1A1A1A]">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={enableCredIsolation}
+                          onChange={(e) => setEnableCredIsolation(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
+                        />
+                        <span>Separate HTTPS push logins (prevent HTTP 403)</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={enableCommitGuard}
+                          onChange={(e) => setEnableCommitGuard(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer"
+                        />
+                        <span>Enable wrong-email commit blocker</span>
+                      </label>
                     </div>
                   </div>
                 </div>

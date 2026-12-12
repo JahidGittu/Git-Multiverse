@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -61,6 +62,14 @@ var defaultOAuthConfigs = map[string]OAuthConfig{
 // StartOAuthFlow opens the browser for OAuth authorization (with PKCE S256) and listens
 // for the callback on a local loopback port. Returns the access token.
 func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error) {
+	return StartOAuthFlowCtx(context.Background(), provider, clientID, clientSecret)
+}
+
+// StartOAuthFlowCtx performs browser OAuth PKCE authorization respecting caller cancellation.
+func StartOAuthFlowCtx(ctx context.Context, provider, clientID, clientSecret string) (*OAuthToken, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg, ok := defaultOAuthConfigs[provider]
 	if !ok {
 		return nil, fmt.Errorf("unsupported provider: %s (use github or gitlab)", provider)
@@ -108,6 +117,11 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		gotState := q.Get("state")
+		if subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
+			http.Error(w, "Invalid state parameter", http.StatusBadRequest)
+			return
+		}
 		if errParam := q.Get("error"); errParam != "" {
 			desc := q.Get("error_description")
 			if desc == "" {
@@ -118,10 +132,6 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 			default:
 			}
 			http.Error(w, "Authorization cancelled or denied", http.StatusBadRequest)
-			return
-		}
-		if q.Get("state") != expectedState {
-			http.Error(w, "Invalid state parameter", http.StatusBadRequest)
 			return
 		}
 		code := q.Get("code")
@@ -136,7 +146,21 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 		_, _ = fmt.Fprintf(w, "<html><body><h2>Authorization successful!</h2><p>You can close this window and return to GitMultiverse.</p></body></html>")
 	})
 
-	server := &http.Server{Handler: mux}
+	server := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+	shutdownServer := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if sErr := server.Shutdown(sctx); sErr != nil {
+			_ = server.Close()
+		}
+	}
+
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			select {
@@ -154,14 +178,17 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 	select {
 	case code = <-codeCh:
 	case err = <-errCh:
-		_ = server.Shutdown(context.Background())
+		shutdownServer()
 		return nil, err
+	case <-ctx.Done():
+		shutdownServer()
+		return nil, ctx.Err()
 	case <-time.After(5 * time.Minute):
-		_ = server.Shutdown(context.Background())
+		shutdownServer()
 		return nil, fmt.Errorf("authorization timed out")
 	}
 
-	_ = server.Shutdown(context.Background())
+	shutdownServer()
 
 	token, err := exchangeCode(cfg, code, redirectURI, codeVerifier)
 	if err != nil {

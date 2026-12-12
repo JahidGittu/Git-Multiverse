@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
@@ -29,6 +31,9 @@ type App struct {
 	installChan     chan InstallProgress
 	uninstallChan   chan UninstallProgress
 	selfCleanupDirs []string
+	mu              sync.RWMutex
+	isInstalling    atomic.Bool
+	isUninstalling  atomic.Bool
 }
 
 func NewApp(db *gorm.DB, cfg *config.Config, bootMode string, showInstaller bool) *App {
@@ -53,8 +58,14 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if a.ctx == nil {
 		a.ctx = ctx
 	}
-	if a.BootMode == "uninstaller" && len(a.selfCleanupDirs) > 0 {
-		platformFinalizeSelfUninstall(a.selfCleanupDirs)
+	if a.isInstalling.Load() || a.isUninstalling.Load() {
+		return true
+	}
+	a.mu.RLock()
+	cleanupDirs := append([]string{}, a.selfCleanupDirs...)
+	a.mu.RUnlock()
+	if a.BootMode == "uninstaller" && len(cleanupDirs) > 0 {
+		platformFinalizeSelfUninstall(cleanupDirs)
 	}
 	a.captureAndSaveWindowBounds()
 	return false
@@ -88,6 +99,9 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 	if state.WindowHeight <= 0 {
 		state.WindowHeight = existing.WindowHeight
 	}
+	if state.ScanRoots == nil {
+		state.ScanRoots = existing.ScanRoots
+	}
 	if a.ctx != nil && a.BootMode != "installer" && a.BootMode != "uninstaller" {
 		state.Maximized = wailsRuntime.WindowIsMaximised(a.ctx)
 		if !state.Maximized {
@@ -98,6 +112,37 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 		}
 	}
 	return SaveWorkbenchUIState(state)
+}
+
+func (a *App) GetScanRoots() []string {
+	st := LoadWorkbenchUIState()
+	if len(st.ScanRoots) == 0 {
+		return []string{}
+	}
+	return st.ScanRoots
+}
+
+func (a *App) SetScanRoots(roots []string) error {
+	st := LoadWorkbenchUIState()
+	cleaned := make([]string, 0, len(roots))
+	for _, r := range roots {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) || trimmed == "~" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				if trimmed == "~" {
+					trimmed = home
+				} else {
+					trimmed = filepath.Join(home, trimmed[2:])
+				}
+			}
+		}
+		cleaned = append(cleaned, filepath.Clean(trimmed))
+	}
+	st.ScanRoots = cleaned
+	return SaveWorkbenchUIState(st)
 }
 
 // --- Window & Native Dialog Controls ---
@@ -355,8 +400,12 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 		}
 	}
 
-	helperOut, _ := services.HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output()
-	credActive := strings.Contains(string(helperOut), "gitm credential")
+	helperOut, _ := services.HiddenCmd("git", "config", "--get-all", "credential.helper").Output()
+	var credHelpers []string
+	for _, h := range strings.Split(strings.ReplaceAll(string(helperOut), "\r\n", "\n"), "\n") {
+		credHelpers = append(credHelpers, strings.TrimSpace(h))
+	}
+	credActive := services.IsCredentialHelperChainIsolated(credHelpers)
 
 	accountsByType := map[string]int{}
 	for _, acc := range accounts {
@@ -420,13 +469,7 @@ func (a *App) GetStatus(repoPath string) (*RepoStatusOverview, error) {
 	rules, _ := services.ListDirectoryRules()
 	accounts, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
 
-	credActive := false
-	for _, h := range insp.CredentialHelpers {
-		if strings.Contains(h, "gitm credential") {
-			credActive = true
-			break
-		}
-	}
+	credActive := services.IsCredentialHelperChainIsolated(insp.CredentialHelpers)
 
 	return &RepoStatusOverview{
 		Name:                   insp.EffectiveName,
@@ -1051,6 +1094,15 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 		return "", fmt.Errorf("invalid repository URL")
 	}
 	targetPath = strings.TrimSpace(targetPath)
+	if strings.HasPrefix(targetPath, "~/") || strings.HasPrefix(targetPath, `~\`) || targetPath == "~" {
+		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+			if targetPath == "~" {
+				targetPath = home
+			} else {
+				targetPath = filepath.Join(home, targetPath[2:])
+			}
+		}
+	}
 	repoName := parsed.Repo
 	if repoName == "" {
 		repoName = "repository"
@@ -1103,7 +1155,18 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 }
 
 func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, error) {
-	list, err := services.ScanRepositories(a.db, a.safeCtx(), rootPath)
+	var list []services.RepoScanResult
+	var err error
+	if strings.TrimSpace(rootPath) == "" {
+		st := LoadWorkbenchUIState()
+		if len(st.ScanRoots) > 0 {
+			list, err = services.ScanRepositoriesMulti(a.db, a.safeCtx(), st.ScanRoots)
+		} else {
+			list, err = services.ScanRepositories(a.db, a.safeCtx(), "")
+		}
+	} else {
+		list, err = services.ScanRepositories(a.db, a.safeCtx(), rootPath)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1114,6 +1177,10 @@ func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, erro
 }
 
 // --- Commits & History ---
+
+func (a *App) GetCommitFullMessage(repoPath, hash string) (string, error) {
+	return services.GetCommitFullMessage(repoPath, hash)
+}
 
 func (a *App) ListCommits(repoPath string, limit int) ([]services.CommitInfo, error) {
 	return services.ListCommits(repoPath, limit)
@@ -1203,6 +1270,93 @@ func (a *App) RunDiagnostics() ([]services.Diagnostic, error) {
 
 func (a *App) FixDiagnostic(name string) error {
 	return services.FixDiagnostic(a.db, a.safeCtx(), name)
+}
+
+// --- Transport Auth Test, Token Health, SSH Key Upload, Support Bundle & Updates ---
+
+func (a *App) TestRepoAuth(repoPath string) (*services.RepoAuthTestResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.TestRepoAuth(a.db, ctx, user.ID, repoPath)
+}
+
+func (a *App) CheckAccountTokenHealth(accountID string) (*services.TokenHealthResult, error) {
+	ctx := a.safeCtx()
+	uid, err := uuid.Parse(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID")
+	}
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	acc, err := repository.NewAccountRepository(a.db).FindByID(ctx, uid)
+	if err != nil || acc.UserID != user.ID {
+		return nil, fmt.Errorf("account not found")
+	}
+	pat, err := services.GetPAT(a.db, ctx, uid)
+	if err != nil || pat == "" {
+		res := services.CheckTokenHealth(acc.Provider, "")
+		return &res, nil
+	}
+	res := services.CheckTokenHealth(acc.Provider, pat)
+	return &res, nil
+}
+
+func (a *App) UploadSSHKeyToAccountGitHub(accountID, keyID string) error {
+	ctx := a.safeCtx()
+	accUID, err := uuid.Parse(accountID)
+	if err != nil {
+		return fmt.Errorf("invalid account ID")
+	}
+	keyUID, err := uuid.Parse(keyID)
+	if err != nil {
+		return fmt.Errorf("invalid SSH key ID")
+	}
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	acc, err := repository.NewAccountRepository(a.db).FindByID(ctx, accUID)
+	if err != nil || acc.UserID != user.ID {
+		return fmt.Errorf("account not found")
+	}
+	if !strings.EqualFold(acc.Provider, models.ProviderGitHub) {
+		return fmt.Errorf("SSH key auto-upload supports GitHub accounts cleanly")
+	}
+	key, err := repository.NewSSHKeyRepository(a.db).FindByID(ctx, keyUID)
+	if err != nil || key.UserID != user.ID {
+		return fmt.Errorf("SSH key not found")
+	}
+	pat, err := services.GetPAT(a.db, ctx, accUID)
+	if err != nil || strings.TrimSpace(pat) == "" {
+		return fmt.Errorf("save a GitHub Access Token on '%s' first so GitMultiverse can upload the public key", acc.Name)
+	}
+	return services.UploadSSHPublicKeyToGitHub(pat, key.Name+" (GitMultiverse)", key.PublicKey)
+}
+
+func (a *App) ExportSupportBundle(repoPath string) (*services.SupportBundleResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.BuildSupportBundle(a.db, ctx, user.ID, repoPath, appVersion)
+}
+
+func (a *App) CheckForUpdates() (*services.UpdateCheckResult, error) {
+	return services.CheckForUpdates(a.safeCtx(), appVersion)
+}
+
+func (a *App) ApplySelfUpdate() (*services.UpdateApplyResult, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return services.PerformSelfUpdate(a.safeCtx(), appVersion, exe)
 }
 
 // --- Audit Logs ---
@@ -1389,15 +1543,25 @@ func (a *App) RunInstallation(targetDir string) error {
 	if targetDir == "" {
 		targetDir = platformDefaultInstallDir()
 	}
-	go a.performInstallationWithAccounts(targetDir, nil, false)
+	if !a.isInstalling.CompareAndSwap(false, true) {
+		return fmt.Errorf("installation is already in progress")
+	}
+	go a.performInstallationWithAccounts(targetDir, nil, false, true, true, false)
 	return nil
 }
 
 func (a *App) RunInstallationWithAccounts(targetDir string, selections []SetupAccountSelection) error {
+	return a.RunInstallationConfigured(targetDir, selections, true, true, false)
+}
+
+func (a *App) RunInstallationConfigured(targetDir string, selections []SetupAccountSelection, enableCredIsolation, enableCommitGuard, enablePrompt bool) error {
 	if targetDir == "" {
 		targetDir = platformDefaultInstallDir()
 	}
-	go a.performInstallationWithAccounts(targetDir, selections, true)
+	if !a.isInstalling.CompareAndSwap(false, true) {
+		return fmt.Errorf("installation is already in progress")
+	}
+	go a.performInstallationWithAccounts(targetDir, selections, true, enableCredIsolation, enableCommitGuard, enablePrompt)
 	return nil
 }
 
@@ -1489,6 +1653,9 @@ func (a *App) saveImportedAccountIfNew(ctx context.Context, userID uuid.UUID, ac
 	if err := repository.NewAccountRepository(a.db).Create(ctx, &acc); err != nil {
 		return false
 	}
+	if acc.IsDefault {
+		_ = repository.NewAccountRepository(a.db).SetDefault(ctx, acc.ID, userID)
+	}
 	if acc.Username != "" {
 		var patExisting models.Pattern
 		patVal := strings.ToLower(acc.Username)
@@ -1505,37 +1672,52 @@ func (a *App) saveImportedAccountIfNew(ctx context.Context, userID uuid.UUID, ac
 	return true
 }
 
-func (a *App) performInstallationWithAccounts(targetDir string, selections []SetupAccountSelection, useSelection bool) {
+func (a *App) performInstallationWithAccounts(targetDir string, selections []SetupAccountSelection, useSelection, enableCredIsolation, enableCommitGuard, enablePrompt bool) {
+	defer a.isInstalling.Store(false)
 	ctx := a.safeCtx()
 	for len(a.installChan) > 0 {
 		<-a.installChan
 	}
 	total := 10
+	pushProgress := func(p InstallProgress) {
+		select {
+		case a.installChan <- p:
+		default:
+			select {
+			case <-a.installChan:
+			default:
+			}
+			select {
+			case a.installChan <- p:
+			default:
+			}
+		}
+	}
 	send := func(step, pct int, msg string) {
-		a.installChan <- InstallProgress{Step: step, TotalSteps: total, Message: msg, Percent: pct}
+		pushProgress(InstallProgress{Step: step, TotalSteps: total, Message: msg, Percent: pct})
 	}
 
 	send(1, 5, "Detecting Git installation...")
 	if _, err := services.HiddenCmd("git", "--version").Output(); err != nil {
-		a.installChan <- InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: "Git is not installed. Please install Git first."}
+		pushProgress(InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: "Git is not installed. Please install Git first."})
 		return
 	}
 
 	send(2, 15, "Creating installation directories...")
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		a.installChan <- InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create install folder %s: %v", targetDir, err)}
+		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create install folder %s: %v", targetDir, err)})
 		return
 	}
 	binDir := filepath.Join(targetDir, "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
-		a.installChan <- InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create bin folder %s: %v", binDir, err)}
+		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create bin folder %s: %v", binDir, err)})
 		return
 	}
 
 	send(3, 30, "Installing CLI & helper binaries...")
 	for _, binName := range platformCLIBinaryNames() {
 		if err := appRestoreBinary("bin/"+binName, filepath.Join(binDir, binName)); err != nil {
-			a.installChan <- InstallProgress{Step: 3, TotalSteps: total, Message: "Binary extraction failed", Percent: 30, Error: fmt.Sprintf("Failed to install %s: %v", binName, err)}
+			pushProgress(InstallProgress{Step: 3, TotalSteps: total, Message: "Binary extraction failed", Percent: 30, Error: fmt.Sprintf("Failed to install %s: %v", binName, err)})
 			return
 		}
 	}
@@ -1596,25 +1778,41 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 	if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
 		selfData, rErr := os.ReadFile(self)
 		if rErr != nil {
-			a.installChan <- InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot read installer binary: %v", rErr)}
+			pushProgress(InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot read installer binary: %v", rErr)})
 			return
 		}
+		backupApp := appPath + ".old"
+		_ = os.Remove(backupApp)
+		_ = os.Rename(appPath, backupApp)
 		if wErr := os.WriteFile(appPath, selfData, 0755); wErr != nil {
-			a.installChan <- InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot write %s: %v", appPath, wErr)}
+			_ = os.Rename(backupApp, appPath)
+			pushProgress(InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot write %s: %v", appPath, wErr)})
 			return
 		}
+		_ = os.Remove(backupApp)
 	}
 	platformCreateShortcuts(appPath)
 	platformFinalizeInstall(targetDir, binDir, appPath, appVersion)
 	platformAddToPATH(binDir)
 
-	send(8, 90, "Finalizing CLI PATH integration...")
+	send(8, 90, "Configuring push-login isolation & commit guard...")
+	if user != nil {
+		if enableCredIsolation {
+			_, _ = services.ApplyRescueFix(a.db, ctx, user.ID, "", "enable-gitm-credential", nil)
+		}
+		if enableCommitGuard {
+			_ = services.InstallGlobalPreCommitHook()
+		}
+		if enablePrompt {
+			platformAddToPATH(binDir)
+		}
+	}
 
 	send(9, 96, "Refreshing environment...")
 	platformBroadcastEnvChange()
 
 	a.ShowInstaller = false
-	a.installChan <- InstallProgress{Step: total, TotalSteps: total, Message: "Setup complete!", Percent: 100, Done: true}
+	pushProgress(InstallProgress{Step: total, TotalSteps: total, Message: "Setup complete!", Percent: 100, Done: true})
 }
 
 // --- Uninstallation ---
@@ -1658,36 +1856,58 @@ func (a *App) GetUninstallSummary() UninstallSummary {
 }
 
 func (a *App) RunUninstallation() error {
+	if !a.isUninstalling.CompareAndSwap(false, true) {
+		return fmt.Errorf("uninstallation is already in progress")
+	}
 	for len(a.uninstallChan) > 0 {
 		<-a.uninstallChan
 	}
+	pushUninst := func(p UninstallProgress) {
+		select {
+		case a.uninstallChan <- p:
+		default:
+			select {
+			case <-a.uninstallChan:
+			default:
+			}
+			select {
+			case a.uninstallChan <- p:
+			default:
+			}
+		}
+	}
 	go func() {
+		defer a.isUninstalling.Store(false)
+		a.mu.Lock()
 		if a.db != nil {
 			if sqlDB, err := a.db.DB(); err == nil {
 				_ = sqlDB.Close()
 			}
 			a.db = nil
 		}
+		a.mu.Unlock()
 		remaining, selfDirs := platformPerformUninstall(func(step, total, pct int, msg string) {
-			a.uninstallChan <- UninstallProgress{
+			pushUninst(UninstallProgress{
 				Step:       step,
 				TotalSteps: total,
 				Message:    msg,
 				Percent:    pct,
-			}
+			})
 		})
+		a.mu.Lock()
 		a.selfCleanupDirs = selfDirs
+		a.mu.Unlock()
 		if remaining == nil {
 			remaining = []string{}
 		}
-		a.uninstallChan <- UninstallProgress{
+		pushUninst(UninstallProgress{
 			Step:           6,
 			TotalSteps:     6,
 			Message:        "Uninstall cleanup complete.",
 			Percent:        100,
 			Done:           true,
 			RemainingPaths: remaining,
-		}
+		})
 	}()
 	return nil
 }
@@ -1702,7 +1922,10 @@ func (a *App) GetUninstallProgress() *UninstallProgress {
 }
 
 func (a *App) FinishUninstallAndQuit() error {
-	platformFinalizeSelfUninstall(a.selfCleanupDirs)
+	a.mu.RLock()
+	dirs := append([]string{}, a.selfCleanupDirs...)
+	a.mu.RUnlock()
+	platformFinalizeSelfUninstall(dirs)
 	if a.ctx != nil {
 		go func() {
 			time.Sleep(120 * time.Millisecond)

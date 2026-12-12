@@ -4,23 +4,29 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 )
+
+var uiStateMu sync.Mutex
 
 // WorkbenchUIState stores persistent VS Code-style window dimensions, zoom level,
 // panel visibility, and last active context so reopening restores the workspace seamlessly.
 type WorkbenchUIState struct {
-	WindowWidth  int     `json:"windowWidth"`
-	WindowHeight int     `json:"windowHeight"`
-	Maximized    bool    `json:"maximized"`
-	ZoomLevel    float64 `json:"zoomLevel"`
-	Theme        string  `json:"theme"`
-	ExplorerOpen bool    `json:"explorerOpen"`
-	OutputOpen   bool    `json:"outputOpen"`
-	ActiveTab    string  `json:"activeTab"`
-	ActiveRepo   string  `json:"activeRepo"`
-	AccountsSub  string  `json:"accountsSub"`
-	ReposSub     string  `json:"reposSub"`
-	SystemSub    string  `json:"systemSub"`
+	WindowWidth  int      `json:"windowWidth"`
+	WindowHeight int      `json:"windowHeight"`
+	Maximized    bool     `json:"maximized"`
+	ZoomLevel    float64  `json:"zoomLevel"`
+	Theme        string   `json:"theme"`
+	ExplorerOpen bool     `json:"explorerOpen"`
+	OutputOpen   bool     `json:"outputOpen"`
+	ActiveTab    string   `json:"activeTab"`
+	ActiveRepo   string   `json:"activeRepo"`
+	AccountsSub  string   `json:"accountsSub"`
+	ReposSub     string   `json:"reposSub"`
+	SystemSub    string   `json:"systemSub"`
+	ScanRoots    []string `json:"scanRoots,omitempty"`
 }
 
 func defaultWorkbenchUIState() WorkbenchUIState {
@@ -84,11 +90,33 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 	if st.SystemSub == "" {
 		st.SystemSub = def.SystemSub
 	}
+	if len(st.ScanRoots) > 0 {
+		seen := make(map[string]bool, len(st.ScanRoots))
+		cleaned := make([]string, 0, len(st.ScanRoots))
+		for _, r := range st.ScanRoots {
+			trimmed := strings.TrimSpace(r)
+			if trimmed == "" {
+				continue
+			}
+			norm := filepath.Clean(trimmed)
+			k := norm
+			if runtime.GOOS == "windows" {
+				k = strings.ToLower(norm)
+			}
+			if !seen[k] {
+				seen[k] = true
+				cleaned = append(cleaned, norm)
+			}
+		}
+		st.ScanRoots = cleaned
+	}
 	return st
 }
 
 // LoadWorkbenchUIState loads the last saved workbench geometry and UI preferences.
 func LoadWorkbenchUIState() WorkbenchUIState {
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
 	st := defaultWorkbenchUIState()
 	data, err := os.ReadFile(workbenchStateFilePath())
 	if err != nil {
@@ -102,18 +130,40 @@ func LoadWorkbenchUIState() WorkbenchUIState {
 
 // SaveWorkbenchUIState writes persistent UI geometry and zoom preferences atomically.
 func SaveWorkbenchUIState(st WorkbenchUIState) error {
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
 	st = normalizeWorkbenchUIState(st)
 	path := workbenchStateFilePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, "workbench_state.*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		_ = tmpFile.Close()
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0644)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }

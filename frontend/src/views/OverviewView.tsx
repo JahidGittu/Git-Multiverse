@@ -5,12 +5,15 @@ import {
   CheckCircle2,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   HelpCircle,
   Lock,
+  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserCheck,
   Wrench,
 } from 'lucide-react';
@@ -18,9 +21,12 @@ import Modal from '../components/Modal';
 import {
   analyzeError,
   applyRescueFix,
+  getScanRoots,
   installHook,
   openInFileExplorer,
   removeHook,
+  selectDirectory,
+  setScanRoots,
 } from '../api';
 import type {
   Account,
@@ -85,6 +91,15 @@ export default function OverviewView({
   const [rescueRepo, setRescueRepo] = useState(activeRepoPath || repos[0]?.path || '');
   const [rescueErrorText, setRescueErrorText] = useState('');
   const [diagnosis, setDiagnosis] = useState<RepoConfigInspection | null>(null);
+  const [rootsModalOpen, setRootsModalOpen] = useState(false);
+  const [scanRootsList, setScanRootsList] = useState<string[]>([]);
+  const [newScanRoot, setNewScanRoot] = useState('');
+
+  useEffect(() => {
+    getScanRoots()
+      .then((list) => setScanRootsList(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, []);
 
   const selectedAccountObj = useMemo(
     () =>
@@ -272,7 +287,7 @@ export default function OverviewView({
             {allWarnCount > 0 ? (
               <span className="pill-warn">
                 <AlertTriangle className="w-3 h-3" />
-                {allWarnCount} Project{allWarnCount > 1 ? 's' : ''} Need Attention
+                {allWarnCount === 1 ? '1 Project Needs Attention' : `${allWarnCount} Projects Need Attention`}
               </span>
             ) : accounts.length === 0 ? (
               <span className="pill-muted">
@@ -323,8 +338,17 @@ export default function OverviewView({
             {importingFromPC ? 'Scanning PC...' : 'Import PC'}
           </button>
           <button
+            onClick={() => setRootsModalOpen(true)}
+            className="btn-secondary"
+            title="Configure drives or parent folders scanned for Git projects"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            Scan Folders{scanRootsList.length > 0 ? ` (${scanRootsList.length})` : ''}
+          </button>
+          <button
             onClick={onScanRepos}
             disabled={scanning}
+            aria-label="Rescan local Git repositories"
             className="btn-secondary px-2.5"
             title="Rescan local Git repositories"
           >
@@ -607,7 +631,7 @@ export default function OverviewView({
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          repo.hasIssue ? 'bg-amber-400' : 'bg-emerald-500'
+                          repo.hasIssue ? 'bg-app-warn' : 'bg-app-ok'
                         }`}
                       />
                       <span className="text-xs font-semibold text-app-text">{name}</span>
@@ -667,6 +691,90 @@ export default function OverviewView({
           )}
         </div>
       </div>
+
+      {/* Modal: Multi-Drive / Custom Scan Folders */}
+      <Modal
+        open={rootsModalOpen}
+        onClose={() => setRootsModalOpen(false)}
+        title="Folders &amp; Drives to Scan for Projects"
+      >
+        <div className="space-y-3.5">
+          <p className="text-xs text-app-muted leading-relaxed">
+            By default, GitMultiverse scans your User Home directory. Add extra drives or folders (for example{' '}
+            <code className="font-mono text-app-text">D:\Projects</code> or{' '}
+            <code className="font-mono text-app-text">~/workspace</code>) to scan everywhere at once.
+          </p>
+
+          <div className="flex gap-2">
+            <input
+              value={newScanRoot}
+              onChange={(e) => setNewScanRoot(e.target.value)}
+              placeholder="D:\Projects or ~/work"
+              className="input font-mono flex-1"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await selectDirectory('Add Folder or Drive to Scan');
+                if (picked) setNewScanRoot(picked);
+              }}
+              className="btn-secondary px-2.5"
+              title="Browse folder"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const trimmed = newScanRoot.trim();
+                if (!trimmed) return;
+                const next = Array.from(new Set([...scanRootsList, trimmed]));
+                await setScanRoots(next);
+                setScanRootsList(next);
+                setNewScanRoot('');
+                await onScanRepos();
+                toast(`Added scan root ${trimmed}`, 'success');
+              }}
+              className="btn-primary shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add
+            </button>
+          </div>
+
+          <div className="surface divide-y divide-app-border max-h-48 overflow-y-auto">
+            {scanRootsList.length === 0 ? (
+              <div className="p-4 text-center text-xs text-app-dim">
+                Using default User Home directory (~). Add a custom drive/folder above if your code lives elsewhere.
+              </div>
+            ) : (
+              scanRootsList.map((root) => (
+                <div key={root} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-mono text-app-text truncate">{root}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove scan root ${root}`}
+                    onClick={async () => {
+                      const next = scanRootsList.filter((r) => r !== root);
+                      await setScanRoots(next);
+                      setScanRootsList(next);
+                      await onScanRepos();
+                    }}
+                    className="btn-ghost p-1 text-app-err shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <button type="button" onClick={() => setRootsModalOpen(false)} className="btn-secondary">
+              Done
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Modal: 3-Step Visual Guide */}
       <Modal open={guideOpen} onClose={() => setGuideOpen(false)} title="How GitMultiverse Works">

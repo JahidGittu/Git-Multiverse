@@ -49,10 +49,8 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 	}
 
 	authorName := account.AuthorName()
-	safeName := strings.ReplaceAll(strings.TrimSpace(account.Name), " ", "_")
-	if safeName == "" {
-		safeName = "default"
-	}
+	safeName := safeProfileFilenameSlug(account.Name)
+	localConfigScope := "--local"
 
 	result := &SwitchResult{
 		Account:        account.Name,
@@ -102,18 +100,24 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		if _, err := runGitInDir(absDir, "rev-parse", "--git-dir"); err != nil {
 			return nil, fmt.Errorf("directory '%s' is not a git repository (use --scope dir or --scope global instead)", absDir)
 		}
+		// Linked worktree safety: use --worktree config if inside a secondary worktree so sibling worktrees aren't overwritten.
+		if isLinkedWorktree(absDir) {
+			if _, wErr := runGitCombinedInDir(absDir, "config", "extensions.worktreeConfig", "true"); wErr == nil {
+				localConfigScope = "--worktree"
+			}
+		}
 		result.Directory = absDir
-		if out, err := runGitCombinedInDir(absDir, "config", "--local", "user.name", authorName); err != nil {
+		if out, err := runGitCombinedInDir(absDir, "config", localConfigScope, "user.name", authorName); err != nil {
 			return nil, fmt.Errorf("set local user.name: %s (%w)", out, err)
 		}
-		if out, err := runGitCombinedInDir(absDir, "config", "--local", "user.email", account.Email); err != nil {
+		if out, err := runGitCombinedInDir(absDir, "config", localConfigScope, "user.email", account.Email); err != nil {
 			return nil, fmt.Errorf("set local user.email: %s (%w)", out, err)
 		}
 		if account.Username != "" {
-			_, _ = runGitCombinedInDir(absDir, "config", "--local", "credential.username", account.Username)
+			_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "credential.username", account.Username)
 		}
-		_, _ = runGitCombinedInDir(absDir, "config", "--local", "credential.namespace", "gitmultiverse:"+safeName)
-		_, _ = runGitCombinedInDir(absDir, "config", "--local", "gitmultiverse.account", account.Name)
+		_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "credential.namespace", "gitmultiverse:"+safeName)
+		_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "gitmultiverse.account", account.Name)
 	}
 
 	// Ensure gitm credential helper is registered if a stored PAT exists for this account.
@@ -133,12 +137,12 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		if alias, err := EnsureSSHHostBlock(host, safeName, account.SSHKey.Name); err == nil {
 			result.SSHHostAlias = alias
 		}
-		// Set core.sshCommand on local repos so BOTH Windows System32 OpenSSH and MSYS2 Git Bash use the exact key.
-		if scope == ScopeLocal {
+		// Set core.sshCommand on local/worktree repos using POSIX single-quoted paths
+		if scope != ScopeGlobal && scope != ScopeDir {
 			if home, hErr := os.UserHomeDir(); hErr == nil {
-				keyPath := filepath.ToSlash(filepath.Join(home, ".ssh", account.SSHKey.Name))
+				keyPath := filepath.ToSlash(filepath.Join(home, ".ssh", strings.TrimSpace(account.SSHKey.Name)))
 				if _, statErr := os.Stat(filepath.FromSlash(keyPath)); statErr == nil {
-					_, _ = runGitCombinedInDir(absDir, "config", "--local", "core.sshCommand", fmt.Sprintf(`ssh -i "%s" -o IdentitiesOnly=yes`, keyPath))
+					_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "core.sshCommand", fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes", POSIXSingleQuote(keyPath)))
 				}
 			}
 		}
@@ -150,10 +154,10 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 	}
 	if gpgKey != "" {
 		result.GPGKey = gpgKey
-		configureGPGSigning(gpgKey, scope, absDir)
-	} else if account.SSHKey != nil && account.SSHKey.PublicKey != "" && scope == ScopeLocal {
-		_, _ = runGitCombinedInDir(absDir, "config", "--local", "gpg.format", "ssh")
-		_, _ = runGitCombinedInDir(absDir, "config", "--local", "user.signingkey", account.SSHKey.PublicKey)
+		configureGPGSigning(gpgKey, scope, absDir, localConfigScope)
+	} else if account.SSHKey != nil && account.SSHKey.PublicKey != "" && scope != ScopeGlobal && scope != ScopeDir {
+		_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "gpg.format", "ssh")
+		_, _ = runGitCombinedInDir(absDir, "config", localConfigScope, "user.signingkey", account.SSHKey.PublicKey)
 	}
 
 	now := ctx.Value("now")
@@ -169,6 +173,15 @@ func runGitCombinedInDir(dir string, args ...string) (string, error) {
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+func isLinkedWorktree(dir string) bool {
+	gitDir, err1 := runGitInDir(dir, "rev-parse", "--path-format=absolute", "--git-dir")
+	commonDir, err2 := runGitInDir(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err1 != nil || err2 != nil || gitDir == "" || commonDir == "" {
+		return false
+	}
+	return !pathsEqualOS(gitDir, commonDir)
 }
 
 func hasLocalUserConfig(dir string) bool {
@@ -216,8 +229,14 @@ func addSSHKeyToAgent(keyName string) {
 // EnsureSSHHostBlock writes or updates an isolated Host alias in ~/.ssh/config
 // with IdentitiesOnly yes so SSH never offers wrong keys for another account.
 func EnsureSSHHostBlock(hostName, profileSlug, keyName string) (string, error) {
-	if hostName == "" || keyName == "" {
-		return "", fmt.Errorf("host and key name are required")
+	hostName = strings.TrimSpace(hostName)
+	profileSlug = safeProfileFilenameSlug(profileSlug)
+	keyName = strings.TrimSpace(keyName)
+	if hostName == "" || keyName == "" || !ValidateSimpleIdentifier(hostName) || !ValidateSimpleIdentifier(profileSlug) {
+		return "", fmt.Errorf("unsafe host or profile slug for SSH config")
+	}
+	if strings.ContainsAny(hostName, " \t\r\n\x00") || strings.ContainsAny(profileSlug, " \t\r\n\x00") {
+		return "", fmt.Errorf("host and slug cannot contain whitespace or control characters")
 	}
 	if err := ValidateSSHKeyName(keyName); err != nil {
 		return "", err
@@ -289,15 +308,18 @@ func getAccountGPGKey(account models.Account) string {
 	return ""
 }
 
-func configureGPGSigning(keyID string, scope SwitchScope, dir string) {
+func configureGPGSigning(keyID string, scope SwitchScope, dir, localConfigScope string) {
 	if scope == ScopeGlobal {
 		_ = HiddenCmd("git", "config", "--global", "user.signingkey", keyID).Run()
 		_ = HiddenCmd("git", "config", "--global", "commit.gpgsign", "true").Run()
 		return
 	}
 	if dir != "" {
-		_, _ = runGitCombinedInDir(dir, "config", "--local", "user.signingkey", keyID)
-		_, _ = runGitCombinedInDir(dir, "config", "--local", "commit.gpgsign", "true")
+		if localConfigScope == "" {
+			localConfigScope = "--local"
+		}
+		_, _ = runGitCombinedInDir(dir, "config", localConfigScope, "user.signingkey", keyID)
+		_, _ = runGitCombinedInDir(dir, "config", localConfigScope, "commit.gpgsign", "true")
 	}
 }
 
@@ -326,7 +348,14 @@ func RewriteRemoteToSSH(remoteURL, sshHostAlias string) (string, error) {
 	}
 	host := parsed.Host
 	if sshHostAlias != "" {
-		host = sshHostAlias
+		if !ValidateSimpleIdentifier(strings.TrimSpace(sshHostAlias)) {
+			return "", fmt.Errorf("invalid SSH host alias %q", sshHostAlias)
+		}
+		host = strings.TrimSpace(sshHostAlias)
 	}
-	return fmt.Sprintf("git@%s:%s/%s.git", host, parsed.Owner, parsed.Repo), nil
+	repoPath := strings.TrimPrefix(parsed.Path, "/")
+	if repoPath == "" {
+		repoPath = parsed.Owner + "/" + parsed.Repo
+	}
+	return fmt.Sprintf("git@%s:%s.git", host, repoPath), nil
 }

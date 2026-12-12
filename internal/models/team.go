@@ -4,23 +4,33 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // Team represents a team in GitMultiverse
 type Team struct {
-	ID          uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
-	Name        string     `json:"name" gorm:"size:255;not null"`
-	Description *string    `json:"description" gorm:"type:text"`
-	CreatedBy   uuid.UUID  `json:"created_by" gorm:"type:uuid;not null"`
-	Settings    MapJSON    `json:"settings" gorm:"type:jsonb;default:'{}'"`
-	IsActive    bool       `json:"is_active" gorm:"default:true"`
-	CreatedAt   time.Time  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt   time.Time  `json:"updated_at" gorm:"autoUpdateTime"`
+	ID             uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey"`
+	OrganizationID *uuid.UUID `json:"organization_id" gorm:"type:uuid"`
+	Name           string     `json:"name" gorm:"size:255;not null"`
+	Description    *string    `json:"description" gorm:"type:text"`
+	CreatedBy      uuid.UUID  `json:"created_by" gorm:"type:uuid;not null"`
+	Settings       MapJSON    `json:"settings" gorm:"type:jsonb;default:'{}'"`
+	IsActive       bool       `json:"is_active" gorm:"default:true"`
+	CreatedAt      time.Time  `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt      time.Time  `json:"updated_at" gorm:"autoUpdateTime"`
 
 	// Relations
-	Creator   User          `json:"creator,omitempty" gorm:"foreignKey:CreatedBy"`
-	Members   []TeamMember  `json:"members,omitempty" gorm:"foreignKey:TeamID"`
-	Invitations []TeamInvitation `json:"invitations,omitempty" gorm:"foreignKey:TeamID"`
+	Organization *Organization    `json:"organization,omitempty" gorm:"foreignKey:OrganizationID"`
+	Creator      User             `json:"creator,omitempty" gorm:"foreignKey:CreatedBy"`
+	Members      []TeamMember     `json:"members,omitempty" gorm:"foreignKey:TeamID"`
+	Invitations  []TeamInvitation `json:"invitations,omitempty" gorm:"foreignKey:TeamID"`
+}
+
+func (t *Team) BeforeCreate(_ *gorm.DB) error {
+	if t.ID == uuid.Nil {
+		t.ID = uuid.New()
+	}
+	return nil
 }
 
 func (Team) TableName() string {
@@ -29,16 +39,25 @@ func (Team) TableName() string {
 
 // TeamMember represents a member of a team
 type TeamMember struct {
-	ID        uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	ID        uuid.UUID  `json:"id" gorm:"type:uuid;primaryKey"`
 	TeamID    uuid.UUID  `json:"team_id" gorm:"type:uuid;not null"`
 	UserID    uuid.UUID  `json:"user_id" gorm:"type:uuid;not null"`
 	Role      string     `json:"role" gorm:"size:50;default:'member'"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	IsRevoked bool       `json:"is_revoked" gorm:"default:false"`
 	InvitedBy *uuid.UUID `json:"invited_by" gorm:"type:uuid"`
 	JoinedAt  time.Time  `json:"joined_at" gorm:"autoCreateTime"`
 
 	// Relations
 	Team Team `json:"team,omitempty" gorm:"foreignKey:TeamID"`
 	User User `json:"user,omitempty" gorm:"foreignKey:UserID"`
+}
+
+func (tm *TeamMember) BeforeCreate(_ *gorm.DB) error {
+	if tm.ID == uuid.Nil {
+		tm.ID = uuid.New()
+	}
+	return nil
 }
 
 func (TeamMember) TableName() string {
@@ -55,7 +74,7 @@ const (
 
 // TeamInvitation represents an invitation to join a team
 type TeamInvitation struct {
-	ID        uuid.UUID `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	ID        uuid.UUID `json:"id" gorm:"type:uuid;primaryKey"`
 	TeamID    uuid.UUID `json:"team_id" gorm:"type:uuid;not null"`
 	Email     string    `json:"email" gorm:"size:255;not null"`
 	Role      string    `json:"role" gorm:"size:50;default:'member'"`
@@ -67,6 +86,13 @@ type TeamInvitation struct {
 
 	// Relations
 	Team Team `json:"team,omitempty" gorm:"foreignKey:TeamID"`
+}
+
+func (ti *TeamInvitation) BeforeCreate(_ *gorm.DB) error {
+	if ti.ID == uuid.Nil {
+		ti.ID = uuid.New()
+	}
+	return nil
 }
 
 func (TeamInvitation) TableName() string {

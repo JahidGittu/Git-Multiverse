@@ -15,6 +15,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"gorm.io/gorm"
 )
 
@@ -24,10 +25,9 @@ var frontendAssets embed.FS
 //go:embed bin/*
 var embeddedBinaries embed.FS
 
-const (
-	appName    = "GitMultiverse"
-	appVersion = "2.0.0"
-)
+const appName = "GitMultiverse"
+
+var appVersion = "2.1.0"
 
 var (
 	db  *gorm.DB
@@ -142,17 +142,30 @@ func runGUI(bootMode string, showSetupBanner bool) {
 			winTheme = windows.Light
 		}
 	}
+	var singleLock *options.SingleInstanceLock
+	if bootMode == "workbench" {
+		singleLock = &options.SingleInstanceLock{
+			UniqueId: "com.gitmultiverse.workbench",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				if app.ctx != nil {
+					wailsRuntime.WindowUnminimise(app.ctx)
+					wailsRuntime.WindowShow(app.ctx)
+				}
+			},
+		}
+	}
 	err := wails.Run(&options.App{
-		Title:            title,
-		Width:            width,
-		Height:           height,
-		MinWidth:         minWidth,
-		MinHeight:        minHeight,
-		MaxWidth:         maxWidth,
-		MaxHeight:        maxHeight,
-		WindowStartState: windowState,
-		Frameless:        runtime.GOOS == "windows",
-		BackgroundColour: bgColor,
+		Title:              title,
+		Width:              width,
+		Height:             height,
+		MinWidth:           minWidth,
+		MinHeight:          minHeight,
+		MaxWidth:           maxWidth,
+		MaxHeight:          maxHeight,
+		WindowStartState:   windowState,
+		Frameless:          runtime.GOOS == "windows",
+		BackgroundColour:   bgColor,
+		SingleInstanceLock: singleLock,
 		AssetServer: &assetserver.Options{
 			Assets: frontendAssets,
 		},

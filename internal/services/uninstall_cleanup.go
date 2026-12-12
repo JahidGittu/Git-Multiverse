@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -70,7 +71,10 @@ func AppConfigCandidateDirs() []string {
 			return
 		}
 		clean := filepath.Clean(d)
-		key := strings.ToLower(clean)
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
 		if !seen[key] {
 			seen[key] = true
 			dirs = append(dirs, clean)
@@ -222,10 +226,13 @@ func CleanShellProfileIntegrations() bool {
 		}
 	}
 
-	for _, rc := range []string{".bashrc", ".zshrc", ".profile", ".bash_profile"} {
+	for _, rc := range []string{".bashrc", ".zshrc", ".zprofile", ".profile", ".bash_profile", filepath.Join(".config", "fish", "config.fish")} {
 		if cleanUnixStyleShellProfile(filepath.Join(home, rc)) {
 			changed = true
 		}
+	}
+	if cleanUnixStyleShellProfile(filepath.Join(home, ".config", "starship.toml")) {
+		changed = true
 	}
 
 	return changed
@@ -307,8 +314,12 @@ func cleanUnixStyleShellProfile(profilePath string) bool {
 			if braceDepth > 0 ||
 				strings.Contains(lower, "gitm prompt") ||
 				strings.Contains(lower, "__gitm_prompt") ||
+				strings.Contains(lower, "__gitm_set_ps1") ||
+				strings.Contains(lower, "_gitm_base_ps1") ||
+				strings.Contains(lower, "[custom.gitm]") ||
 				strings.Contains(lower, "prompt_subst") ||
 				strings.Contains(lower, "prompt_command") ||
+				strings.Contains(lower, "rprompt=") ||
 				strings.Contains(lower, "gitmultiverse") {
 				continue
 			}

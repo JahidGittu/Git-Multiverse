@@ -14,15 +14,17 @@ const (
 
 const preCommitHookBlock = hookBlockStart + `
 # GitMultiverse Pre-Commit Identity Validator
-# Chains local repo hooks safely and blocks wrong or placeholder author emails
+# Chains local repo hooks safely across worktrees/submodules and blocks wrong or placeholder author emails
 
 # Preserve and execute repository-local pre-commit hook first when active via global core.hooksPath
-if [ -z "$GITM_HOOK_CHAIN" ] && [ -f ".git/hooks/pre-commit" ] && [ -x ".git/hooks/pre-commit" ]; then
-    GITM_HOOK_CHAIN=1 sh ".git/hooks/pre-commit" "$@" || exit $?
+LOCAL_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || git rev-parse --git-common-dir 2>/dev/null || echo ".git")
+LOCAL_HOOK="$LOCAL_COMMON_DIR/hooks/pre-commit"
+if [ -z "$GITM_HOOK_CHAIN" ] && [ -f "$LOCAL_HOOK" ] && [ -x "$LOCAL_HOOK" ] && [ "$LOCAL_HOOK" != "$0" ]; then
+    GITM_HOOK_CHAIN=1 "$LOCAL_HOOK" "$@" || exit $?
 fi
 
-CONFIGURED_EMAIL=$(git config user.email)
-CONFIGURED_NAME=$(git config user.name)
+CONFIGURED_EMAIL="${GIT_AUTHOR_EMAIL:-${GIT_COMMITTER_EMAIL:-$(git config user.email)}}"
+CONFIGURED_NAME="${GIT_AUTHOR_NAME:-${GIT_COMMITTER_NAME:-$(git config user.name)}}"
 
 if [ -z "$CONFIGURED_EMAIL" ]; then
     echo ""
@@ -53,11 +55,22 @@ fi
 
 IGNORE_MISMATCH=$(git config --bool --get gitmultiverse.ignoreMismatch 2>/dev/null || true)
 ALLOW_ACCT=$(git config --get gitmultiverse.allowAccount 2>/dev/null || true)
+CURRENT_ACCT=$(git config --get gitmultiverse.account 2>/dev/null || true)
+IS_ALLOWED=0
+if [ "$IGNORE_MISMATCH" = "true" ]; then
+    IS_ALLOWED=1
+elif [ -n "$ALLOW_ACCT" ]; then
+    ALLOW_LOWER=$(printf '%s' "$ALLOW_ACCT" | tr '[:upper:]' '[:lower:]')
+    CURRENT_ACCT_LOWER=$(printf '%s' "$CURRENT_ACCT" | tr '[:upper:]' '[:lower:]')
+    if [ "$ALLOW_LOWER" = "$EMAIL_LOWER" ] || { [ -n "$CURRENT_ACCT_LOWER" ] && [ "$ALLOW_LOWER" = "$CURRENT_ACCT_LOWER" ]; }; then
+        IS_ALLOWED=1
+    fi
+fi
 
-if [ "$IGNORE_MISMATCH" != "true" ] && [ -z "$ALLOW_ACCT" ] && command -v gitm >/dev/null 2>&1; then
-    REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null || git config --get-regexp '^remote\.[^.]+\.url$' 2>/dev/null | head -n1 | awk '{print $2}')
+if [ "$IS_ALLOWED" -eq 0 ] && command -v gitm >/dev/null 2>&1; then
+    REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null || git config --get-regexp '^remote\..+\.url$' 2>/dev/null | head -n1 | awk '{print $2}')
     if [ -n "$REMOTE_URL" ]; then
-        DETECTED=$(gitm detect "$REMOTE_URL" --strict --format email 2>/dev/null)
+        DETECTED=$(gitm detect --strict --format email -- "$REMOTE_URL" 2>/dev/null)
         DETECTED_LOWER=$(printf '%s' "$DETECTED" | tr '[:upper:]' '[:lower:]')
         if [ -n "$DETECTED_LOWER" ] && [ "$DETECTED_LOWER" != "$EMAIL_LOWER" ]; then
             echo ""
@@ -89,42 +102,55 @@ func GlobalHooksDir() (string, error) {
 	return filepath.Join(home, ".config", "git", "hooks"), nil
 }
 
-// InstallRepoPreCommitHook installs the GitMultiverse pre-commit block into <repo>/.git/hooks/pre-commit.
-func InstallRepoPreCommitHook(repoPath string) error {
+func resolveRepoHooksDir(repoPath string) (string, error) {
 	absPath, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", err
+	}
+	if out, gErr := HiddenCmd("git", "-C", absPath, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); gErr == nil {
+		commonDir := strings.TrimSpace(string(out))
+		if commonDir != "" {
+			hooksDir := filepath.Join(commonDir, "hooks")
+			_ = os.MkdirAll(hooksDir, 0755)
+			return hooksDir, nil
+		}
+	}
+	hooksDir := filepath.Join(absPath, ".git", "hooks")
+	if _, sErr := os.Stat(hooksDir); os.IsNotExist(sErr) {
+		return "", fmt.Errorf("not a git repository (no .git/hooks directory): %s", absPath)
+	}
+	return hooksDir, nil
+}
+
+// InstallRepoPreCommitHook installs the GitMultiverse pre-commit block into <repo>'s resolved hooks/pre-commit.
+func InstallRepoPreCommitHook(repoPath string) error {
+	hooksDir, err := resolveRepoHooksDir(repoPath)
 	if err != nil {
 		return err
 	}
-
-	hooksDir := filepath.Join(absPath, ".git", "hooks")
-	if _, err := os.Stat(hooksDir); os.IsNotExist(err) {
-		return fmt.Errorf("not a git repository (no .git/hooks directory): %s", absPath)
-	}
-
 	return installHookIntoFile(filepath.Join(hooksDir, "pre-commit"))
 }
 
-// RemoveRepoPreCommitHook removes only the GitMultiverse block from <repo>/.git/hooks/pre-commit.
+// RemoveRepoPreCommitHook removes only the GitMultiverse block from <repo>'s hooks/pre-commit.
 func RemoveRepoPreCommitHook(repoPath string) error {
-	absPath, err := filepath.Abs(repoPath)
+	hooksDir, err := resolveRepoHooksDir(repoPath)
 	if err != nil {
-		return err
+		return nil
 	}
-	hookPath := filepath.Join(absPath, ".git", "hooks", "pre-commit")
-	return removeHookFromFile(hookPath)
+	return removeHookFromFile(filepath.Join(hooksDir, "pre-commit"))
 }
 
 // IsRepoHookInstalled reports whether the GitMultiverse pre-commit hook is installed in repoPath.
 func IsRepoHookInstalled(repoPath string) bool {
-	absPath, err := filepath.Abs(repoPath)
+	hooksDir, err := resolveRepoHooksDir(repoPath)
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(filepath.Join(absPath, ".git", "hooks", "pre-commit"))
+	data, err := os.ReadFile(filepath.Join(hooksDir, "pre-commit"))
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(data), "GitMultiverse")
+	return strings.Contains(string(data), hookBlockStart) || strings.Contains(string(data), "GitMultiverse")
 }
 
 // InstallGlobalPreCommitHook installs the pre-commit hook into ~/.config/git/hooks
@@ -207,17 +233,39 @@ func IsGlobalHookInstalled() bool {
 
 func installHookIntoFile(hookPath string) error {
 	if data, err := os.ReadFile(hookPath); err == nil {
-		content := string(data)
-		if strings.Contains(content, "GitMultiverse") {
+		content := strings.ReplaceAll(string(data), "\r\n", "\n")
+		if strings.Contains(content, hookBlockStart) {
 			return nil
 		}
-		if strings.HasPrefix(content, "#!") && !strings.Contains(content, "/bin/sh") && !strings.Contains(content, "/bin/bash") && !strings.Contains(content, "env sh") {
+		if strings.HasPrefix(content, "#!") {
+			firstNL := strings.IndexByte(content, '\n')
+			shebangLine := content
+			rest := ""
+			if firstNL >= 0 {
+				shebangLine = content[:firstNL]
+				rest = content[firstNL+1:]
+			}
+			isPOSIXShell := strings.Contains(shebangLine, "/bin/sh") ||
+				strings.Contains(shebangLine, "/bin/bash") ||
+				strings.Contains(shebangLine, "env sh") ||
+				strings.Contains(shebangLine, "env bash")
+			if isPOSIXShell {
+				// Inject right after the shebang so GitMultiverse validates identity BEFORE existing exit/exec lines.
+				combined := shebangLine + "\n\n" + preCommitHookBlock
+				if strings.TrimSpace(rest) != "" {
+					combined += "\n" + rest
+				}
+				if err := os.WriteFile(hookPath, []byte(combined), 0755); err != nil {
+					return fmt.Errorf("failed to update hook: %w", err)
+				}
+				return nil
+			}
 			return fmt.Errorf("existing hook at %s uses a non-shell interpreter; preserving it untouched", hookPath)
 		}
 		if !strings.HasSuffix(content, "\n") && content != "" {
 			content += "\n"
 		}
-		combined := content + "\n" + preCommitHookBlock
+		combined := "#!/bin/sh\n" + preCommitHookBlock + "\n" + content
 		if err := os.WriteFile(hookPath, []byte(combined), 0755); err != nil {
 			return fmt.Errorf("failed to update hook: %w", err)
 		}

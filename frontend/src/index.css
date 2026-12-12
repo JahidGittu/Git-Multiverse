@@ -11,16 +11,22 @@
   --app-selected: 47 79 128;
   --app-selected-text: 244 247 252;
   --app-input: 35 40 49;
-  --app-border: 62 70 86;
-  --app-border-strong: 78 88 108;
+  --app-border: 66 74 92;
+  --app-border-strong: 88 100 122;
   --app-accent: 56 122 232;
   --app-accent-hover: 83 148 250;
   --app-accent-soft: 134 185 255;
   --app-text: 226 232 240;
-  --app-muted: 164 175 194;
-  --app-dim: 126 138 158;
-  --app-scroll-thumb: 72 82 100;
-  --app-scroll-hover: 94 107 130;
+  --app-muted: 168 179 198;
+  --app-dim: 146 158 178;
+  --app-ok: 52 211 153;
+  --app-warn: 251 191 36;
+  --app-err: 248 113 113;
+  --app-scroll-thumb: 84 96 118;
+  --app-scroll-hover: 108 122 148;
+  --banner-warn-bg: rgba(251, 191, 36, 0.14);
+  --banner-warn-text: #fde68a;
+  --banner-warn-border: rgba(251, 191, 36, 0.36);
   --pill-ok-bg: rgba(52, 211, 153, 0.14);
   --pill-ok-text: #6ee7b7;
   --pill-ok-border: rgba(52, 211, 153, 0.30);
@@ -46,16 +52,22 @@
   --app-selected: 224 236 255;
   --app-selected-text: 30 58 138;
   --app-input: 255 255 255;
-  --app-border: 228 232 239;
-  --app-border-strong: 203 213 225;
+  --app-border: 214 220 230;
+  --app-border-strong: 184 196 212;
   --app-accent: 37 99 235;
   --app-accent-hover: 29 78 216;
-  --app-accent-soft: 37 99 235;
+  --app-accent-soft: 29 78 216;
   --app-text: 15 23 42;
-  --app-muted: 71 85 105;
-  --app-dim: 100 116 139;
-  --app-scroll-thumb: 203 213 225;
-  --app-scroll-hover: 148 163 184;
+  --app-muted: 65 78 98;
+  --app-dim: 88 102 124;
+  --app-ok: 4 120 87;
+  --app-warn: 180 83 9;
+  --app-err: 185 28 28;
+  --app-scroll-thumb: 186 198 214;
+  --app-scroll-hover: 140 155 176;
+  --banner-warn-bg: #fffbeb;
+  --banner-warn-text: #92400e;
+  --banner-warn-border: #fcd34d;
   --pill-ok-bg: #ecfdf5;
   --pill-ok-text: #047857;
   --pill-ok-border: #a7f3d0;
@@ -192,6 +204,13 @@
     background: var(--pill-mut-bg);
     color: var(--pill-mut-text);
     border: 1px solid var(--pill-mut-border);
+  }
+
+  .banner-warn {
+    @apply rounded-md px-3 py-2 text-[11px] flex items-start gap-2;
+    background: var(--banner-warn-bg);
+    color: var(--banner-warn-text);
+    border: 1px solid var(--banner-warn-border);
   }
 
   .kbd {

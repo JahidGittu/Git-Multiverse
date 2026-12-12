@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AlecAivazis/survey/v2"
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"gorm.io/gorm"
@@ -39,24 +40,44 @@ By clicking "I Agree", you accept the terms of this license agreement.`
 
 const boxWidth = 58
 
-// RunInstaller runs the same 5-step wizard as Windows .exe (identical screens)
+// RunInstaller runs the 5-step wizard as Windows .exe (interactive or --yes non-interactive mode).
 func RunInstaller(db *gorm.DB, binDir string, version string) error {
+	return RunInstallerWithOptions(db, binDir, version, false)
+}
+
+// RunInstallerWithOptions runs the installer wizard with optional non-interactive autoAccept (--yes).
+func RunInstallerWithOptions(db *gorm.DB, binDir, version string, autoAccept bool) error {
 	installDir := getInstallDir()
 
-	if !stepWelcome() {
+	if !autoAccept && !hasInteractiveStdin() {
+		return fmt.Errorf("interactive terminal required (or re-run with --yes for non-interactive setup)")
+	}
+	if !autoAccept {
+		if !stepWelcome() {
+			return nil
+		}
+		if !stepLicense() {
+			return nil
+		}
+	}
+	if !stepImport(db, autoAccept) {
 		return nil
 	}
-	if !stepLicense() {
-		return nil
-	}
-	if !stepImport(db) {
-		return nil
-	}
-	if err := stepInstall(installDir, binDir); err != nil {
+	if err := stepInstall(installDir, binDir, version); err != nil {
 		return err
 	}
-	stepFinish()
+	if !autoAccept {
+		stepFinish()
+	}
 	return nil
+}
+
+func hasInteractiveStdin() bool {
+	st, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (st.Mode() & os.ModeCharDevice) != 0
 }
 
 func stepWelcome() bool {
@@ -120,7 +141,7 @@ func stepLicense() bool {
 	return true
 }
 
-func stepImport(db *gorm.DB) bool {
+func stepImport(db *gorm.DB, autoAccept bool) bool {
 	clearAndTitle("GitMultiverse Setup - Step 3/5: Discovery")
 
 	fmt.Println("┌" + strings.Repeat("─", boxWidth) + "┐")
@@ -132,18 +153,41 @@ func stepImport(db *gorm.DB) bool {
 	userRepo := repository.NewUserRepository(db)
 	user, _ := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 	accounts, _ := services.ImportGitAccounts(user.ID)
+	accRepo := repository.NewAccountRepository(db)
+	existingAccounts, _ := accRepo.FindByUserID(context.Background(), user.ID)
+	seenEmail := make(map[string]bool, len(existingAccounts))
+	for _, ex := range existingAccounts {
+		if em := strings.ToLower(strings.TrimSpace(ex.Email)); em != "" {
+			seenEmail[em] = true
+		}
+	}
 
 	var status string
 	if len(accounts) == 0 {
 		status = "No active Git identities detected. You can manually secure them in the Dashboard."
 	} else {
+		added := 0
 		status = fmt.Sprintf("Success! Detected %d active identities:\n\n", len(accounts))
-		for _, acc := range accounts {
+		for i := range accounts {
+			acc := accounts[i]
 			status += fmt.Sprintf("✓ %s (%s)\n", acc.Username, acc.Email)
+			em := strings.ToLower(strings.TrimSpace(acc.Email))
+			if em != "" && seenEmail[em] {
+				continue
+			}
+			var existingDup models.Account
+			if db.WithContext(context.Background()).Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, acc.Name).First(&existingDup).Error == nil {
+				continue
+			}
+			if accRepo.Create(context.Background(), &acc) == nil {
+				if em != "" {
+					seenEmail[em] = true
+				}
+				added++
+			}
 		}
-		accRepo := repository.NewAccountRepository(db)
-		for _, acc := range accounts {
-			_ = accRepo.Create(context.Background(), &acc)
+		if added == 0 {
+			status += "\n(All detected accounts are already saved.)\n"
 		}
 	}
 
@@ -158,6 +202,9 @@ func stepImport(db *gorm.DB) bool {
 	fmt.Println("└" + strings.Repeat("─", boxWidth) + "┘")
 	fmt.Println()
 
+	if autoAccept {
+		return true
+	}
 	var proceed bool
 	survey.AskOne(&survey.Confirm{
 		Message: "Continue to installation?",
@@ -166,8 +213,11 @@ func stepImport(db *gorm.DB) bool {
 	return proceed
 }
 
-func stepInstall(installDir, binDir string) error {
+func stepInstall(installDir, binDir, version string) error {
 	clearAndTitle("GitMultiverse Setup - Step 4/5: Installing")
+	if version == "" {
+		version = "2.1.0"
+	}
 
 	steps := []struct {
 		msg string
@@ -200,6 +250,7 @@ func stepInstall(installDir, binDir string) error {
 			if d, _ := os.ReadFile(gitmBin); len(d) > 0 {
 				os.WriteFile(gitmMain, d, 0755)
 			}
+			_ = os.WriteFile(filepath.Join(installDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 		}},
 		{"Installation complete!", 100, func() {}},
 	}
@@ -389,12 +440,23 @@ func removeFromPath(binDir string) {
 		lines := strings.Split(string(data), "\n")
 		var out []string
 		for _, line := range lines {
-			if strings.Contains(line, "# GitMultiverse") {
+			if strings.Contains(line, "# GitMultiverse") || strings.Contains(line, binDir) {
 				continue
 			}
 			out = append(out, line)
 		}
 		os.WriteFile(profile, []byte(strings.TrimSuffix(strings.Join(out, "\n"), "\n")+"\n"), 0644)
+	}
+	fishConf := filepath.Join(home, ".config", "fish", "config.fish")
+	if data, err := os.ReadFile(fishConf); err == nil {
+		var out []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "# GitMultiverse") || strings.Contains(line, binDir) {
+				continue
+			}
+			out = append(out, line)
+		}
+		os.WriteFile(fishConf, []byte(strings.TrimSuffix(strings.Join(out, "\n"), "\n")+"\n"), 0644)
 	}
 }
 

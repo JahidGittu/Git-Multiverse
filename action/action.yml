@@ -118,12 +118,19 @@ runs:
             VIOLATIONS=$((VIOLATIONS + 1))
             echo "::error::Commit ${hash:0:8} by $name <$email>: $VIOLATION"
             echo "  Subject: $subject"
-            DETAILS=$(echo "$DETAILS" | python3 -c "
-        import json, sys
-        d = json.load(sys.stdin)
-        d.append({'hash': '${hash:0:8}', 'email': '$email', 'name': '$name', 'violation': '$VIOLATION'})
-        print(json.dumps(d))
-        " 2>/dev/null || echo "$DETAILS")
+            DETAILS=$(
+              printf '%s' "$DETAILS" | CHECK_HASH="${hash:0:8}" CHECK_EMAIL="$email" CHECK_NAME="$name" CHECK_VIOLATION="$VIOLATION" python3 -c "
+import json, os, sys
+d = json.load(sys.stdin)
+d.append({
+    'hash': os.environ['CHECK_HASH'],
+    'email': os.environ['CHECK_EMAIL'],
+    'name': os.environ['CHECK_NAME'],
+    'violation': os.environ['CHECK_VIOLATION'],
+})
+print(json.dumps(d))
+" 2>/dev/null || echo "$DETAILS"
+            )
           fi
         done < <(git log "$BASE_REF..HEAD" --format="%H%x1f%an%x1f%ae%x1f%G?%x1f%s" 2>/dev/null || true)
 

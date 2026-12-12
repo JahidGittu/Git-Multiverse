@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strconv"
@@ -73,41 +74,50 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 	return mismatched, nil
 }
 
-// FixMismatchedCommits rewrites author info on unpushed commits only.
-// Uses git rebase with env-filter for safety.
+// FixMismatchedCommits rewrites author info ONLY on explicit unpushed non-merge commits.
+// Never rewrites pushed commits or teammate commits pulled across merge commits.
 func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int) (int, error) {
+	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", "HEAD").Run(); err != nil {
+		return 0, nil // unborn HEAD has nothing to rewrite
+	}
 	mismatched, err := FindMismatchedCommits(repoPath, limit)
 	if err != nil {
 		return 0, err
 	}
 
-	fixable := 0
+	mismatchedUnpushed := make(map[string]bool)
 	for _, c := range mismatched {
-		if !c.IsPushed {
-			fixable++
+		if !c.IsPushed && !strings.EqualFold(c.AuthorEmail, correctEmail) {
+			mismatchedUnpushed[c.Hash] = true
 		}
 	}
-
-	if fixable == 0 {
+	if len(mismatchedUnpushed) == 0 {
 		return 0, nil
 	}
 
-	// mismatched is ordered newest-first (from git log); find the oldest unpushed commit.
-	var oldestUnpushed string
-	for i := len(mismatched) - 1; i >= 0; i-- {
-		if !mismatched[i].IsPushed {
-			oldestUnpushed = mismatched[i].Hash
-			break
-		}
+	// Narrow target commits strictly to non-merge commits reachable from HEAD and NOT reachable from any remote ref.
+	var unpushedCmd *bytes.Buffer
+	out, revErr := HiddenCmd("git", "-C", repoPath, "rev-list", "--no-merges", "HEAD", "--not", "--remotes").Output()
+	_ = unpushedCmd
+	if revErr != nil {
+		return 0, fmt.Errorf("failed to compute unpushed commits: %w", revErr)
 	}
 
-	if oldestUnpushed == "" {
+	var targetHashes []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		h := strings.TrimSpace(line)
+		if h != "" && mismatchedUnpushed[h] {
+			targetHashes = append(targetHashes, h)
+		}
+	}
+	if len(targetHashes) == 0 {
 		return 0, nil
 	}
 
-	// Determine revision range safely (handle root commit which has no parent ^)
-	revRange := oldestUnpushed + "^..HEAD"
-	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", oldestUnpushed+"^").Run(); err != nil {
+	// oldestUnpushed is the last item in rev-list (newest-first) output
+	oldestTarget := targetHashes[len(targetHashes)-1]
+	revRange := oldestTarget + "^..HEAD"
+	if err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--verify", oldestTarget+"^").Run(); err != nil {
 		revRange = "HEAD"
 	}
 
@@ -115,13 +125,15 @@ func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int)
 		return 0, err
 	}
 
-	filterScript := `CUR_LOWER=$(printf '%s' "$GIT_AUTHOR_EMAIL" | tr '[:upper:]' '[:lower:]'); EXP_LOWER=$(printf '%s' "$GITM_EXPECTED_EMAIL" | tr '[:upper:]' '[:lower:]'); if [ "$CUR_LOWER" != "$EXP_LOWER" ]; then export GIT_AUTHOR_NAME="$GITM_EXPECTED_NAME"; export GIT_AUTHOR_EMAIL="$GITM_EXPECTED_EMAIL"; export GIT_COMMITTER_NAME="$GITM_EXPECTED_NAME"; export GIT_COMMITTER_EMAIL="$GITM_EXPECTED_EMAIL"; fi`
+	// Strictly allowlist ONLY explicit target commit hashes — immune to pushed or teammate commits inside merge ranges!
+	filterScript := `case " $GITM_TARGET_HASHES " in *" $GIT_COMMIT "*) export GIT_AUTHOR_NAME="$GITM_EXPECTED_NAME"; export GIT_AUTHOR_EMAIL="$GITM_EXPECTED_EMAIL"; export GIT_COMMITTER_NAME="$GITM_EXPECTED_NAME"; export GIT_COMMITTER_EMAIL="$GITM_EXPECTED_EMAIL";; esac`
 
 	cmd := HiddenCmd("git", "-C", repoPath, "filter-branch", "-f",
 		"--env-filter", filterScript,
 		revRange)
 	cmd.Env = append(os.Environ(),
 		"FILTER_BRANCH_SQUELCH_WARNING=1",
+		"GITM_TARGET_HASHES="+strings.Join(targetHashes, " "),
 		"GITM_EXPECTED_NAME="+correctName,
 		"GITM_EXPECTED_EMAIL="+correctEmail,
 	)
@@ -131,5 +143,5 @@ func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int)
 	}
 	cleanFilterBranchRefs(repoPath)
 
-	return fixable, nil
+	return len(targetHashes), nil
 }

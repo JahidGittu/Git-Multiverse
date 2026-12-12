@@ -38,17 +38,56 @@ func NewGitInterceptor(db *gorm.DB, cfg *config.Config) *GitInterceptor {
 	}
 }
 
-// InterceptCommand intercepts git commands and handles clone operations specially
+// NeedsDBForCommand reports whether args dispatch to clone or init after global Git options.
+func NeedsDBForCommand(args []string) bool {
+	sub, _ := parseLeadingGlobalGitFlags(args)
+	return sub == "clone" || sub == "init"
+}
+
+func parseLeadingGlobalGitFlags(args []string) (subcmd string, rest []string) {
+	globalValueFlags := map[string]bool{
+		"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
+		"--namespace": true, "--super-prefix": true, "--config-env": true,
+		"--exec-path": true, "--list-cmds": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" {
+			return "", nil
+		}
+		if strings.HasPrefix(arg, "-") {
+			if !strings.Contains(arg, "=") && globalValueFlags[arg] && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		return arg, args[i+1:]
+	}
+	return "", nil
+}
+
+// InterceptCommand intercepts git commands and handles clone/init operations safely.
 func (gi *GitInterceptor) InterceptCommand(args []string) error {
 	if len(args) == 0 {
 		return gi.passthroughCommand(nil)
 	}
 
-	switch args[0] {
+	subcmd, rest := parseLeadingGlobalGitFlags(args)
+	switch subcmd {
 	case "clone":
-		return gi.handleCloneCommand(args[1:])
+		for _, a := range rest {
+			if a == "--help" || a == "-h" {
+				return gi.passthroughCommand(args)
+			}
+		}
+		return gi.handleCloneCommand(rest)
 	case "init":
-		return gi.handleInitCommand(args[1:])
+		for _, a := range rest {
+			if a == "--help" || a == "-h" {
+				return gi.passthroughCommand(args)
+			}
+		}
+		return gi.handleInitCommand(args, rest)
 	default:
 		return gi.passthroughCommand(args)
 	}
@@ -63,6 +102,8 @@ func ParseCloneArgs(args []string) (repoURL string, targetPath string, otherArgs
 		"-u": true, "--upload-pack": true,
 		"--template": true,
 		"-c":         true, "--config": true,
+		"--config-env": true,
+		"--bundle-uri": true,
 		"-j": true, "--jobs": true,
 		"--depth":            true,
 		"--shallow-since":    true,
@@ -78,12 +119,10 @@ func ParseCloneArgs(args []string) (repoURL string, targetPath string, otherArgs
 		arg := args[i]
 		if !endOfFlags && arg == "--" {
 			endOfFlags = true
-			otherArgs = append(otherArgs, arg)
 			continue
 		}
 		if !endOfFlags && strings.HasPrefix(arg, "-") {
 			otherArgs = append(otherArgs, arg)
-			// `--flag=value` already contains its value inline.
 			if strings.Contains(arg, "=") {
 				continue
 			}
@@ -104,21 +143,64 @@ func ParseCloneArgs(args []string) (repoURL string, targetPath string, otherArgs
 	return repoURL, targetPath, otherArgs
 }
 
+func sanitizeCloneFlags(otherArgs []string) ([]string, error) {
+	blockedFlags := map[string]bool{
+		"-u": true, "--upload-pack": true, "--template": true, "--config-env": true,
+	}
+	var clean []string
+	for i := 0; i < len(otherArgs); i++ {
+		a := otherArgs[i]
+		low := strings.ToLower(a)
+		if low == "-c" || low == "--config" {
+			if i+1 >= len(otherArgs) {
+				return nil, fmt.Errorf("missing config value after %s", a)
+			}
+			kv := strings.ToLower(otherArgs[i+1])
+			if strings.HasPrefix(kv, "core.sshcommand=") ||
+				strings.HasPrefix(kv, "core.fsmonitor=") ||
+				strings.HasPrefix(kv, "credential.helper=") ||
+				strings.HasPrefix(kv, "core.hookspath=") ||
+				strings.HasPrefix(kv, "protocol.") {
+				return nil, fmt.Errorf("disallowed git config override during managed clone: %s", otherArgs[i+1])
+			}
+			clean = append(clean, a, otherArgs[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(low, "--config=") || strings.HasPrefix(low, "-c=") {
+			val := strings.SplitN(low, "=", 2)[1]
+			if strings.HasPrefix(val, "core.sshcommand=") ||
+				strings.HasPrefix(val, "core.fsmonitor=") ||
+				strings.HasPrefix(val, "credential.helper=") ||
+				strings.HasPrefix(val, "core.hookspath=") ||
+				strings.HasPrefix(val, "protocol.") {
+				return nil, fmt.Errorf("disallowed git config override during managed clone: %s", a)
+			}
+		}
+		flagName := strings.SplitN(low, "=", 2)[0]
+		if blockedFlags[flagName] {
+			return nil, fmt.Errorf("flag %s is blocked during managed clone for security", flagName)
+		}
+		clean = append(clean, a)
+	}
+	return clean, nil
+}
+
 // handleInitCommand handles the git init command
-func (gi *GitInterceptor) handleInitCommand(args []string) error {
-	// Execute actual git init first
-	err := gi.passthroughCommand(append([]string{"init"}, args...))
-	if err != nil {
+func (gi *GitInterceptor) handleInitCommand(fullArgs, initArgs []string) error {
+	if err := gi.passthroughCommand(fullArgs); err != nil {
 		return err
 	}
+	if gi.db == nil || gi.cfg == nil {
+		return nil
+	}
 
-	// Auto-configure if AutoPermissions is enabled
 	if gi.cfg.Features.AutoPermissions {
 		var defaultAccount models.Account
 		result := gi.db.Where("is_default = ? AND is_active = ?", true, true).First(&defaultAccount)
 		if result.Error == nil {
 			repoPath := ""
-			for _, arg := range args {
+			for _, arg := range initArgs {
 				if !strings.HasPrefix(arg, "-") {
 					repoPath = arg
 					break
@@ -141,34 +223,32 @@ func (gi *GitInterceptor) handleCloneCommand(args []string) error {
 	url, targetPath, otherArgs := ParseCloneArgs(args)
 
 	if url == "" {
-		return fmt.Errorf("url is required for git clone")
+		return gi.passthroughCommand(append([]string{"clone"}, args...))
+	}
+	if gi.db == nil {
+		return errors.New("GitMultiverse database unavailable for account detection")
 	}
 
-	// Detect which account should be used
 	account, pattern, confidence, err := gi.detectAccountInternal(url)
 	if err != nil {
 		return err
 	}
 
-	// Execute actual git clone with scoped credentials/SSH
 	err = gi.executeGitCloneForAccount(url, targetPath, otherArgs, account)
 	if err != nil {
 		return err
 	}
 
-	// Determine repository path
-	repoPath, err := gi.getRepoPath(url, targetPath)
+	repoPath, err := gi.getRepoPath(url, targetPath, otherArgs)
 	if err != nil {
 		return err
 	}
 
-	// Configure local git config
 	err = gi.configureGitRepo(repoPath, account)
 	if err != nil {
 		return err
 	}
 
-	// Log the clone operation
 	err = gi.logCloneOperation(account, url, pattern, confidence, repoPath)
 	if err != nil {
 		return err
@@ -179,7 +259,12 @@ func (gi *GitInterceptor) handleCloneCommand(args []string) error {
 
 // DetectAccount detects which account should be used for a given URL (exported version)
 func (gi *GitInterceptor) DetectAccount(url string) (*models.Account, *models.Pattern, float64, error) {
-	return gi.detectAccountInternal(url)
+	return gi.detectAccountInternalForUser(uuid.Nil, url)
+}
+
+// DetectAccountForUser detects which account belongs to userID should be used for a given URL.
+func (gi *GitInterceptor) DetectAccountForUser(userID uuid.UUID, url string) (*models.Account, *models.Pattern, float64, error) {
+	return gi.detectAccountInternalForUser(userID, url)
 }
 
 // DetectAccountStrict detects an account only when an explicit pattern/domain/org rule matches
@@ -188,6 +273,9 @@ func (gi *GitInterceptor) DetectAccountStrict(url string) (*models.Account, *mod
 	parsed := pkgGit.ParseURL(url)
 	if !parsed.IsValid {
 		return nil, nil, 0, fmt.Errorf("invalid git URL: %s", url)
+	}
+	if gi.db == nil {
+		return nil, nil, 0, errors.New("database unavailable")
 	}
 
 	var accounts []models.Account
@@ -204,9 +292,9 @@ func (gi *GitInterceptor) DetectAccountStrict(url string) (*models.Account, *mod
 		allPatterns = append(allPatterns, acc.Patterns...)
 	}
 
-	detector := detection.NewDetector(allPatterns, accounts)
-	res := detector.Detect(url)
-	if res.Account != nil {
+	det := detection.NewDetector(allPatterns, accounts)
+	res := det.Detect(url)
+	if res.Account != nil && res.Pattern != nil {
 		return res.Account, res.Pattern, res.Confidence, nil
 	}
 	return nil, nil, 0, nil
@@ -214,13 +302,24 @@ func (gi *GitInterceptor) DetectAccountStrict(url string) (*models.Account, *mod
 
 // detectAccountInternal uses unified pkg/git URL parsing and pkg/detection scoring.
 func (gi *GitInterceptor) detectAccountInternal(url string) (*models.Account, *models.Pattern, float64, error) {
+	return gi.detectAccountInternalForUser(uuid.Nil, url)
+}
+
+func (gi *GitInterceptor) detectAccountInternalForUser(userID uuid.UUID, url string) (*models.Account, *models.Pattern, float64, error) {
 	parsed := pkgGit.ParseURL(url)
 	if !parsed.IsValid {
 		return nil, nil, 0, fmt.Errorf("invalid git URL: %s", url)
 	}
 
+	if gi.db == nil {
+		return nil, nil, 0, errors.New("database unavailable")
+	}
 	var accounts []models.Account
-	result := gi.db.Preload("Patterns").Where("is_active = ?", true).Find(&accounts)
+	q := gi.db.Preload("Patterns").Where("is_active = ?", true)
+	if userID != uuid.Nil {
+		q = q.Where("user_id = ?", userID)
+	}
+	result := q.Find(&accounts)
 	if result.Error != nil {
 		return nil, nil, 0, result.Error
 	}
@@ -256,6 +355,13 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 		}
 		return fmt.Errorf("invalid repository URL: %s", url)
 	}
+	cleanOtherArgs, err := sanitizeCloneFlags(otherArgs)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(strings.TrimSpace(targetPath), "-") {
+		return fmt.Errorf("unsafe target clone path: %s", targetPath)
+	}
 	cmdArgs := []string{"clone"}
 	if account != nil {
 		safeName := safeProfileFilenameSlug(account.Name)
@@ -267,21 +373,21 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 			if account.Username != "" {
 				cmdArgs = append(cmdArgs, "-c", "credential.username="+account.Username)
 			}
-		} else if account.SSHKeyID != nil {
+		} else if account.SSHKeyID != nil && gi.db != nil {
 			var sshKey models.SSHKey
 			if gi.db.First(&sshKey, "id = ?", account.SSHKeyID).Error == nil && ValidateSSHKeyName(sshKey.Name) == nil {
 				if home, hErr := os.UserHomeDir(); hErr == nil {
-					keyFile := filepath.Join(home, ".ssh", sshKey.Name)
+					keyFile := filepath.Join(home, ".ssh", strings.TrimSpace(sshKey.Name))
 					if _, statErr := os.Stat(keyFile); statErr == nil {
-						sshCmd := fmt.Sprintf(`ssh -i "%s" -o IdentitiesOnly=yes`, filepath.ToSlash(keyFile))
+						sshCmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes", POSIXSingleQuote(filepath.ToSlash(keyFile)))
 						cmdArgs = append(cmdArgs, "-c", "core.sshCommand="+sshCmd)
 					}
 				}
 			}
 		}
 	}
-	cmdArgs = append(cmdArgs, otherArgs...)
-	cmdArgs = append(cmdArgs, "--", url)
+	cmdArgs = append(cmdArgs, cleanOtherArgs...)
+	cmdArgs = append(cmdArgs, "--", parsed.Original)
 	if targetPath != "" {
 		cmdArgs = append(cmdArgs, targetPath)
 	}
@@ -294,17 +400,34 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 	return cmd.Run()
 }
 
-// getRepoPath determines the repository path from URL and target path
-func (gi *GitInterceptor) getRepoPath(url, targetPath string) (string, error) {
+// getRepoPath determines the repository path from URL and target path.
+func (gi *GitInterceptor) getRepoPath(url, targetPath string, otherArgs ...[]string) (string, error) {
 	if targetPath != "" {
 		return filepath.Abs(targetPath)
 	}
 
+	isBareOrMirror := false
+	if len(otherArgs) > 0 {
+		for _, a := range otherArgs[0] {
+			if a == "--bare" || a == "--mirror" {
+				isBareOrMirror = true
+				break
+			}
+		}
+	}
+
 	parsed := pkgGit.ParseURL(url)
 	if parsed.IsValid && parsed.Repo != "" {
-		return filepath.Abs(parsed.Repo)
+		name := parsed.Repo
+		if isBareOrMirror && !strings.HasSuffix(name, ".git") {
+			name += ".git"
+		}
+		return filepath.Abs(name)
 	}
-	trimmed := strings.TrimSuffix(strings.TrimRight(url, "/"), ".git")
+	trimmed := strings.TrimRight(url, "/")
+	if !isBareOrMirror {
+		trimmed = strings.TrimSuffix(trimmed, ".git")
+	}
 	repoName := filepath.Base(trimmed)
 	return filepath.Abs(repoName)
 }
@@ -329,14 +452,14 @@ func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Acco
 			[]string{"config", "--local", "commit.gpgsign", "true"},
 		)
 	}
-	if account.SSHKeyID != nil {
+	if account.SSHKeyID != nil && gi.db != nil {
 		var sshKey models.SSHKey
 		if gi.db.First(&sshKey, "id = ?", account.SSHKeyID).Error == nil {
 			if ValidateSSHKeyName(sshKey.Name) == nil {
 				if home, hErr := os.UserHomeDir(); hErr == nil {
-					keyFile := filepath.Join(home, ".ssh", sshKey.Name)
+					keyFile := filepath.Join(home, ".ssh", strings.TrimSpace(sshKey.Name))
 					if _, statErr := os.Stat(keyFile); statErr == nil {
-						sshCmd := fmt.Sprintf(`ssh -i "%s" -o IdentitiesOnly=yes`, filepath.ToSlash(keyFile))
+						sshCmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes", POSIXSingleQuote(filepath.ToSlash(keyFile)))
 						commands = append(commands, []string{"config", "--local", "core.sshCommand", sshCmd})
 					}
 				}

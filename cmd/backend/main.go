@@ -75,7 +75,7 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	mux.HandleFunc(apiPrefix+"auth/login", h.Login)
 	mux.HandleFunc(apiPrefix+"auth/guest", h.CreateGuest)
 
-	// Protected routes (enforced via AuthMiddleware when APIKey is active)
+	// Protected routes (enforced via AuthMiddlewareWithDB)
 	protectedMux := http.NewServeMux()
 	protectedMux.HandleFunc(apiPrefix+"auth/logout", h.Logout)
 	protectedMux.HandleFunc(apiPrefix+"auth/refresh", h.RefreshToken)
@@ -84,7 +84,7 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	protectedMux.HandleFunc(apiPrefix+"patterns", h.PatternHandler)
 	protectedMux.HandleFunc(apiPrefix+"detect", h.DetectAccount)
 
-	mux.Handle(apiPrefix, middleware.AuthMiddleware(cfg)(protectedMux))
+	mux.Handle(apiPrefix, middleware.AuthMiddlewareWithDB(cfg, db)(protectedMux))
 
 	// Apply global middleware
 	handler := middleware.Chain(

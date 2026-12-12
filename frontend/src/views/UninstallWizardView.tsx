@@ -25,7 +25,7 @@ export default function UninstallWizardView() {
 
   const [progress, setProgress] = useState<UninstallProgress>({
     step: 0,
-    totalSteps: 7,
+    totalSteps: 6,
     message: 'Preparing to uninstall...',
     percent: 0,
     done: false,
@@ -68,7 +68,7 @@ export default function UninstallWizardView() {
     setStep(2);
     setProgress({
       step: 1,
-      totalSteps: 7,
+      totalSteps: 6,
       message: 'Starting GitMultiverse removal...',
       percent: 5,
       done: false,

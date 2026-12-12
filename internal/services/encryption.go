@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -66,23 +67,44 @@ func GenerateRandomSalt() ([]byte, error) {
 	return salt, nil
 }
 
-// ValidateSSHKeyName rejects empty, traversal, or path-separator SSH key names.
+var validSSHKeyNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+var reservedOpenSSHFilenames = map[string]bool{
+	"config":          true,
+	"authorized_keys": true,
+	"authorized_keys2": true,
+	"known_hosts":     true,
+	"known_hosts2":    true,
+	"rc":              true,
+	"environment":     true,
+	"allowed_signers": true,
+}
+
+// ValidateSSHKeyName enforces a strict safe SSH filename allowlist and blocks traversal/OpenSSH control files.
 func ValidateSSHKeyName(keyName string) error {
 	trimmed := strings.TrimSpace(keyName)
 	if trimmed == "" || trimmed == "." || trimmed == ".." {
 		return errors.New("SSH key name cannot be empty")
 	}
-	if strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, `/\:`+"\x00") {
-		return fmt.Errorf("invalid SSH key name %q: must be a filename without path separators", keyName)
+	if strings.HasPrefix(trimmed, ".") || strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, "..") {
+		return fmt.Errorf("invalid SSH key name %q: must not start with '.'/'-' or contain '..'", keyName)
+	}
+	if !validSSHKeyNameRe.MatchString(trimmed) {
+		return fmt.Errorf("invalid SSH key name %q: only letters, digits, '.', '_', and '-' are allowed", keyName)
+	}
+	low := strings.ToLower(trimmed)
+	if reservedOpenSSHFilenames[low] || strings.HasSuffix(low, ".pub") {
+		return fmt.Errorf("invalid SSH key name %q: reserved OpenSSH filename", keyName)
 	}
 	return nil
 }
 
-// WriteSSHKeyToDisk writes the private and public SSH key pair into ~/.ssh/ with safe permissions.
+// WriteSSHKeyToDisk writes the private and public SSH key pair into ~/.ssh/ safely without overwriting existing keys or symlinks.
 func WriteSSHKeyToDisk(keyName, privateKeyPEM, publicKey string) (string, error) {
 	if err := ValidateSSHKeyName(keyName); err != nil {
 		return "", err
 	}
+	trimmedName := strings.TrimSpace(keyName)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -91,19 +113,55 @@ func WriteSSHKeyToDisk(keyName, privateKeyPEM, publicKey string) (string, error)
 	if err := os.MkdirAll(sshDir, 0700); err != nil {
 		return "", fmt.Errorf("create ~/.ssh dir: %w", err)
 	}
-	privPath := filepath.Join(sshDir, strings.TrimSpace(keyName))
-	if absSSH, err1 := filepath.Abs(sshDir); err1 == nil {
-		if absPriv, err2 := filepath.Abs(privPath); err2 == nil && filepath.Dir(absPriv) != absSSH {
-			return "", errors.New("invalid SSH key destination outside ~/.ssh")
+	if info, lErr := os.Lstat(sshDir); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("refusing symlink ~/.ssh directory")
+	}
+	realSSHDir, rErr := filepath.EvalSymlinks(sshDir)
+	if rErr != nil {
+		realSSHDir = sshDir
+	}
+	privPath := filepath.Join(realSSHDir, trimmedName)
+	if filepath.Dir(filepath.Clean(privPath)) != filepath.Clean(realSSHDir) {
+		return "", errors.New("invalid SSH key destination outside ~/.ssh")
+	}
+	if info, lErr := os.Lstat(privPath); lErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to overwrite symlink at %s", privPath)
 		}
+		return "", fmt.Errorf("SSH private key %q already exists on disk", trimmedName)
+	} else if !os.IsNotExist(lErr) {
+		return "", fmt.Errorf("check private key path: %w", lErr)
 	}
 	pubPath := privPath + ".pub"
-	if err := os.WriteFile(privPath, []byte(privateKeyPEM), 0600); err != nil {
+	if info, lErr := os.Lstat(pubPath); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("refusing to overwrite symlink at %s", pubPath)
+	}
+	privFile, err := os.OpenFile(privPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
 		return "", fmt.Errorf("write private key: %w", err)
 	}
-	if err := os.WriteFile(pubPath, []byte(publicKey), 0644); err != nil {
+	if _, wErr := privFile.WriteString(privateKeyPEM); wErr != nil {
+		_ = privFile.Close()
+		return "", fmt.Errorf("write private key: %w", wErr)
+	}
+	if cErr := privFile.Close(); cErr != nil {
+		return "", fmt.Errorf("close private key: %w", cErr)
+	}
+	pubFile, err := os.OpenFile(pubPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		if os.IsExist(err) {
+			if wfErr := os.WriteFile(pubPath, []byte(publicKey), 0644); wfErr != nil {
+				return "", fmt.Errorf("write public key: %w", wfErr)
+			}
+			return privPath, nil
+		}
 		return "", fmt.Errorf("write public key: %w", err)
 	}
+	if _, wErr := pubFile.WriteString(publicKey); wErr != nil {
+		_ = pubFile.Close()
+		return "", fmt.Errorf("write public key: %w", wErr)
+	}
+	_ = pubFile.Close()
 	return privPath, nil
 }
 

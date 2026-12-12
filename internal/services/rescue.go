@@ -95,7 +95,7 @@ type RescueFixResult struct {
 
 var (
 	reDenied403 = regexp.MustCompile(`(?i)Permission to\s+([^\s]+)\s+denied to\s+([^\s\.]+)`)
-	reErr403    = regexp.MustCompile(`(?i)(?:error:\s*403|403\s+Forbidden|unable to access)`)
+	reErr403    = regexp.MustCompile(`(?i)(?:error:\s*403|403\s+Forbidden|requested URL returned error:\s*403)`)
 )
 
 // InspectRepoConfig runs Git config provenance inspection and transport auth diagnostics.
@@ -120,11 +120,14 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 		Issues:              []RescueDiagnosis{},
 	}
 
-	// Resolve git repository root if inside a repo
-	topCmd := HiddenCmd("git", "-C", absPath, "rev-parse", "--show-toplevel")
-	if topOut, err := topCmd.Output(); err == nil {
+	// Resolve git repository root if inside a repo (supports normal repos, worktrees, submodules, and bare repos)
+	if topOut, err := HiddenCmd("git", "-C", absPath, "rev-parse", "--show-toplevel").Output(); err == nil {
 		out.IsGitRepo = true
 		out.RepoPath = filepath.Clean(strings.TrimSpace(string(topOut)))
+		out.HooksInstalled = IsRepoHookInstalled(out.RepoPath)
+	} else if bareOut, bErr := HiddenCmd("git", "-C", absPath, "rev-parse", "--is-bare-repository").Output(); bErr == nil && strings.TrimSpace(string(bareOut)) == "true" {
+		out.IsGitRepo = true
+		out.RepoPath = filepath.Clean(absPath)
 		out.HooksInstalled = IsRepoHookInstalled(out.RepoPath)
 	}
 
@@ -149,8 +152,8 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	}
 	hasPATMap := HasPATMap(db, ctx, accountIDs)
 
-	// Parse full config waterfall via git config --show-origin --show-scope --list
-	cfgArgs := []string{"config", "--show-origin", "--show-scope", "--list"}
+	// Parse full config waterfall via NUL-delimited `git config --show-origin --show-scope --list -z`
+	cfgArgs := []string{"config", "--show-origin", "--show-scope", "--list", "-z"}
 	if out.IsGitRepo {
 		cfgArgs = append([]string{"-C", out.RepoPath}, cfgArgs...)
 	}
@@ -168,18 +171,29 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	out.EffectiveCredUsername = readGitConfigValue(dirForQuery, "credential.username")
 	out.UseHttpPath = strings.EqualFold(readGitConfigValue(dirForQuery, "credential.useHttpPath"), "true")
 
-	// Resolve ActiveAccount
-	nsName := strings.TrimPrefix(out.EffectiveNamespace, "gitmultiverse:")
+	// Resolve ActiveAccount cleanly: gitmultiverse.account -> credential.namespace slug -> email match
 	acctHint := readGitConfigValue(dirForQuery, "gitmultiverse.account")
-	if acctHint != "" {
-		nsName = acctHint
-	}
+	nsSlug := strings.TrimSpace(strings.TrimPrefix(out.EffectiveNamespace, "gitmultiverse:"))
 	for i := range accounts {
-		a := &accounts[i]
-		if (nsName != "" && strings.EqualFold(a.Name, nsName)) ||
-			(out.EffectiveEmail != "" && strings.EqualFold(a.Email, out.EffectiveEmail)) {
-			out.ActiveAccount = a.Name
+		if acctHint != "" && strings.EqualFold(accounts[i].Name, acctHint) {
+			out.ActiveAccount = accounts[i].Name
 			break
+		}
+	}
+	if out.ActiveAccount == "" && nsSlug != "" {
+		for i := range accounts {
+			if strings.EqualFold(accounts[i].Name, nsSlug) || strings.EqualFold(safeProfileFilenameSlug(accounts[i].Name), nsSlug) {
+				out.ActiveAccount = accounts[i].Name
+				break
+			}
+		}
+	}
+	if out.ActiveAccount == "" && out.EffectiveEmail != "" {
+		for i := range accounts {
+			if strings.EqualFold(accounts[i].Email, out.EffectiveEmail) {
+				out.ActiveAccount = accounts[i].Name
+				break
+			}
 		}
 	}
 
@@ -221,73 +235,117 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 }
 
 func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	var insteadOfRules []string
+	if raw == "" {
+		return
+	}
+	profDirSlash := strings.ToLower(filepath.ToSlash(getProfilesDir()))
 
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
+	type parsedItem struct {
+		scope  string
+		origin string
+		key    string
+		val    string
+	}
+	var rawItems []parsedItem
+	includeTargets := make(map[string]bool)
+
+	// Parse git config --show-origin --show-scope --list -z output:
+	// Git emits 3 NUL-terminated tokens per entry: <scope>\x00<origin>\x00<key>[\n<val>]\x00.
+	// Also keep a defensive fallback if a single NUL record contains tab-separated fields.
+	tokens := strings.Split(raw, "\x00")
+	for i := 0; i < len(tokens); {
+		if tokens[i] == "" {
+			i++
 			continue
 		}
-		// Format: <scope>\t<origin>\t<key>=<value>
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) < 3 {
-			continue
-		}
-		scope := strings.TrimSpace(parts[0])
-		origin := strings.TrimPrefix(strings.TrimSpace(parts[1]), "file:")
-		kv := strings.SplitN(parts[2], "=", 2)
-		key := kv[0]
-		val := ""
-		if len(kv) == 2 {
-			val = kv[1]
+		var scope, origin, keyVal string
+		if strings.Contains(tokens[i], "\t") && strings.IndexByte(tokens[i], '\t') < 24 {
+			parts := strings.SplitN(tokens[i], "\t", 3)
+			i++
+			if len(parts) < 3 {
+				continue
+			}
+			scope = strings.TrimSpace(parts[0])
+			origin = strings.TrimPrefix(strings.TrimSpace(parts[1]), "file:")
+			keyVal = parts[2]
+		} else if i+2 < len(tokens) {
+			scope = strings.TrimSpace(tokens[i])
+			origin = strings.TrimPrefix(strings.TrimSpace(tokens[i+1]), "file:")
+			keyVal = tokens[i+2]
+			i += 3
+		} else {
+			break
 		}
 
-		// Distinguish includeIf profile files inside global scope
-		effectiveScope := scope
-		if scope == "global" && strings.Contains(strings.ToLower(origin), "gitmultiverse") {
+		var key, val string
+		if nl := strings.IndexByte(keyVal, '\n'); nl >= 0 {
+			key = keyVal[:nl]
+			val = keyVal[nl+1:]
+		} else if eq := strings.IndexByte(keyVal, '='); eq >= 0 {
+			key = keyVal[:eq]
+			val = keyVal[eq+1:]
+		} else {
+			key = keyVal
+			val = "true"
+		}
+		key = strings.TrimSpace(key)
+		lk := strings.ToLower(key)
+		if strings.HasPrefix(lk, "includeif.") && strings.HasSuffix(lk, ".path") && val != "" {
+			normInc := strings.ToLower(filepath.ToSlash(filepath.Clean(val)))
+			if exp, err := expandHomePath(val); err == nil {
+				includeTargets[strings.ToLower(filepath.ToSlash(filepath.Clean(exp)))] = true
+			}
+			includeTargets[normInc] = true
+		}
+		rawItems = append(rawItems, parsedItem{scope: scope, origin: origin, key: key, val: val})
+	}
+
+	var orderedEntries []ConfigScopeEntry
+	for _, item := range rawItems {
+		effectiveScope := item.scope
+		normOrigin := strings.ToLower(filepath.ToSlash(filepath.Clean(item.origin)))
+		if item.scope == "global" && (includeTargets[normOrigin] || (profDirSlash != "" && strings.Contains(normOrigin, profDirSlash)) || strings.Contains(normOrigin, "/gitmultiverse/profiles/")) {
 			effectiveScope = "includeIf"
 		}
 
-		lowerKey := strings.ToLower(key)
-		switch {
-		case lowerKey == "user.name" || lowerKey == "user.email" ||
+		lowerKey := strings.ToLower(item.key)
+		if lowerKey == "user.name" || lowerKey == "user.email" ||
 			lowerKey == "credential.username" || lowerKey == "credential.namespace" ||
 			lowerKey == "credential.usehttppath" || lowerKey == "credential.helper" ||
-			lowerKey == "gitmultiverse.account" || strings.HasPrefix(lowerKey, "remote.origin.url") ||
-			strings.HasPrefix(lowerKey, "includeif.") || strings.Contains(lowerKey, ".insteadof"):
-			out.Waterfall = append(out.Waterfall, ConfigScopeEntry{
-				Key:    key,
-				Value:  val,
+			lowerKey == "core.sshcommand" || lowerKey == "user.signingkey" || lowerKey == "gpg.format" ||
+			lowerKey == "gitmultiverse.account" || (strings.HasPrefix(lowerKey, "remote.") && (strings.HasSuffix(lowerKey, ".url") || strings.HasSuffix(lowerKey, ".pushurl"))) ||
+			strings.HasPrefix(lowerKey, "includeif.") || strings.Contains(lowerKey, ".insteadof") || strings.Contains(lowerKey, ".pushinsteadof") {
+			orderedEntries = append(orderedEntries, ConfigScopeEntry{
+				Key:    item.key,
+				Value:  item.val,
 				Scope:  effectiveScope,
-				Origin: origin,
+				Origin: item.origin,
 			})
 		}
-
 		if lowerKey == "credential.helper" {
-			out.CredentialHelpers = append(out.CredentialHelpers, strings.TrimSpace(val))
-		}
-		if strings.HasPrefix(lowerKey, "url.") && strings.HasSuffix(lowerKey, ".insteadof") {
-			insteadOfRules = append(insteadOfRules, fmt.Sprintf("%s -> %s", val, strings.TrimSuffix(strings.TrimPrefix(key, "url."), ".insteadof")))
+			out.CredentialHelpers = append(out.CredentialHelpers, strings.TrimSpace(item.val))
 		}
 	}
 
-	// Mark overridden entries when both local and global/includeIf set the same user.* key
-	localKeys := make(map[string]string)
-	for _, entry := range out.Waterfall {
-		if entry.Scope == "local" {
-			localKeys[strings.ToLower(entry.Key)] = entry.Value
+	// Mark any earlier-precedence entry that gets overridden by the last/winning entry for that single-valued key
+	winningIdx := make(map[string]int)
+	for idx, e := range orderedEntries {
+		lk := strings.ToLower(e.Key)
+		if lk != "credential.helper" && !strings.HasPrefix(lk, "includeif.") {
+			winningIdx[lk] = idx
 		}
 	}
-	for i := range out.Waterfall {
-		e := &out.Waterfall[i]
-		if e.Scope != "local" {
-			if lv, ok := localKeys[strings.ToLower(e.Key)]; ok {
-				e.OverriddenBy = fmt.Sprintf("local (%s)", lv)
-			}
+	for idx := range orderedEntries {
+		lk := strings.ToLower(orderedEntries[idx].Key)
+		if win, ok := winningIdx[lk]; ok && idx < win {
+			orderedEntries[idx].OverriddenBy = fmt.Sprintf("%s (%s)", orderedEntries[win].Scope, orderedEntries[win].Value)
 		}
 	}
 
-	_ = insteadOfRules
+	// Emit highest precedence first (worktree -> local -> includeIf -> global -> system) for intuitive UI inspection
+	for i := len(orderedEntries) - 1; i >= 0; i-- {
+		out.Waterfall = append(out.Waterfall, orderedEntries[i])
+	}
 }
 
 func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Account) {
@@ -379,6 +437,13 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 }
 
 func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
+	// Submodules and linked worktrees have a .git file rather than a .git directory — never treat as wrong-folder init.
+	if info, err := os.Lstat(filepath.Join(repoRoot, ".git")); err == nil && !info.IsDir() {
+		return WrongFolderWarning{}
+	}
+	if superOut, err := HiddenCmd("git", "-C", repoRoot, "rev-parse", "--show-superproject-working-tree").Output(); err == nil && strings.TrimSpace(string(superOut)) != "" {
+		return WrongFolderWarning{}
+	}
 	base := strings.ToLower(filepath.Base(repoRoot))
 	assetDirs := map[string]bool{
 		"images": true, "img": true, "assets": true, "css": true, "styles": true,
@@ -387,6 +452,9 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	}
 	parent := filepath.Dir(repoRoot)
 	if parent == "" || parent == repoRoot {
+		return WrongFolderWarning{}
+	}
+	if _, err := ValidateSafeDirectoryPath(parent); err != nil {
 		return WrongFolderWarning{}
 	}
 	// Parent already has .git -> intentional submodule/nested repo? Do not flag.
@@ -486,7 +554,7 @@ func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT
 			}
 		}
 
-		if res := det.Detect(rawURL); res != nil && res.Account != nil {
+		if res := det.Detect(rawURL); res != nil && res.Account != nil && res.Pattern != nil {
 			ra.ExpectedAccount = res.Account.Name
 			ra.ExpectedEmail = res.Account.Email
 			if out.MatchedAccount == "" {
@@ -575,7 +643,7 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 			Severity:          "warning",
 			Title:             fmt.Sprintf("Wrong account: using %s on a %s repo", currentLabel, expectedAcct.Name),
 			RootCause:         fmt.Sprintf("Remote (%s) expects %s, not %s.", expectedOwnerLabel, expectedAcct.Name, currentLabel),
-			Explanation:       fmt.Sprintf("Switch this repo to %s <%s> so commits and logins match, or click Keep Current if this is a collaborator repo.", expectedAcct.Name, expectedAcct.Email),
+			Explanation:       fmt.Sprintf("Switch this repo to %s <%s> so commits and logins match, or click \"Keep %s\" if this is a collaborator repo.", expectedAcct.Name, expectedAcct.Email, currentLabel),
 			FixID:             "bind-account-https",
 			FixLabel:          "Switch to " + expectedAcct.Name,
 			FixCommand:        fmt.Sprintf("gitm use \"%s\"", expectedAcct.Name),
@@ -666,18 +734,28 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		if targetName == "" {
 			targetName = out.MatchedAccount
 		}
+		primaryRemote := "origin"
+		if len(out.Remotes) > 0 && out.Remotes[0].Name != "" {
+			primaryRemote = out.Remotes[0].Name
+		}
 		for _, a := range accounts {
 			if targetName != "" && strings.EqualFold(a.Name, targetName) && !hasPAT[a.ID] {
+				fixID := "switch-remote-ssh"
+				fixLabel := "Switch Remote to SSH"
+				if a.SSHKey == nil && a.SSHKeyID == nil {
+					fixID = "bind-account-https"
+					fixLabel = "Import/Bind Account"
+				}
 				out.Issues = append(out.Issues, RescueDiagnosis{
 					ID:          "missing-pat-for-https",
 					Severity:    "warning",
 					Title:       fmt.Sprintf("No access token saved for '%s'", a.Name),
 					RootCause:   "Separate push logins are on, but no access token is saved for this account.",
 					Explanation: "Save an Access Token in Accounts & Logins, or switch this remote to SSH.",
-					FixID:       "switch-remote-ssh",
-					FixLabel:    "Switch Remote to SSH",
+					FixID:       fixID,
+					FixLabel:    fixLabel,
 					FixCommand:  fmt.Sprintf("gitm account credential set %s  (or switch remote to SSH)", a.Name),
-					Params:      map[string]string{"account": a.Name},
+					Params:      map[string]string{"account": a.Name, "remote": primaryRemote},
 				})
 				return
 			}
@@ -701,8 +779,12 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 }
 
 func probeOSCredentialTargets() []string {
+	if os.Getenv("GITM_SKIP_OS_CRED_SCAN") == "1" {
+		return nil
+	}
 	var targets []string
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		out, err := HiddenCmd("cmdkey", "/list").Output()
 		if err != nil {
 			return targets
@@ -710,19 +792,29 @@ func probeOSCredentialTargets() []string {
 		for _, line := range strings.Split(string(out), "\n") {
 			lower := strings.ToLower(line)
 			if strings.Contains(lower, "target:") &&
-				(strings.Contains(lower, "github.com") || strings.Contains(lower, "gitlab.com") || strings.Contains(lower, "bitbucket.org")) {
+				(strings.Contains(lower, "github.com") || strings.Contains(lower, "gitlab") || strings.Contains(lower, "bitbucket.org") || strings.Contains(lower, "dev.azure.com") || strings.Contains(lower, "git:https://")) {
 				idx := strings.IndexByte(line, ':')
 				if idx >= 0 {
 					t := strings.TrimSpace(line[idx+1:])
-					// Trim Windows cmdkey label prefix like "LegacyGeneric:target=git:https://github.com"
 					if eq := strings.Index(strings.ToLower(t), "target="); eq >= 0 {
 						t = strings.TrimSpace(t[eq+7:])
 					}
-					// Never mark GitHub CLI (`gh`) auth targets as conflicting Git helpers (deleting them signs users out of gh)
 					if t != "" && !strings.HasPrefix(strings.ToLower(t), "gh:") {
 						targets = append(targets, t)
 					}
 				}
+			}
+		}
+	case "darwin":
+		for _, host := range []string{"github.com", "gitlab.com", "bitbucket.org"} {
+			if err := HiddenCmd("security", "find-internet-password", "-s", host).Run(); err == nil {
+				targets = append(targets, "keychain:"+host)
+			}
+		}
+	default:
+		if home, err := os.UserHomeDir(); err == nil {
+			if raw, rErr := os.ReadFile(filepath.Join(home, ".git-credentials")); rErr == nil && strings.TrimSpace(string(raw)) != "" {
+				targets = append(targets, "~/.git-credentials")
 			}
 		}
 	}
@@ -871,9 +963,7 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			Severity:    "warning",
 			Title:       "Remote branch has newer commits — pull changes before pushing",
 			RootCause:   "Someone else (or another device) pushed commits to this branch that you do not have locally yet.",
-			Explanation: "This is not a login error. Run 'git pull --rebase' cleanly first to sync remote commits, then push again.",
-			FixID:       "bind-account-https",
-			FixLabel:    "Verify Repo Login & Sync",
+			Explanation: "This is not an account login error. Run 'git pull --rebase' first to integrate remote commits, then push again.",
 			FixCommand:  "git pull --rebase && git push",
 		}}, insp.Issues...)
 	}
@@ -885,8 +975,6 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			Title:       "Server unreachable — network, DNS, or proxy connection failed",
 			RootCause:   "Git could not connect to the remote host over your internet connection.",
 			Explanation: "Check Wi-Fi, VPN, firewall, or proxy settings and verify the remote host domain name.",
-			FixID:       "enable-gitm-credential",
-			FixLabel:    "Verify Auth Config",
 			FixCommand:  "gitm doctor",
 		}}, insp.Issues...)
 	}
@@ -1018,13 +1106,13 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 			}
 		}
 		forceHelper := params != nil && params["forceHelper"] == "true"
+		if params != nil && params["clearCached"] == "true" {
+			clearGitCredentialsForAccount("", "", "")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
+		}
 		if hasTokenNow || forceHelper {
 			if err := fixGitCredentialHelper(); err == nil {
 				res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
-			}
-			if params != nil && params["clearCached"] == "true" {
-				clearGitCredentialsForAccount("", "", "")
-				res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
 			}
 		}
 		if forceHelper && !hasTokenNow {
@@ -1141,25 +1229,32 @@ func MoveRepoRootUp(repoPath string) (string, error) {
 	if repoPath == "" {
 		return "", fmt.Errorf("repository path is required")
 	}
-	absPath, err := filepath.Abs(repoPath)
+	absPath, err := expandHomePath(repoPath)
 	if err != nil {
 		return "", err
 	}
 	srcGit := filepath.Join(absPath, ".git")
-	st, err := os.Stat(srcGit)
-	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("no .git directory found inside %s", absPath)
+	st, err := os.Lstat(srcGit)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("no valid .git directory found inside %s", absPath)
 	}
 	parent := filepath.Dir(absPath)
 	if parent == "" || parent == absPath {
 		return "", fmt.Errorf("repository %s is already at filesystem root", absPath)
 	}
-	dstGit := filepath.Join(parent, ".git")
-	if _, err := os.Stat(dstGit); err == nil {
-		return "", fmt.Errorf("parent directory %s already contains a .git directory", parent)
+	safeParent, err := ValidateSafeDirectoryPath(parent)
+	if err != nil {
+		return "", fmt.Errorf("unsafe destination parent directory: %w", err)
+	}
+	if super, sErr := HiddenCmd("git", "-C", safeParent, "rev-parse", "--git-dir").Output(); sErr == nil && strings.TrimSpace(string(super)) != "" {
+		return "", fmt.Errorf("parent directory %s is already tracked inside a Git repository", safeParent)
+	}
+	dstGit := filepath.Join(safeParent, ".git")
+	if _, err := os.Lstat(dstGit); err == nil {
+		return "", fmt.Errorf("parent directory %s already contains a .git entry", safeParent)
 	}
 	if err := os.Rename(srcGit, dstGit); err != nil {
-		return "", fmt.Errorf("move .git up to %s: %w", parent, err)
+		return "", fmt.Errorf("move .git up to %s: %w", safeParent, err)
 	}
-	return parent, nil
+	return safeParent, nil
 }

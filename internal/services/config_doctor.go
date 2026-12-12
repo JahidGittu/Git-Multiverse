@@ -67,27 +67,29 @@ func FixDiagnostic(db *gorm.DB, ctx context.Context, name string) error {
 
 func checkGitInstalled() Diagnostic {
 	d := Diagnostic{Name: "git-installed", Severity: "critical"}
-	if _, err := exec.LookPath("git"); err != nil {
-		d.Status = "fail"
-		d.Message = "Git is not installed or not in PATH"
-		return d
+	for _, p := range gitExePaths() {
+		if _, err := exec.LookPath(p); err == nil {
+			d.Status = "pass"
+			d.Message = "Git is installed and available"
+			return d
+		}
 	}
-	d.Status = "pass"
-	d.Message = "Git is installed and available"
+	d.Status = "fail"
+	d.Message = "Git is not installed or not in PATH"
 	return d
 }
 
 func checkGitVersion() Diagnostic {
 	d := Diagnostic{Name: "git-version", Severity: "warning"}
-	out, err := HiddenCmd("git", "--version").Output()
-	if err != nil {
-		d.Status = "fail"
-		d.Message = "Could not determine Git version"
-		return d
+	for _, p := range gitExePaths() {
+		if out, err := HiddenCmd(p, "--version").Output(); err == nil {
+			d.Status = "pass"
+			d.Message = strings.TrimSpace(string(out))
+			return d
+		}
 	}
-	version := strings.TrimSpace(string(out))
-	d.Status = "pass"
-	d.Message = version
+	d.Status = "fail"
+	d.Message = "Could not determine Git version"
 	return d
 }
 
@@ -122,16 +124,31 @@ func checkSSHDirectory() Diagnostic {
 func checkSSHAgent() Diagnostic {
 	d := Diagnostic{Name: "ssh-agent", Severity: "info"}
 	if runtime.GOOS == "windows" {
-		out, err := HiddenCmd("powershell", "-NoProfile", "-Command", "(Get-Service ssh-agent -ErrorAction SilentlyContinue).Status").Output()
+		if os.Getenv("SSH_AUTH_SOCK") != "" {
+			d.Status = "pass"
+			d.Message = "SSH agent socket is active"
+			return d
+		}
+		psExe := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if os.Getenv("SystemRoot") == "" {
+			psExe = "powershell"
+		}
+		out, err := HiddenCmd(psExe, "-NoProfile", "-Command", "(Get-Service ssh-agent -ErrorAction SilentlyContinue).Status").Output()
 		if err != nil || strings.TrimSpace(string(out)) != "Running" {
 			d.Status = "warn"
 			d.Message = "Windows SSH Agent service is turned off (optional — HTTPS tokens and saved SSH keys still work)"
 			return d
 		}
 	} else {
-		if os.Getenv("SSH_AUTH_SOCK") == "" {
+		sock := os.Getenv("SSH_AUTH_SOCK")
+		if sock == "" {
 			d.Status = "warn"
 			d.Message = "SSH_AUTH_SOCK is not set"
+			return d
+		}
+		if _, err := os.Stat(sock); err != nil {
+			d.Status = "warn"
+			d.Message = "SSH_AUTH_SOCK socket is unreachable: " + sock
 			return d
 		}
 	}
@@ -215,6 +232,28 @@ func checkAccountsConfigured(db *gorm.DB, ctx context.Context) Diagnostic {
 	return d
 }
 
+func isPrivateSSHKeyFile(sshDir, name string) bool {
+	if name == "" || strings.HasSuffix(name, ".pub") {
+		return false
+	}
+	ignored := map[string]bool{
+		"known_hosts": true, "known_hosts.old": true, "config": true,
+		"authorized_keys": true, "authorized_keys2": true,
+		"allowed_signers": true, ".ds_store": true,
+	}
+	if ignored[strings.ToLower(name)] {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(sshDir, name+".pub")); err == nil {
+		return true
+	}
+	head, err := os.ReadFile(filepath.Join(sshDir, name))
+	if err == nil && strings.Contains(string(head), "PRIVATE KEY") {
+		return true
+	}
+	return false
+}
+
 func checkSSHKeyPermissions() Diagnostic {
 	d := Diagnostic{Name: "ssh-key-permissions", Severity: "warning", CanAutoFix: true}
 	if runtime.GOOS == "windows" {
@@ -239,13 +278,16 @@ func checkSSHKeyPermissions() Diagnostic {
 	entries, _ := os.ReadDir(sshDir)
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".pub") || name == "known_hosts" || name == "config" || name == "authorized_keys" {
+		if !isPrivateSSHKeyFile(sshDir, name) {
 			continue
 		}
-		if st, err := entry.Info(); err == nil && st.Mode().Perm() != 0600 {
-			d.Status = "warn"
-			d.Message = fmt.Sprintf("Private key %s has permissions %o, should be 0600", name, st.Mode().Perm())
-			return d
+		if st, err := os.Stat(filepath.Join(sshDir, name)); err == nil && !st.IsDir() {
+			perm := st.Mode().Perm()
+			if perm&0177 != 0 {
+				d.Status = "warn"
+				d.Message = fmt.Sprintf("Private key %s has permissions %o, should be 0600 or 0400", name, perm)
+				return d
+			}
 		}
 	}
 
@@ -326,10 +368,24 @@ func resolveGitmBinDir() (string, error) {
 	if exe, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "bin"))
 	}
-	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		candidates = append(candidates, filepath.Join(localApp, "GitMultiverse", "bin"))
+	if runtime.GOOS == "windows" {
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			candidates = append(candidates, filepath.Join(localApp, "GitMultiverse", "bin"))
+		}
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			candidates = append(candidates, filepath.Join(pf, "GitMultiverse", "bin"))
+		} else {
+			candidates = append(candidates, `C:\Program Files\GitMultiverse\bin`)
+		}
+	} else {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "share", "gitmultiverse", "bin"),
+				filepath.Join(home, ".local", "bin"),
+			)
+		}
+		candidates = append(candidates, "/opt/homebrew/bin", "/usr/local/bin")
 	}
-	candidates = append(candidates, `C:\Program Files\GitMultiverse\bin`)
 	if wd, err := os.Getwd(); err == nil {
 		candidates = append(candidates, filepath.Join(wd, "bin"))
 	}
@@ -352,15 +408,66 @@ func fixCLIInPath() error {
 		return err
 	}
 	if runtime.GOOS != "windows" {
-		return fmt.Errorf("add %s to your shell PATH (e.g. ~/.bashrc or ~/.zshrc)", binDir)
+		home, hErr := os.UserHomeDir()
+		if hErr != nil {
+			return fmt.Errorf("add %s to your shell PATH", binDir)
+		}
+		shell := strings.ToLower(os.Getenv("SHELL"))
+		targets := []string{".zshrc", ".bashrc", ".profile"}
+		if strings.Contains(shell, "zsh") {
+			targets = []string{".zshrc", ".zprofile"}
+		} else if strings.Contains(shell, "bash") {
+			targets = []string{".bashrc", ".bash_profile", ".profile"}
+		}
+		quotedLine := fmt.Sprintf("\nexport PATH=\"%s:$PATH\" # GitMultiverse\n", strings.ReplaceAll(binDir, `"`, `\"`))
+		wrote := false
+		for _, rc := range targets {
+			rcPath := filepath.Join(home, rc)
+			data, rErr := os.ReadFile(rcPath)
+			if rErr == nil {
+				if strings.Contains(string(data), binDir) || strings.Contains(string(data), "# GitMultiverse") {
+					wrote = true
+					continue
+				}
+				if f, oErr := os.OpenFile(rcPath, os.O_APPEND|os.O_WRONLY, 0644); oErr == nil {
+					_, _ = f.WriteString(quotedLine)
+					_ = f.Close()
+					wrote = true
+				}
+			}
+		}
+		if !wrote && len(targets) > 0 {
+			rcPath := filepath.Join(home, targets[0])
+			if f, oErr := os.OpenFile(rcPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); oErr == nil {
+				_, _ = f.WriteString(quotedLine)
+				_ = f.Close()
+				wrote = true
+			}
+		}
+		if !wrote {
+			return fmt.Errorf("add %s to your shell PATH (~/.zshrc or ~/.bashrc)", binDir)
+		}
+		_ = os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+binDir)
+		return nil
 	}
-	script := `$target = ($env:GITM_ADD_PATH).TrimEnd('\'); $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); $parts = @(); if ($cur) { $parts = $cur -split ';' | ForEach-Object { $_.TrimEnd('\') } | Where-Object { $_ } }; if ([string]::IsNullOrEmpty($cur)) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', $target, [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($parts -notcontains $target) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', "$target;$cur", [Microsoft.Win32.RegistryValueKind]::ExpandString) }`
-	cmd := HiddenCmd("powershell", "-NoProfile", "-Command", script)
+	// Preserve REG_EXPAND_SZ tokens using DoNotExpandEnvironmentNames and append user binDir safely via env var.
+	script := `$target = ($env:GITM_ADD_PATH).TrimEnd('\'); ` +
+		`$regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); ` +
+		`if (-not $regKey) { $regKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }; ` +
+		`$cur = $regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); ` +
+		`$parts = @(); if ($cur) { $parts = ($cur -split ';') | ForEach-Object { $_.TrimEnd('\') } | Where-Object { $_ } }; ` +
+		`if ([string]::IsNullOrEmpty($cur)) { $regKey.SetValue('Path', $target, [Microsoft.Win32.RegistryValueKind]::ExpandString) } ` +
+		`elseif ($parts -notcontains $target) { $regKey.SetValue('Path', ($cur.TrimEnd(';') + ';' + $target), [Microsoft.Win32.RegistryValueKind]::ExpandString) }`
+	psExe := "powershell"
+	if sr := os.Getenv("SystemRoot"); sr != "" {
+		psExe = filepath.Join(sr, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	}
+	cmd := HiddenCmd(psExe, "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.Env = append(os.Environ(), "GITM_ADD_PATH="+binDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to update User PATH: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
-	_ = os.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_ = os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+binDir)
 	return nil
 }
 
@@ -405,7 +512,7 @@ func fixSSHKeyPermissions() error {
 	entries, _ := os.ReadDir(sshDir)
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".pub") || name == "known_hosts" || name == "config" || name == "authorized_keys" {
+		if !isPrivateSSHKeyFile(sshDir, name) {
 			continue
 		}
 		_ = os.Chmod(filepath.Join(sshDir, name), 0600)
@@ -414,16 +521,15 @@ func fixSSHKeyPermissions() error {
 }
 
 func fixGitCredentialHelper() error {
-	// Reset system credential.helper chain first with empty string ("") so system GCM (e.g. C:\Program Files\Git\etc\gitconfig manager)
-	// never preempts !gitm credential on Windows, then attach !gitm credential and enable per-repo useHttpPath.
-	_ = HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper").Run()
-	if out, err := HiddenCmd("git", "config", "--global", "--add", "credential.helper", "").CombinedOutput(); err != nil {
+	gitBin := resolveRealGitBinary()
+	_ = HiddenCmd(gitBin, "config", "--global", "--unset-all", "credential.helper").Run()
+	if out, err := HiddenCmd(gitBin, "config", "--global", "--add", "credential.helper", "").CombinedOutput(); err != nil {
 		return fmt.Errorf("reset credential.helper: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
-	if out, err := HiddenCmd("git", "config", "--global", "--add", "credential.helper", "!gitm credential").CombinedOutput(); err != nil {
+	if out, err := HiddenCmd(gitBin, "config", "--global", "--add", "credential.helper", "!gitm credential").CombinedOutput(); err != nil {
 		return fmt.Errorf("set credential.helper: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
-	if out, err := HiddenCmd("git", "config", "--global", "credential.useHttpPath", "true").CombinedOutput(); err != nil {
+	if out, err := HiddenCmd(gitBin, "config", "--global", "credential.useHttpPath", "true").CombinedOutput(); err != nil {
 		return fmt.Errorf("set credential.useHttpPath: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil

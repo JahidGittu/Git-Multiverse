@@ -80,10 +80,13 @@ Test-Step "gitm rule list" {
     $out = (& $gitm rule list 2>&1) | Out-String
     if ($out -notmatch "gitmultiverse-e2e-rule|test-e2e") { throw "rule not found in list" }
 }
+Test-Step "gitm rule prune --dry-run" { & $gitm rule prune --dry-run 2>&1 | Out-Null }
 Test-Step "gitm rule remove" {
     $testDir = Join-Path $env:TEMP "gitmultiverse-e2e-rule"
     & $gitm rule remove --dir $testDir 2>&1 | Out-Null
 }
+Test-Step "gitm pattern --help" { & $gitm pattern --help 2>&1 | Out-Null }
+Test-Step "gitm update --help" { & $gitm update --help 2>&1 | Out-Null }
 
 # --- Backup & Restore ---
 $backupFile = Join-Path $env:TEMP "gitmultiverse-e2e-backup.json"

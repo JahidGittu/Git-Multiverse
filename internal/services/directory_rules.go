@@ -43,7 +43,13 @@ func expandHomePath(p string) (string, error) {
 }
 
 func formatGitDirPattern(absDir string) string {
+	// Resolve symlinks/junctions when the folder already exists on disk so Git's gitdir matches real paths.
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil && resolved != "" {
+		absDir = resolved
+	}
 	gitdir := filepath.ToSlash(absDir)
+	// Escape Git wildmatch metacharacters (* ? [ ]) inside folder names
+	gitdir = strings.NewReplacer("[", `\[`, "]", `\]`, "*", `\*`, "?", `\?`).Replace(gitdir)
 	if !strings.HasSuffix(gitdir, "/") {
 		gitdir += "/"
 	}
@@ -85,8 +91,11 @@ func sanitizeGitConfigLineVal(s string) string {
 
 func safeProfileFilenameSlug(accountName string) string {
 	s := sanitizeGitConfigLineVal(accountName)
-	s = strings.NewReplacer(" ", "_", "/", "_", `\`, "_", "..", "_", ":", "_").Replace(s)
-	s = strings.Trim(s, "._")
+	s = strings.NewReplacer(
+		" ", "_", "/", "_", `\`, "_", "..", "_", ":", "_",
+		"<", "_", ">", "_", `"`, "_", "|", "_", "?", "_", "*", "_",
+	).Replace(s)
+	s = strings.Trim(s, "._-")
 	if s == "" {
 		return "default"
 	}
@@ -94,7 +103,7 @@ func safeProfileFilenameSlug(accountName string) string {
 }
 
 func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKeyName string) error {
-	absDir, err := expandHomePath(dir)
+	absDir, err := ValidateSafeDirectoryPath(dir)
 	if err != nil {
 		return fmt.Errorf("invalid directory: %w", err)
 	}
@@ -108,6 +117,7 @@ func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKe
 	profilePath := filepath.Join(profilesDir, safeName+".gitconfig")
 	slashProfilePath := filepath.ToSlash(profilePath)
 
+	cleanAcct := sanitizeGitConfigLineVal(accountName)
 	cleanEmail := sanitizeGitConfigLineVal(email)
 	cleanAuthor := sanitizeGitConfigLineVal(authorName)
 	cleanCredUser := sanitizeGitConfigLineVal(credUsername)
@@ -116,15 +126,20 @@ func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKe
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "[user]\n\tname = %s\n\temail = %s\n", cleanAuthor, cleanEmail)
+	fmt.Fprintf(&b, "[user]\n\tname = %s\n\temail = %s\n", EscapeGitConfigValue(cleanAuthor), EscapeGitConfigValue(cleanEmail))
+	if cleanAcct != "" {
+		fmt.Fprintf(&b, "[gitmultiverse]\n\taccount = %s\n", EscapeGitConfigValue(cleanAcct))
+	}
 	if cleanCredUser != "" {
-		fmt.Fprintf(&b, "[credential]\n\tnamespace = gitmultiverse:%s\n\tusername = %s\n", safeName, cleanCredUser)
+		fmt.Fprintf(&b, "[credential]\n\tnamespace = %s\n\tusername = %s\n",
+			EscapeGitConfigValue("gitmultiverse:"+safeName), EscapeGitConfigValue(cleanCredUser))
 	}
 	if sshKeyName != "" && ValidateSSHKeyName(sshKeyName) == nil {
 		if home, hErr := os.UserHomeDir(); hErr == nil {
-			keyPath := filepath.ToSlash(filepath.Join(home, ".ssh", sshKeyName))
+			keyPath := filepath.ToSlash(filepath.Join(home, ".ssh", strings.TrimSpace(sshKeyName)))
 			if _, statErr := os.Stat(filepath.FromSlash(keyPath)); statErr == nil {
-				fmt.Fprintf(&b, "[core]\n\tsshCommand = ssh -i \"%s\" -o IdentitiesOnly=yes\n", keyPath)
+				sshCmd := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes", POSIXSingleQuote(keyPath))
+				fmt.Fprintf(&b, "[core]\n\tsshCommand = %s\n", EscapeGitConfigValue(sshCmd))
 			}
 		}
 	}
@@ -142,21 +157,63 @@ func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKe
 	return nil
 }
 
+func isPathInsideProfilesDir(candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if strings.HasPrefix(candidate, "~/") || strings.HasPrefix(candidate, `~\`) {
+		if exp, err := expandHomePath(candidate); err == nil {
+			candidate = exp
+		}
+	}
+	absCand, err := filepath.Abs(filepath.FromSlash(candidate))
+	if err != nil {
+		return false
+	}
+	if rc, rErr := filepath.EvalSymlinks(absCand); rErr == nil {
+		absCand = rc
+	}
+	profDir := getProfilesDir()
+	absProf, err := filepath.Abs(profDir)
+	if err != nil {
+		return false
+	}
+	if rp, rErr := filepath.EvalSymlinks(absProf); rErr == nil {
+		absProf = rp
+	}
+	rel, err := filepath.Rel(absProf, absCand)
+	if err != nil {
+		return false
+	}
+	return rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
+}
+
 // RemoveDirectoryRule removes an includeIf block (both gitdir: and gitdir/i:, case-insensitively on Windows drive letters)
-// from global .gitconfig and deletes any exclusive managed profile file.
+// from global .gitconfig and deletes any exclusive managed profile file strictly inside profilesDir.
 func RemoveDirectoryRule(dir string) error {
+	trimmedRaw := strings.TrimSpace(dir)
 	absDir, err := expandHomePath(dir)
 	if err != nil {
 		return fmt.Errorf("invalid directory: %w", err)
 	}
 
 	gitdir := formatGitDirPattern(absDir)
+	rawGitdir := filepath.ToSlash(trimmedRaw)
+	if rawGitdir != "" && !strings.HasSuffix(rawGitdir, "/") {
+		rawGitdir += "/"
+	}
 	keys := []string{
 		fmt.Sprintf("includeIf.gitdir/i:%s.path", gitdir),
 		fmt.Sprintf("includeIf.gitdir:%s.path", gitdir),
 	}
+	if rawGitdir != "" {
+		keys = append(keys,
+			fmt.Sprintf("includeIf.gitdir/i:%s.path", rawGitdir),
+			fmt.Sprintf("includeIf.gitdir:%s.path", rawGitdir),
+		)
+	}
 
-	// Also locate case-variant keys in global gitconfig (e.g. c:/... vs C:/...)
+	// Also locate case-variant keys in global gitconfig (e.g. c:/... vs C:/...) via -z NUL output
 	if listOut, lErr := HiddenCmd("git", "config", "--global", "--list", "-z").Output(); lErr == nil {
 		for _, rec := range strings.Split(string(listOut), "\x00") {
 			parts := strings.SplitN(rec, "\n", 2)
@@ -167,14 +224,15 @@ func RemoveDirectoryRule(dir string) error {
 			lk := strings.ToLower(k)
 			if (strings.HasPrefix(lk, "includeif.gitdir/i:") || strings.HasPrefix(lk, "includeif.gitdir:")) && strings.HasSuffix(lk, ".path") {
 				cleanRuleDir := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(lk, "includeif.gitdir/i:"), "includeif.gitdir:"), ".path")
-				if strings.EqualFold(strings.TrimSuffix(cleanRuleDir, "/"), strings.TrimSuffix(gitdir, "/")) {
+				match := strings.EqualFold(strings.TrimSuffix(cleanRuleDir, "/"), strings.TrimSuffix(gitdir, "/")) ||
+					(rawGitdir != "" && strings.EqualFold(strings.TrimSuffix(cleanRuleDir, "/"), strings.TrimSuffix(rawGitdir, "/")))
+				if match {
 					keys = append(keys, k)
 				}
 			}
 		}
 	}
 
-	var removedAny bool
 	var profilePaths []string
 	seenKeys := make(map[string]bool)
 	for _, includeKey := range keys {
@@ -185,50 +243,71 @@ func RemoveDirectoryRule(dir string) error {
 		pathOut, err := HiddenCmd("git", "config", "--global", "--get", includeKey).Output()
 		if err == nil {
 			p := strings.TrimSpace(string(pathOut))
-			if p != "" {
+			if p != "" && isPathInsideProfilesDir(p) {
 				profilePaths = append(profilePaths, p)
 			}
-			if unsetOut, unsetErr := HiddenCmd("git", "config", "--global", "--unset-all", includeKey).CombinedOutput(); unsetErr == nil {
-				removedAny = true
-			} else {
+			if unsetOut, unsetErr := HiddenCmd("git", "config", "--global", "--unset-all", includeKey).CombinedOutput(); unsetErr != nil {
 				return fmt.Errorf("failed to unset %s: %s (%w)", includeKey, strings.TrimSpace(string(unsetOut)), unsetErr)
 			}
 		}
 	}
 
-	// Only delete profile .gitconfig files if no other includeIf still references them.
+	// Only delete managed profile files inside profilesDir if no other include.*/includeIf.* references them.
 	if len(profilePaths) > 0 {
-		remaining, _ := ListDirectoryRules()
 		inUse := make(map[string]bool)
-		for _, r := range remaining {
-			inUse[filepath.ToSlash(filepath.Clean(r.ProfilePath))] = true
+		if remOut, rErr := HiddenCmd("git", "config", "--global", "--list", "-z").Output(); rErr == nil {
+			for _, rec := range strings.Split(string(remOut), "\x00") {
+				parts := strings.SplitN(rec, "\n", 2)
+				if len(parts) != 2 {
+					continue
+				}
+				lk := strings.ToLower(strings.TrimSpace(parts[0]))
+				if strings.HasPrefix(lk, "include.") || (strings.HasPrefix(lk, "includeif.") && strings.HasSuffix(lk, ".path")) {
+					v := strings.TrimSpace(parts[1])
+					if exp, eErr := expandHomePath(v); eErr == nil {
+						inUse[strings.ToLower(filepath.ToSlash(filepath.Clean(exp)))] = true
+					}
+					inUse[strings.ToLower(filepath.ToSlash(filepath.Clean(v)))] = true
+				}
+			}
 		}
 		for _, p := range profilePaths {
-			norm := filepath.ToSlash(filepath.Clean(p))
-			if !inUse[norm] {
+			if !isPathInsideProfilesDir(p) {
+				continue
+			}
+			norm := strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
+			expNorm := norm
+			if exp, eErr := expandHomePath(p); eErr == nil {
+				expNorm = strings.ToLower(filepath.ToSlash(filepath.Clean(exp)))
+			}
+			if !inUse[norm] && !inUse[expNorm] {
 				_ = os.Remove(filepath.FromSlash(p))
 			}
 		}
 	}
 
-	_ = removedAny
 	return nil
 }
 
-// ListDirectoryRules reads the global .gitconfig and extracts all includeIf rules
-// managed by GitMultiverse.
+// ListDirectoryRules reads the global .gitconfig using NUL-delimited (-z) output
+// and extracts all includeIf rules managed by GitMultiverse.
 func ListDirectoryRules() ([]DirectoryRule, error) {
-	out, err := HiddenCmd("git", "config", "--global", "--list").Output()
+	out, err := HiddenCmd("git", "config", "--global", "--list", "-z").Output()
 	if err != nil {
 		return []DirectoryRule{}, nil
 	}
 
-	profilesDirSlash := filepath.ToSlash(getProfilesDir())
 	rules := []DirectoryRule{}
-
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		lower := strings.ToLower(line)
+	for _, rec := range strings.Split(string(out), "\x00") {
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\n", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		rawKey := strings.TrimSpace(parts[0])
+		lower := strings.ToLower(rawKey)
 		var prefix string
 		switch {
 		case strings.HasPrefix(lower, "includeif.gitdir/i:"):
@@ -238,30 +317,36 @@ func ListDirectoryRules() ([]DirectoryRule, error) {
 		default:
 			continue
 		}
-
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
+		if !strings.HasSuffix(lower, ".path") {
 			continue
 		}
 
 		profilePath := strings.TrimSpace(parts[1])
 		profileSlash := filepath.ToSlash(profilePath)
-		if !strings.Contains(strings.ToLower(profileSlash), strings.ToLower(profilesDirSlash)) &&
-			!strings.Contains(strings.ToLower(profileSlash), "gitmultiverse") {
+		if !isPathInsideProfilesDir(profilePath) && !strings.Contains(strings.ToLower(profileSlash), "gitmultiverse") {
 			continue
 		}
 
-		key := parts[0]
-		key = key[len(prefix):]
-		key = strings.TrimSuffix(key, ".path")
+		dirKey := rawKey[len(prefix):]
+		if strings.HasSuffix(strings.ToLower(dirKey), ".path") {
+			dirKey = dirKey[:len(dirKey)-len(".path")]
+		}
 
-		accountName := filepath.Base(profileSlash)
-		accountName = strings.TrimSuffix(accountName, ".gitconfig")
+		diskProfile := filepath.FromSlash(profilePath)
+		if strings.HasPrefix(profileSlash, "~/") {
+			if exp, eErr := expandHomePath(profilePath); eErr == nil {
+				diskProfile = exp
+			}
+		}
 
-		email := readProfileEmail(filepath.FromSlash(profilePath))
+		accountName := readProfileValue(diskProfile, "gitmultiverse.account")
+		if accountName == "" {
+			accountName = strings.TrimSuffix(filepath.Base(profileSlash), ".gitconfig")
+		}
+		email := readProfileValue(diskProfile, "user.email")
 
 		rules = append(rules, DirectoryRule{
-			Directory:   key,
+			Directory:   dirKey,
 			AccountName: accountName,
 			Email:       email,
 			ProfilePath: profilePath,
@@ -271,8 +356,8 @@ func ListDirectoryRules() ([]DirectoryRule, error) {
 	return rules, nil
 }
 
-func readProfileEmail(path string) string {
-	out, err := HiddenCmd("git", "config", "--file", path, "user.email").Output()
+func readProfileValue(path, key string) string {
+	out, err := HiddenCmd("git", "config", "--file", path, key).Output()
 	if err != nil {
 		return ""
 	}

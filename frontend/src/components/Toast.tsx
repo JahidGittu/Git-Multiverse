@@ -1,4 +1,4 @@
-import { useEffect, useState, createContext, useContext, useCallback } from 'react';
+import { useEffect, useState, createContext, useContext, useCallback, useRef } from 'react';
 import { CheckCircle2, XCircle, AlertTriangle, Info, X } from 'lucide-react';
 import { humanizeError } from '../utils/errorMessages';
 
@@ -36,7 +36,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="fixed bottom-10 right-5 z-[100] flex flex-col gap-2 pointer-events-none max-w-sm">
+      <div
+        aria-live="polite"
+        aria-atomic="false"
+        className="fixed bottom-10 right-5 z-[100] flex flex-col gap-2 pointer-events-none max-w-sm"
+      >
         {toasts.map((t) => (
           <ToastNotification key={t.id} item={t} onDone={() => remove(t.id)} />
         ))}
@@ -47,20 +51,25 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
 function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
 
   useEffect(() => {
-    const timer = setTimeout(() => setLeaving(true), 3500);
-    const removeTimer = setTimeout(onDone, 3850);
+    if (paused) return;
+    const leaveDelay = item.type === 'error' ? 5000 : 3500;
+    const timer = window.setTimeout(() => setLeaving(true), leaveDelay);
+    const removeTimer = window.setTimeout(() => onDoneRef.current(), leaveDelay + 350);
     return () => {
-      clearTimeout(timer);
-      clearTimeout(removeTimer);
+      window.clearTimeout(timer);
+      window.clearTimeout(removeTimer);
     };
-  }, [onDone]);
+  }, [paused, item.type]);
 
   const styles = {
-    success: 'border-emerald-500/40 bg-app-surface text-emerald-500',
-    error: 'border-red-500/40 bg-app-surface text-red-500',
-    warning: 'border-amber-500/40 bg-app-surface text-amber-500',
+    success: 'border-app-ok/40 bg-app-surface text-app-ok',
+    error: 'border-app-err/40 bg-app-surface text-app-err',
+    warning: 'border-app-warn/40 bg-app-surface text-app-warn',
     info: 'border-app-accent/40 bg-app-surface text-app-accent-soft',
   };
 
@@ -75,13 +84,24 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
 
   return (
     <div
+      role={item.type === 'error' ? 'alert' : 'status'}
+      onMouseEnter={() => {
+        setPaused(true);
+        setLeaving(false);
+      }}
+      onMouseLeave={() => setPaused(false)}
       className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-2xl transition-all duration-200 ${
         styles[item.type]
       } ${leaving ? 'opacity-0 translate-y-2' : 'opacity-100 translate-y-0'}`}
     >
       <Icon className="w-4 h-4 shrink-0 mt-0.5" />
-      <span className="text-xs leading-relaxed text-app-text flex-1">{item.message}</span>
-      <button onClick={onDone} className="text-app-dim hover:text-app-text ml-1">
+      <span className="text-xs leading-relaxed text-app-text flex-1 select-text">{item.message}</span>
+      <button
+        type="button"
+        aria-label="Dismiss notification"
+        onClick={onDone}
+        className="text-app-dim hover:text-app-text ml-1"
+      >
         <X className="w-3.5 h-3.5" />
       </button>
     </div>

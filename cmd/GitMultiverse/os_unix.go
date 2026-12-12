@@ -143,17 +143,30 @@ func platformAddToPATH(dir string) {
 		return
 	}
 	line := fmt.Sprintf("\nexport PATH=\"%s:$PATH\" # GitMultiverse\n", dir)
-	for _, rc := range []string{".bashrc", ".zshrc", ".profile"} {
+	for i, rc := range []string{".bashrc", ".zshrc", ".profile"} {
 		rcPath := filepath.Join(home, rc)
-		if _, err := os.Stat(rcPath); err != nil {
-			continue
+		_, statErr := os.Stat(rcPath)
+		if statErr != nil {
+			// Ensure macOS default shell (~/.zshrc) picks up gitm even on a fresh user profile.
+			if !(runtime.GOOS == "darwin" && i == 1) {
+				continue
+			}
+		} else {
+			data, err := os.ReadFile(rcPath)
+			if err != nil || strings.Contains(string(data), "# GitMultiverse") || strings.Contains(string(data), dir) {
+				continue
+			}
 		}
-		data, err := os.ReadFile(rcPath)
-		if err != nil || strings.Contains(string(data), "# GitMultiverse") {
-			continue
-		}
-		if f, err := os.OpenFile(rcPath, os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+		if f, err := os.OpenFile(rcPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
 			_, _ = f.WriteString(line)
+			_ = f.Close()
+		}
+	}
+	fishConf := filepath.Join(home, ".config", "fish", "config.fish")
+	if data, err := os.ReadFile(fishConf); err == nil && !strings.Contains(string(data), dir) {
+		fishLine := fmt.Sprintf("\nfish_add_path -p \"%s\" # GitMultiverse\n", dir)
+		if f, err := os.OpenFile(fishConf, os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+			_, _ = f.WriteString(fishLine)
 			_ = f.Close()
 		}
 	}
@@ -169,14 +182,15 @@ func platformCreateShortcuts(targetPath string) {
 	}
 	appsDir := filepath.Join(home, ".local", "share", "applications")
 	_ = os.MkdirAll(appsDir, 0755)
+	quotedExec := strings.ReplaceAll(strings.ReplaceAll(targetPath, `\`, `\\`), `"`, `\"`)
 	desktopEntry := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=GitMultiverse
 Comment=Multi-Account Git Identity & Transport Manager
-Exec=%s
+Exec="%s"
 Terminal=false
 Categories=Development;RevisionControl;
-`, targetPath)
+`, quotedExec)
 	_ = os.WriteFile(filepath.Join(appsDir, "gitmultiverse.desktop"), []byte(desktopEntry), 0644)
 }
 
@@ -185,7 +199,7 @@ func platformBroadcastEnvChange() {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.0.0"
+			version = "2.1.0"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}
@@ -194,4 +208,13 @@ func platformFinalizeInstall(targetDir, _, _, version string) {
 func platformShowFatalError(msg string) {
 	log.Print(msg)
 	fmt.Fprintln(os.Stderr, msg)
+	switch runtime.GOOS {
+	case "darwin":
+		esc := strings.ReplaceAll(strings.ReplaceAll(msg, `\`, `\\`), `"`, `\"`)
+		_ = services.HiddenCmd("osascript", "-e", fmt.Sprintf(`display alert "GitMultiverse Error" message "%s" as critical`, esc)).Run()
+	case "linux":
+		if _, err := os.Stat("/usr/bin/zenity"); err == nil {
+			_ = services.HiddenCmd("zenity", "--error", "--title=GitMultiverse Error", "--text="+msg).Run()
+		}
+	}
 }

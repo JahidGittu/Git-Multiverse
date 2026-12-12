@@ -217,12 +217,12 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
                   : Info;
               const cls =
                 d.status === 'pass'
-                  ? 'text-emerald-500'
+                  ? 'text-app-ok'
                   : d.status === 'fail'
-                  ? 'text-red-500'
+                  ? 'text-app-err'
                   : d.status === 'warn'
-                  ? 'text-amber-500'
-                  : 'text-sky-500';
+                  ? 'text-app-warn'
+                  : 'text-app-accent-soft';
               return (
                 <div key={d.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -339,9 +339,9 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
       </div>
 
       {/* Wipe Device Vault */}
-      <div className="surface p-5 border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="surface p-5 border-app-err/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="text-xs font-semibold text-red-500">Clear All Saved App Data</div>
+          <div className="text-xs font-semibold text-app-err">Clear All Saved App Data</div>
           <p className="text-xs text-app-muted mt-0.5">
             Removes saved accounts, tokens, SSH entries, and cached Windows logins from this app without touching your projects or code.
           </p>
@@ -354,7 +354,7 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
       <Modal open={wipeOpen} onClose={() => setWipeOpen(false)} title="Confirm Clear App Data">
         <div className="space-y-3">
           <p className="text-xs text-app-muted">
-            Type <strong className="font-mono text-red-500">DELETE</strong> to confirm removing all saved accounts and logins from GitMultiverse. Your code and project folders will stay untouched.
+            Type <strong className="font-mono text-app-err">DELETE</strong> to confirm removing all saved accounts and logins from GitMultiverse. Your code and project folders will stay untouched.
           </p>
           <input value={wipeConfirm} onChange={(e) => setWipeConfirm(e.target.value)} placeholder="Type DELETE" className="input font-mono" />
           <div className="flex justify-end gap-2 pt-2">

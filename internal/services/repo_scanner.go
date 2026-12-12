@@ -4,8 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
@@ -13,6 +17,41 @@ import (
 	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"gorm.io/gorm"
 )
+
+var semverDirRegex = regexp.MustCompile(`^\d+\.\d+(\.\d+)*$`)
+
+var scannerSkipDirs = map[string]bool{
+	"node_modules": true, ".cache": true, "appdata": true, "library": true,
+	".local": true, "vendor": true, "__pycache__": true, "$recycle.bin": true,
+	"system volume information": true, ".tmp": true, ".codex": true, ".gemini": true,
+	".npm": true, ".cargo": true, ".rustup": true, ".gradle": true, ".pub-cache": true,
+	".pyenv": true, ".conda": true, ".venv": true, "venv": true, ".dart_tool": true,
+	"windows": true, "program files": true, "program files (x86)": true,
+	".nuget": true, ".m2": true, ".oh-my-zsh": true, "scoop": true,
+}
+
+func isBareRepoDir(dirPath string) bool {
+	if _, err := os.Stat(filepath.Join(dirPath, "HEAD")); err != nil {
+		return false
+	}
+	if st, err := os.Stat(filepath.Join(dirPath, "objects")); err != nil || !st.IsDir() {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dirPath, "config")); err != nil {
+		return false
+	}
+	return true
+}
+
+func isFlutterSDKDir(dirPath string) bool {
+	if _, err := os.Stat(filepath.Join(dirPath, "bin", "cache")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dirPath, "packages", "flutter_tools")); err == nil {
+		return true
+	}
+	return false
+}
 
 // RepoScanResult holds the result of scanning a single repository
 type RepoScanResult struct {
@@ -34,19 +73,29 @@ type RepoScanResult struct {
 	SecondaryFixLabel string `json:"secondaryFixLabel,omitempty"`
 }
 
-// ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files),
-// checks their effective identity configuration (respecting includeIf rules), and cross-references accounts.
+// ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files and bare repos),
+// checks their effective identity configuration (respecting includeIf and gitmultiverse.account rules), and cross-references accounts.
 func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]RepoScanResult, error) {
 	if rootPath == "" {
+		return ScanRepositoriesMulti(db, ctx, nil)
+	}
+	return ScanRepositoriesMulti(db, ctx, []string{rootPath})
+}
+
+// ScanRepositoriesMulti scans one or more root folders concurrently with symlink cycle protection and deterministic issue sorting.
+func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]RepoScanResult, error) {
+	if len(roots) == 0 {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, err
 		}
-		rootPath = home
+		roots = []string{home}
 	}
 
 	var repoPaths []string
-	maxDepth := 4
+	seenRepos := make(map[string]bool)
+	visitedDirs := make(map[string]bool)
+	maxDepth := 5
 
 	var accounts []models.Account
 	if db != nil {
@@ -58,51 +107,124 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		}
 	}
 
-	_ = filepath.WalkDir(rootPath, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	addRepo := func(repoDir string) {
+		canonical := filepath.Clean(repoDir)
+		if r, err := filepath.EvalSymlinks(canonical); err == nil && r != "" {
+			canonical = filepath.Clean(r)
+		}
+		key := canonical
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(canonical)
+		}
+		if !seenRepos[key] {
+			seenRepos[key] = true
+			repoPaths = append(repoPaths, repoDir)
+		}
+	}
+
+	type walkNode struct {
+		path  string
+		depth int
+	}
+
+	for _, rawRoot := range roots {
+		cleanRoot := strings.TrimSpace(rawRoot)
+		if cleanRoot == "" {
+			continue
+		}
+		if exp, eErr := expandHomePath(cleanRoot); eErr == nil {
+			cleanRoot = exp
+		}
+		if info, sErr := os.Stat(cleanRoot); sErr != nil || !info.IsDir() {
+			continue
 		}
 
-		if d.IsDir() {
-			name := d.Name()
-			lowerName := strings.ToLower(name)
-			if name == "node_modules" || name == ".cache" || name == "AppData" ||
-				name == "Library" || name == ".local" || name == "vendor" || name == "__pycache__" ||
-				name == "$Recycle.Bin" || name == "System Volume Information" ||
-				name == ".tmp" || name == ".codex" || name == ".gemini" || name == ".npm" ||
-				name == ".cargo" || name == ".rustup" || name == ".gradle" ||
-				name == ".pub-cache" || name == ".pyenv" || name == ".conda" ||
-				name == ".venv" || name == "venv" || name == ".dart_tool" ||
-				lowerName == "flutter" || (lowerName != ".git" && strings.HasSuffix(lowerName, ".git")) {
-				return filepath.SkipDir
+		queue := []walkNode{{path: cleanRoot, depth: 0}}
+		for len(queue) > 0 {
+			if ctx != nil && ctx.Err() != nil {
+				break
 			}
-			// Skip Python / SDK version directories like "3.13.9" containing internal cache repos
-			if len(name) >= 3 && name[0] >= '0' && name[0] <= '9' && strings.Contains(name, ".") {
-				return filepath.SkipDir
+			cur := queue[0]
+			queue = queue[1:]
+
+			realCur := filepath.Clean(cur.path)
+			if r, rErr := filepath.EvalSymlinks(realCur); rErr == nil && r != "" {
+				realCur = filepath.Clean(r)
 			}
-			if name != ".git" {
-				rel, err := filepath.Rel(rootPath, path)
-				if err == nil && rel != "." {
-					depth := len(strings.Split(rel, string(filepath.Separator)))
-					if depth > maxDepth {
-						return filepath.SkipDir
-					}
+			vKey := realCur
+			if runtime.GOOS == "windows" {
+				vKey = strings.ToLower(realCur)
+			}
+			if visitedDirs[vKey] {
+				continue
+			}
+			visitedDirs[vKey] = true
+
+			entries, rErr := os.ReadDir(cur.path)
+			if rErr != nil {
+				continue
+			}
+
+			hasDotGit := false
+			for _, ent := range entries {
+				if ent.Name() == ".git" {
+					hasDotGit = true
+					break
 				}
 			}
-		}
+			if hasDotGit {
+				addRepo(cur.path)
+				continue
+			}
+			if strings.HasSuffix(strings.ToLower(cur.path), ".git") && isBareRepoDir(cur.path) {
+				addRepo(cur.path)
+				continue
+			}
+			if cur.depth >= maxDepth {
+				continue
+			}
 
-		if d.Name() == ".git" {
-			repoPaths = append(repoPaths, filepath.Dir(path))
-			if d.IsDir() {
-				return filepath.SkipDir
+			for _, ent := range entries {
+				name := ent.Name()
+				lowerName := strings.ToLower(name)
+				full := filepath.Join(cur.path, name)
+				isDir := ent.IsDir()
+				if !isDir && ent.Type()&os.ModeSymlink != 0 {
+					if st, stErr := os.Stat(full); stErr == nil && st.IsDir() {
+						isDir = true
+					}
+				}
+				if !isDir {
+					continue
+				}
+				if scannerSkipDirs[lowerName] || semverDirRegex.MatchString(name) {
+					continue
+				}
+				if lowerName == "flutter" && isFlutterSDKDir(full) {
+					continue
+				}
+				if strings.HasSuffix(lowerName, ".git") {
+					if isBareRepoDir(full) {
+						addRepo(full)
+					}
+					continue
+				}
+				queue = append(queue, walkNode{path: full, depth: cur.depth + 1})
 			}
 		}
-
-		return nil
-	})
+	}
 
 	if len(repoPaths) == 0 {
 		return []RepoScanResult{}, nil
+	}
+
+	var sharedDetector *detection.Detector
+	if len(accounts) > 0 {
+		var allPatterns []models.Pattern
+		for _, a := range accounts {
+			allPatterns = append(allPatterns, a.Patterns...)
+		}
+		sharedDetector = detection.NewDetector(allPatterns, accounts)
 	}
 
 	sysHasHelper := hasSystemCredentialHelper()
@@ -118,7 +240,7 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				results[idx] = scanSingleRepoWithSystem(repoPaths[idx], accounts, sysHasHelper)
+				results[idx] = scanSingleRepoWithDetector(ctx, repoPaths[idx], accounts, sharedDetector, sysHasHelper)
 			}
 		}()
 	}
@@ -128,20 +250,57 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 	close(jobs)
 	wg.Wait()
 
+	sort.Slice(results, func(i, j int) bool {
+		ti, tj := scanIssueTier(results[i].Status), scanIssueTier(results[j].Status)
+		if ti != tj {
+			return ti < tj
+		}
+		bi := strings.ToLower(filepath.Base(results[i].Path))
+		bj := strings.ToLower(filepath.Base(results[j].Path))
+		if bi != bj {
+			return bi < bj
+		}
+		return strings.ToLower(results[i].Path) < strings.ToLower(results[j].Path)
+	})
+
 	return results, nil
 }
 
+func scanIssueTier(status string) int {
+	switch status {
+	case "no-identity", "unknown-identity", "remote-mismatch", "wrong-folder":
+		return 0
+	case "https-403-risk", "ssh-403-risk":
+		return 1
+	default:
+		return 2
+	}
+}
+
 func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHasHelper bool) RepoScanResult {
+	return scanSingleRepoWithDetector(context.Background(), repoPath, accounts, nil, sysHasHelper)
+}
+
+func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts []models.Account, sharedDet *detection.Detector, sysHasHelper bool) RepoScanResult {
 	result := RepoScanResult{
 		Path:   repoPath,
 		Status: "ok",
 	}
 
 	var credHelpers []string
-	var sshCmd string
+	var sshCmd, acctHint, remotePushURL string
 	var ignoreMismatch, allowAccount, ignoreWrongFolder string
 
-	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.[^.]+\.url|user\.name|user\.email|credential\.namespace|credential\.helper|core\.sshcommand|gitmultiverse\.ignoremismatch|gitmultiverse\.allowaccount|gitmultiverse\.ignorewrongfolder)$`); err == nil {
+	runCtx := ctx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(runCtx, 2500*time.Millisecond)
+	defer cancel()
+
+	cmd := HiddenCmdCtx(cctx, "git", "-C", repoPath, "config", "--list", "-z")
+	if outBytes, err := cmd.Output(); err == nil {
+		out := string(outBytes)
 		for _, rec := range strings.Split(out, "\x00") {
 			if rec == "" {
 				continue
@@ -155,12 +314,16 @@ func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHas
 			switch key {
 			case "remote.origin.url":
 				result.RemoteURL = val
+			case "remote.origin.pushurl":
+				remotePushURL = val
 			case "user.name":
 				result.UserName = val
 			case "user.email":
 				result.UserEmail = val
 			case "credential.namespace":
 				result.Namespace = val
+			case "gitmultiverse.account":
+				acctHint = val
 			case "credential.helper":
 				credHelpers = append(credHelpers, val)
 			case "core.sshcommand":
@@ -179,22 +342,15 @@ func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHas
 		}
 	} else {
 		result.RemoteURL = getPrimaryOrAnyRemoteURL(repoPath)
-		if out, err := runGitInDir(repoPath, "config", "--get", "user.name"); err == nil {
-			result.UserName = strings.TrimSpace(out)
-		}
-		if out, err := runGitInDir(repoPath, "config", "--get", "user.email"); err == nil {
-			result.UserEmail = strings.TrimSpace(out)
-		}
-		if out, err := runGitInDir(repoPath, "config", "--get", "credential.namespace"); err == nil {
-			result.Namespace = strings.TrimSpace(out)
-		}
+		result.UserName = readGitConfigValue(repoPath, "user.name")
+		result.UserEmail = readGitConfigValue(repoPath, "user.email")
+		result.Namespace = readGitConfigValue(repoPath, "credential.namespace")
+		acctHint = readGitConfigValue(repoPath, "gitmultiverse.account")
 		if out, err := runGitInDir(repoPath, "config", "--get-all", "credential.helper"); err == nil {
-			rawLines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-			if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
-				rawLines = rawLines[:len(rawLines)-1]
-			}
-			for _, h := range rawLines {
-				credHelpers = append(credHelpers, strings.TrimSpace(h))
+			for _, h := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+				if t := strings.TrimSpace(h); t != "" || len(credHelpers) > 0 {
+					credHelpers = append(credHelpers, t)
+				}
 			}
 		}
 		sshCmd = readGitConfigValue(repoPath, "core.sshCommand")
@@ -203,38 +359,33 @@ func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHas
 		ignoreWrongFolder = readGitConfigValue(repoPath, "gitmultiverse.ignoreWrongFolder")
 	}
 
+	effectiveRemote := result.RemoteURL
+	if remotePushURL != "" {
+		effectiveRemote = remotePushURL
+	}
 	credIsolated := isCredentialHelperChainIsolatedWithSystem(credHelpers, sysHasHelper)
-	lowerRemote := strings.ToLower(strings.TrimSpace(result.RemoteURL))
+	lowerRemote := strings.ToLower(strings.TrimSpace(effectiveRemote))
 	isHTTPSRemote := strings.HasPrefix(lowerRemote, "https://") || strings.HasPrefix(lowerRemote, "http://")
-	parsedRemote := pkgGit.ParseURL(result.RemoteURL)
+	parsedRemote := pkgGit.ParseURL(effectiveRemote)
 	isSSHRemote := parsedRemote.IsValid && parsedRemote.Protocol == "ssh"
 	sshIsolated := isSSHRemote && (strings.Contains(parsedRemote.Host, "-") || strings.Contains(strings.ToLower(sshCmd), "identitiesonly") || strings.Contains(sshCmd, " -i "))
 
-	var matchedAccount *models.Account
-	for i := range accounts {
-		if strings.EqualFold(accounts[i].Email, result.UserEmail) && result.UserEmail != "" {
-			matchedAccount = &accounts[i]
-			result.AccountName = accounts[i].Name
-			break
-		}
-	}
-
 	// Cross-check pattern detection against remote URL when present (ignore weak default fallback for ownership)
 	var patternExpected *models.Account
-	if result.RemoteURL != "" && len(accounts) > 0 {
-		var allPatterns []models.Pattern
-		for _, a := range accounts {
-			allPatterns = append(allPatterns, a.Patterns...)
-		}
-		det := detection.NewDetector(allPatterns, accounts)
-		if res := det.Detect(result.RemoteURL); res != nil && res.Account != nil {
-			isDefaultFallback := len(res.MatchedCriteria) == 1 && res.MatchedCriteria[0] == "default_account"
-			if !isDefaultFallback {
-				patternExpected = res.Account
+	if effectiveRemote != "" && len(accounts) > 0 {
+		det := sharedDet
+		if det == nil {
+			var allPatterns []models.Pattern
+			for _, a := range accounts {
+				allPatterns = append(allPatterns, a.Patterns...)
 			}
+			det = detection.NewDetector(allPatterns, accounts)
+		}
+		if res := det.Detect(effectiveRemote); res != nil && res.Account != nil && res.Pattern != nil {
+			patternExpected = res.Account
 		}
 		if patternExpected == nil {
-			parsed := pkgGit.ParseURL(result.RemoteURL)
+			parsed := pkgGit.ParseURL(effectiveRemote)
 			if parsed.Owner != "" {
 				for i := range accounts {
 					if strings.EqualFold(parsed.Owner, accounts[i].Username) || strings.EqualFold(parsed.Owner, accounts[i].Name) {
@@ -244,6 +395,41 @@ func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHas
 				}
 			}
 		}
+	}
+
+	// Resolve matchedAccount safely even when multiple client org accounts share the same commit email!
+	var matchedAccount *models.Account
+	nsSlug := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(result.Namespace, "gitmultiverse:")))
+	if acctHint != "" {
+		for i := range accounts {
+			if strings.EqualFold(accounts[i].Name, acctHint) {
+				matchedAccount = &accounts[i]
+				break
+			}
+		}
+	}
+	if matchedAccount == nil && nsSlug != "" {
+		for i := range accounts {
+			if strings.EqualFold(safeProfileFilenameSlug(accounts[i].Name), nsSlug) || strings.EqualFold(accounts[i].Name, nsSlug) {
+				matchedAccount = &accounts[i]
+				break
+			}
+		}
+	}
+	if matchedAccount == nil && result.UserEmail != "" {
+		if patternExpected != nil && strings.EqualFold(patternExpected.Email, result.UserEmail) {
+			matchedAccount = patternExpected
+		} else {
+			for i := range accounts {
+				if strings.EqualFold(accounts[i].Email, result.UserEmail) {
+					matchedAccount = &accounts[i]
+					break
+				}
+			}
+		}
+	}
+	if matchedAccount != nil {
+		result.AccountName = matchedAccount.Name
 	}
 	if isCollabTrusted := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
 		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name)); isCollabTrusted && matchedAccount != nil {
@@ -359,6 +545,12 @@ func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHas
 func hasSystemCredentialHelper() bool {
 	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
 	return strings.TrimSpace(string(sysOut)) != ""
+}
+
+// IsCredentialHelperChainIsolated reports whether Git's credential.helper chain
+// places GitMultiverse's helper cleanly before any leaking system/manager fallback.
+func IsCredentialHelperChainIsolated(helpers []string) bool {
+	return isCredentialHelperChainIsolated(helpers)
 }
 
 func isCredentialHelperChainIsolated(helpers []string) bool {

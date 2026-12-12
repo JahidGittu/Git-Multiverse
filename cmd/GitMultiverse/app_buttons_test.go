@@ -198,6 +198,10 @@ func TestAppAllButtonRPCs_EndToEnd(t *testing.T) {
 	if err := app.RewordCommit(repoRoot, commits[0].Hash, "updated head message"); err != nil {
 		t.Fatalf("RewordCommit failed: %v", err)
 	}
+	commits, err = app.ListCommits(repoRoot, 20)
+	if err != nil || len(commits) < 2 || commits[0].Subject != "updated head message" {
+		t.Fatalf("expected updated head message after RewordCommit, got %+v err=%v", commits, err)
+	}
 	if err := app.ReauthorCommit(repoRoot, commits[0].Hash, "Jahid Hossen", "jahid.hossen.me@gmail.com"); err != nil {
 		t.Fatalf("ReauthorCommit failed: %v", err)
 	}

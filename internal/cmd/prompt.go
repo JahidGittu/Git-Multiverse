@@ -81,7 +81,21 @@ __gitm_prompt() {
     echo " [$identity]"
   fi
 }
-PS1='${PS1}\[\e[36m\]$(__gitm_prompt)\[\e[0m\] '
+__gitm_set_ps1() {
+  local tag
+  tag=$(__gitm_prompt)
+  if [ -z "${_GITM_BASE_PS1+x}" ]; then
+    _GITM_BASE_PS1="$PS1"
+  fi
+  if [ -n "$tag" ]; then
+    PS1="\[\e[36m\]${tag# }\[\e[0m\] ${_GITM_BASE_PS1}"
+  else
+    PS1="$_GITM_BASE_PS1"
+  fi
+}
+if [[ "${PROMPT_COMMAND:-}" != *"__gitm_set_ps1"* ]]; then
+  PROMPT_COMMAND="__gitm_set_ps1${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
 `)
 	case "zsh":
 		_, _ = os.Stdout.WriteString("# GitMultiverse prompt integration for Zsh\n" +
@@ -95,6 +109,18 @@ PS1='${PS1}\[\e[36m\]$(__gitm_prompt)\[\e[0m\] '
 			"}\n" +
 			"setopt PROMPT_SUBST\n" +
 			"RPROMPT='$(__gitm_prompt)'\n")
+	case "fish":
+		fmt.Print(`# GitMultiverse prompt integration for Fish
+# Add this to ~/.config/fish/config.fish
+function __gitm_prompt
+  set -l identity (gitm prompt 2>/dev/null)
+  if test -n "$identity"
+    set_color cyan
+    echo -n "[$identity] "
+    set_color normal
+  end
+end
+`)
 	case "powershell":
 		fmt.Println(`# GitMultiverse prompt integration for PowerShell`)
 		fmt.Println(`function prompt { $base = "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "; if (Get-Command gitm -ErrorAction SilentlyContinue) { $identity = (& gitm prompt 2>$null); if ($identity) { Write-Host -NoNewline $base; Write-Host -NoNewline -ForegroundColor Cyan "[$identity] "; return " " } }; return $base }`)
@@ -110,7 +136,7 @@ style = "bold cyan"
 description = "Current Git identity from GitMultiverse"
 `)
 	default:
-		return fmt.Errorf("unsupported shell: %s (use bash, zsh, powershell, or starship)", shell)
+		return fmt.Errorf("unsupported shell: %s (use bash, zsh, fish, powershell, or starship)", shell)
 	}
 	return nil
 }

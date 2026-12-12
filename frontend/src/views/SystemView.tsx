@@ -1,19 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Copy,
+  DownloadCloud,
+  FileText,
+  FolderOpen,
+  FolderPlus,
   LogOut,
   Moon,
+  Plus,
   RefreshCw,
   Sun,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import {
+  applySelfUpdate,
+  checkForUpdates,
+  exportSupportBundle,
   getInstallProgress,
+  getScanRoots,
   getSystemInfo,
   launchUninstallerAndQuit,
+  openExternalURL,
   runInstallation,
+  selectDirectory,
+  setScanRoots,
 } from '../api';
-import type { InstallProgress, SystemInfo } from '../api/types';
+import type { InstallProgress, SupportBundleResult, SystemInfo, UpdateCheckResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface SystemViewProps {
@@ -24,6 +38,8 @@ interface SystemViewProps {
   onZoomOut: () => void;
   onZoomReset: () => void;
   onRefresh: () => Promise<void>;
+  activeRepoPath?: string;
+  onScanRepos?: () => Promise<void>;
 }
 
 const SHELL_SNIPPETS = [
@@ -53,16 +69,29 @@ export default function SystemView({
   onZoomOut,
   onZoomReset,
   onRefresh,
+  activeRepoPath = '',
+  onScanRepos,
 }: SystemViewProps) {
   const { toast } = useToast();
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
   const [installing, setInstalling] = useState(false);
+  const [scanRootsList, setScanRootsList] = useState<string[]>([]);
+  const [newScanRoot, setNewScanRoot] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingSelf, setUpdatingSelf] = useState(false);
+  const [bundle, setBundle] = useState<SupportBundleResult | null>(null);
+  const [exportingBundle, setExportingBundle] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
 
   const loadInfo = async () => {
-    const info = await getSystemInfo().catch(() => null);
+    const [info, roots] = await Promise.all([
+      getSystemInfo().catch(() => null),
+      getScanRoots().catch(() => []),
+    ]);
     setSysInfo(info);
+    setScanRootsList(Array.isArray(roots) ? roots : []);
   };
 
   useEffect(() => {
@@ -268,6 +297,204 @@ export default function SystemView({
               </button>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Multi-Drive / Folder Scan Roots */}
+      <div className="surface p-5 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <div className="text-xs font-semibold text-app-text flex items-center gap-2">
+              <FolderPlus className="w-4 h-4 text-app-accent-soft" />
+              Project Scan Folders (Multi-Drive Support)
+            </div>
+            <p className="text-[11px] text-app-muted mt-0.5">
+              Defaults to your User Home folder. Add extra drives or directories (such as <code className="font-mono">D:\Projects</code>) so all repos appear in Explorer.
+            </p>
+          </div>
+          <span className="pill-muted">{scanRootsList.length > 0 ? `${scanRootsList.length} custom` : 'Default: ~'}</span>
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            value={newScanRoot}
+            onChange={(e) => setNewScanRoot(e.target.value)}
+            placeholder="D:\Projects or ~/workspace"
+            className="input font-mono flex-1"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              const d = await selectDirectory('Add Folder or Drive to Scan');
+              if (d) setNewScanRoot(d);
+            }}
+            className="btn-secondary px-2.5"
+            title="Browse folder"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const trimmed = newScanRoot.trim();
+              if (!trimmed) return;
+              const next = Array.from(new Set([...scanRootsList, trimmed]));
+              await setScanRoots(next);
+              setScanRootsList(next);
+              setNewScanRoot('');
+              await onScanRepos?.();
+              toast(`Added scan root ${trimmed}`, 'success');
+            }}
+            className="btn-primary shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Folder
+          </button>
+        </div>
+
+        {scanRootsList.length > 0 && (
+          <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
+            {scanRootsList.map((r) => (
+              <div key={r} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-app-text truncate">{r}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove scan root ${r}`}
+                  onClick={async () => {
+                    const next = scanRootsList.filter((item) => item !== r);
+                    await setScanRoots(next);
+                    setScanRootsList(next);
+                    await onScanRepos?.();
+                  }}
+                  className="btn-ghost p-1 text-app-err shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Software Updates + Redacted Support Bundle */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="surface p-5 space-y-3 flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
+                <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
+                Software Updates
+              </span>
+              {updateInfo && (
+                <span className={updateInfo.updateAvailable ? 'pill-accent' : 'pill-ok'}>
+                  {updateInfo.updateAvailable ? `v${updateInfo.latestVersion} available` : 'Up to date'}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-app-muted leading-relaxed">
+              Check GitHub Releases for newer GitMultiverse releases with SHA-256 verification.
+            </p>
+            {updateInfo && !updateInfo.updateAvailable && (
+              <div className="text-[11px] text-app-ok flex items-center gap-1.5 pt-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Running latest release (v{updateInfo.currentVersion})
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                setCheckingUpdate(true);
+                try {
+                  const res = await checkForUpdates();
+                  setUpdateInfo(res);
+                  toast(
+                    res.updateAvailable
+                      ? `Update available: v${res.latestVersion}`
+                      : `Up to date (v${res.currentVersion})`,
+                    res.updateAvailable ? 'info' : 'success'
+                  );
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+              className="btn-secondary"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+            </button>
+            {updateInfo?.updateAvailable && (
+              <button
+                type="button"
+                disabled={updatingSelf}
+                onClick={async () => {
+                  setUpdatingSelf(true);
+                  try {
+                    const res = await applySelfUpdate();
+                    toast(res.message, 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                    if (updateInfo.releaseUrl) {
+                      openExternalURL(updateInfo.releaseUrl).catch(() => {});
+                    }
+                  } finally {
+                    setUpdatingSelf(false);
+                  }
+                }}
+                className="btn-primary"
+              >
+                {updatingSelf ? 'Installing Update...' : `Install v${updateInfo.latestVersion}`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="surface p-5 space-y-3 flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-app-text flex items-center gap-2">
+                <FileText className="w-4 h-4 text-app-accent-soft" />
+                Redacted Support Diagnostics
+              </span>
+              <span className="pill-ok">Secrets stripped</span>
+            </div>
+            <p className="text-[11px] text-app-muted leading-relaxed">
+              Generate a clean system and Git health summary with tokens, credentials, and home usernames redacted for bug reports.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={exportingBundle}
+                onClick={async () => {
+                  setExportingBundle(true);
+                  try {
+                    const res = await exportSupportBundle(activeRepoPath);
+                    setBundle(res);
+                    await navigator.clipboard.writeText(res.summaryText).catch(() => {});
+                    toast('Copied redacted diagnostic report to clipboard', 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setExportingBundle(false);
+                  }
+                }}
+                className="btn-secondary"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {exportingBundle ? 'Generating...' : 'Copy Diagnostic Report'}
+              </button>
+            </div>
+            {bundle && (
+              <pre className="p-2.5 rounded bg-app-input border border-app-border font-mono text-[10px] text-app-muted max-h-28 overflow-y-auto whitespace-pre-wrap select-text">
+                {bundle.summaryText}
+              </pre>
+            )}
+          </div>
         </div>
       </div>
 

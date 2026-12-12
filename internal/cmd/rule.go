@@ -205,6 +205,54 @@ func init() {
 
 	ruleRemoveCmd.Flags().String("dir", "", "Directory path to remove (omit for interactive)")
 
-	ruleCmd.AddCommand(ruleAddCmd, ruleListCmd, ruleRemoveCmd)
+	rulePruneCmd.Flags().Bool("dry-run", false, "Only show rules pointing to missing directories without deleting")
+	rulePruneCmd.Flags().BoolP("yes", "y", false, "Prune stale directory rules without confirmation")
+
+	ruleCmd.AddCommand(ruleAddCmd, ruleListCmd, ruleRemoveCmd, rulePruneCmd)
 	RootCmd.AddCommand(ruleCmd)
+}
+
+var rulePruneCmd = &cobra.Command{
+	Use:   "prune",
+	Short: "Remove directory rules whose folders no longer exist",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		yesFlag, _ := cmd.Flags().GetBool("yes")
+		rules, err := services.ListDirectoryRules()
+		if err != nil {
+			return err
+		}
+		var stale []services.DirectoryRule
+		for _, r := range rules {
+			if st, sErr := os.Stat(r.Directory); sErr != nil || !st.IsDir() {
+				stale = append(stale, r)
+			}
+		}
+		if len(stale) == 0 {
+			fmt.Println("✅ All directory rules point to existing folders.")
+			return nil
+		}
+		fmt.Printf("Found %d stale directory rule(s):\n", len(stale))
+		for _, r := range stale {
+			fmt.Printf("  - %s (account: %s)\n", r.Directory, r.AccountName)
+		}
+		if dryRun {
+			return nil
+		}
+		if !yesFlag {
+			ok, cErr := Confirm(fmt.Sprintf("Remove %d stale rule(s)?", len(stale)), true)
+			if cErr != nil || !ok {
+				fmt.Println("Cancelled.")
+				return nil
+			}
+		}
+		removed := 0
+		for _, r := range stale {
+			if err := services.RemoveDirectoryRule(r.Directory); err == nil {
+				removed++
+			}
+		}
+		fmt.Printf("✅ Pruned %d stale directory rule(s).\n", removed)
+		return nil
+	},
 }

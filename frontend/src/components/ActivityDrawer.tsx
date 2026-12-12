@@ -70,11 +70,11 @@ export default function ActivityDrawer({ open, onClose, logs, audits }: Activity
                 <span
                   className={`shrink-0 ${
                     l.level === 'ok'
-                      ? 'text-emerald-500'
+                      ? 'text-app-ok'
                       : l.level === 'err'
-                      ? 'text-red-500'
+                      ? 'text-app-err'
                       : l.level === 'warn'
-                      ? 'text-amber-500'
+                      ? 'text-app-warn'
                       : 'text-app-accent-soft'
                   }`}
                 >

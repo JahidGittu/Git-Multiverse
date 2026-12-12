@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, ArrowRight, UserCheck, FolderGit2, ShieldAlert, Terminal } from 'lucide-react';
 
 export interface CommandItem {
@@ -20,6 +21,8 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listboxId = useId();
 
   useEffect(() => {
     if (open) {
@@ -45,10 +48,19 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   }, [query]);
 
   useEffect(() => {
+    const el = itemRefs.current[idx];
+    if (el) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [idx, filtered.length]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -62,25 +74,28 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open, filtered, idx, onClose]);
 
   if (!open) return null;
 
   const iconFor = (k: CommandItem['kind']) => {
-    if (k === 'switch') return <UserCheck className="w-4 h-4 text-emerald-500 shrink-0" />;
-    if (k === 'repo') return <FolderGit2 className="w-4 h-4 text-sky-500 shrink-0" />;
-    if (k === 'rescue') return <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />;
+    if (k === 'switch') return <UserCheck className="w-4 h-4 text-app-ok shrink-0" />;
+    if (k === 'repo') return <FolderGit2 className="w-4 h-4 text-app-accent-soft shrink-0" />;
+    if (k === 'rescue') return <ShieldAlert className="w-4 h-4 text-app-warn shrink-0" />;
     return <Terminal className="w-4 h-4 text-app-accent-soft shrink-0" />;
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-16 bg-black/60 backdrop-blur-[2px]"
+      className="!m-0 fixed inset-0 z-[80] flex items-start justify-center pt-16 bg-black/60 backdrop-blur-[2px] wails-no-drag"
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
         className="w-full max-w-lg bg-app-surface border border-app-border-strong rounded-xl shadow-2xl overflow-hidden mx-4"
         onClick={(e) => e.stopPropagation()}
       >
@@ -88,21 +103,32 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
           <Search className="w-4 h-4 text-app-muted shrink-0" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listboxId}
+            aria-activedescendant={filtered[idx] ? `${listboxId}-opt-${idx}` : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Switch identity, open repository, toggle theme..."
+            placeholder="Switch account, open repository, run fix..."
             className="flex-1 bg-transparent text-xs text-app-text placeholder:text-app-dim focus:outline-none"
           />
           <span className="kbd">ESC</span>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div id={listboxId} role="listbox" className="max-h-80 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-app-dim">No matching action</div>
           ) : (
             filtered.map((item, i) => (
               <button
                 key={item.id}
+                ref={(el) => {
+                  itemRefs.current[i] = el;
+                }}
+                id={`${listboxId}-opt-${i}`}
+                role="option"
+                aria-selected={i === idx}
+                type="button"
                 onMouseEnter={() => setIdx(i)}
                 onClick={() => {
                   item.run();
@@ -136,6 +162,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

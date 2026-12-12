@@ -7,8 +7,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
+	"github.com/gitmultiverse/gitmultiverse/internal/middleware"
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/google/uuid"
 )
 
 func TestAuth_RegisterAndLoginPasswordVerification(t *testing.T) {
@@ -78,5 +82,84 @@ func TestAuth_RegisterAndLoginPasswordVerification(t *testing.T) {
 	data, _ := payload["data"].(map[string]interface{})
 	if tok, _ := data["token"].(string); tok == "" {
 		t.Fatalf("expected non-empty token in login response: %s", recOK.Body.String())
+	}
+}
+
+func TestMiddleware_FailClosedAuthAndStrictCORS(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(tmp, "mw.db")},
+		Security: config.SecurityConfig{JWTSecret: "mw-secret-123", HashCost: 4},
+	}
+	db, err := config.InitializeDB(cfg)
+	if err != nil {
+		t.Fatalf("InitializeDB: %v", err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	protected := middleware.Chain(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.CORSMiddleware(),
+		middleware.AuthMiddlewareWithDB(cfg, db),
+	)
+
+	// Disallowed Origin rejected cleanly on non-OPTIONS request
+	reqEvil := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	reqEvil.Header.Set("Origin", "https://evil.attacker.example")
+	recEvil := httptest.NewRecorder()
+	protected.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed CORS Origin, got %d", recEvil.Code)
+	}
+
+	// Missing Authorization rejected fail-closed
+	reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	recNoAuth := httptest.NewRecorder()
+	protected.ServeHTTP(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when Authorization missing, got %d", recNoAuth.Code)
+	}
+
+	// Valid JWT MUST exist in active sessions table
+	uid := uuid.New()
+	sid := uuid.New()
+	jwt, err := middleware.SignSessionToken(cfg.Security.JWTSecret, uid, sid, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("SignSessionToken: %v", err)
+	}
+	reqRevoked := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	reqRevoked.Header.Set("Authorization", "Bearer "+jwt)
+	recRevoked := httptest.NewRecorder()
+	protected.ServeHTTP(recRevoked, reqRevoked)
+	if recRevoked.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for JWT without active DB session row, got %d", recRevoked.Code)
+	}
+
+	// Insert matching active session row -> succeeds
+	emailStr := "mw@example.com"
+	pwHash := "x"
+	if err := db.Create(&models.User{ID: uid, Email: &emailStr, PasswordHash: &pwHash}).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := db.Create(&models.Session{
+		ID:        sid,
+		UserID:    uid,
+		Token:     middleware.HashSessionToken(jwt),
+		IsActive:  true,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error; err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	reqValid := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	reqValid.Header.Set("Origin", "http://localhost:5173")
+	reqValid.Header.Set("Authorization", "Bearer "+jwt)
+	recValid := httptest.NewRecorder()
+	protected.ServeHTTP(recValid, reqValid)
+	if recValid.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid JWT + active session + allowed CORS origin, got %d: %s", recValid.Code, recValid.Body.String())
 	}
 }

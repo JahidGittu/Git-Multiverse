@@ -8,11 +8,11 @@
 
 ## Software Overview
 
-**GitMultiverse** is an enterprise multi-account Git identity & transport authentication manager that handles both commit authorship (`user.name`/`user.email`) and transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules) without manual switching or HTTP `403` collisions. It provides:
+**GitMultiverse (v2.1.0)** is an enterprise multi-account Git identity & transport authentication manager that handles both commit authorship (`user.name`/`user.email`) and transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules) without manual switching or HTTP `403` collisions. It provides:
 
-- **CLI** (`gitm`) — Full-featured command-line tool including `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, and `gitm repo move-up`
-- **Workbench Desktop App** (`GitMultiverse.exe`) — Wails v2 + React + WebView2 IDE workbench featuring Config Precedence Waterfall, Transport Auth Matrix, `Ctrl+K` Command Palette, and collapsible Rescue / Doctor Panel
-- **Shared database** — CLI and Desktop share the same encrypted SQLite vault (`~/.config/gitmultiverse/`)
+- **CLI** (`gitm`) — Full-featured command-line tool including `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
+- **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, PAT Health Checks, 1-Click GitHub SSH Key Upload, Redacted Support Bundles, and `Ctrl+K` Command Palette
+- **Shared encrypted vault** — CLI and Desktop share the same SQLite vault (`~/.config/gitmultiverse/`, Win32 DPAPI-wrapped master key on Windows)
 
 Both interfaces support the complete feature set: account & PAT vault management, `403` push rescue, GitHub Device Flow OAuth, smart clone, guarded init, directory rules, commit fixing, SSH keys, hooks, PBKDF2-encrypted backup/restore, and diagnostics.
 

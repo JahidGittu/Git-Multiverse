@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -115,45 +116,44 @@ func getEnvBool(key string, defaultValue bool) bool {
 	return defaultValue
 }
 
-// getJWTSecret gets the JWT secret from environment or generates a secure one
+// getJWTSecret gets the JWT secret from environment or generates a cryptographically random secret.
 func getJWTSecret() string {
-	secret := getEnv("JWT_SECRET", "")
+	secret := strings.TrimSpace(getEnv("JWT_SECRET", ""))
 	if secret != "" {
 		return secret
 	}
 
-	// Generate a secure random secret if not provided
-	// In production, this should be set via environment variable
 	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		log.Println("Warning: Could not get home directory, using fallback JWT secret")
-		return "gitmultiverse-dev-secret-do-not-use-in-production"
-	}
-
-	// Store generated secret in config file for persistence
-	secretPath := filepath.Join(homeDir, ".config", "gitmultiverse", ".jwt_secret")
-
-	// Try to read existing secret
-	if data, err := os.ReadFile(secretPath); err == nil && len(data) > 0 {
-		return string(data)
-	}
-
-	// Generate unbiased 256-bit (64 hex chars) cryptographic secret.
-	rawBytes := make([]byte, 32)
-	if _, err := rand.Read(rawBytes); err != nil {
-		log.Println("Warning: Could not generate secure random, using fallback")
-		return "gitmultiverse-dev-secret-do-not-use-in-production"
-	}
-	secret = hex.EncodeToString(rawBytes)
-
-	// Save secret for persistence
-	if err := os.MkdirAll(filepath.Dir(secretPath), 0700); err == nil {
-		if err := os.WriteFile(secretPath, []byte(secret), 0600); err != nil {
-			log.Println("Warning: Could not save JWT secret to file")
+	if err == nil && homeDir != "" {
+		secretPath := filepath.Join(homeDir, ".config", "gitmultiverse", ".jwt_secret")
+		if data, rErr := os.ReadFile(secretPath); rErr == nil {
+			if trimmed := strings.TrimSpace(string(data)); len(trimmed) >= 32 {
+				return trimmed
+			}
+		}
+		rawBytes := make([]byte, 32)
+		if _, rErr := rand.Read(rawBytes); rErr == nil {
+			secret = hex.EncodeToString(rawBytes)
+			if mkErr := os.MkdirAll(filepath.Dir(secretPath), 0700); mkErr == nil {
+				if f, oErr := os.OpenFile(secretPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); oErr == nil {
+					_, _ = f.WriteString(secret)
+					_ = f.Close()
+					return secret
+				}
+				if data, rErr := os.ReadFile(secretPath); rErr == nil {
+					if trimmed := strings.TrimSpace(string(data)); len(trimmed) >= 32 {
+						return trimmed
+					}
+				}
+			}
+			return secret
 		}
 	}
 
-	return secret
+	// Ephemeral per-process CSPRNG secret if disk persistence failed (never use a hardcoded static string).
+	rawBytes := make([]byte, 32)
+	_, _ = rand.Read(rawBytes)
+	return hex.EncodeToString(rawBytes)
 }
 
 // getDefaultDBPath returns the default database path for SQLite
@@ -172,13 +172,30 @@ func getDefaultDBPath() string {
 	return filepath.Join(dbDir, "gitmultiverse.db")
 }
 
+func buildSQLiteDSN(rawDSN string) string {
+	params := []string{
+		"_pragma=busy_timeout(10000)",
+		"_pragma=foreign_keys(1)",
+		"_pragma=synchronous(NORMAL)",
+		"_txlock=immediate",
+	}
+	if !strings.Contains(rawDSN, ":memory:") && !strings.Contains(rawDSN, "mode=memory") {
+		params = append(params, "_pragma=journal_mode(WAL)")
+	}
+	sep := "?"
+	if strings.Contains(rawDSN, "?") {
+		sep = "&"
+	}
+	return rawDSN + sep + strings.Join(params, "&")
+}
+
 // InitializeDB initializes the database connection
 func InitializeDB(cfg *Config) (*gorm.DB, error) {
 	var dialector gorm.Dialector
 
 	switch cfg.Database.Driver {
 	case "sqlite":
-		dialector = sqlite.Open(cfg.Database.DSN)
+		dialector = sqlite.Open(buildSQLiteDSN(cfg.Database.DSN))
 	case "postgres":
 		dialector = postgres.Open(cfg.Database.DSN)
 	default:
@@ -201,15 +218,43 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
-	// Configure SQLite pragmas and create tables if they don't exist
+	// Configure SQLite concurrency & pragmas cleanly on a serialized pool
 	if cfg.Database.Driver == "sqlite" {
-		_ = db.Exec("PRAGMA busy_timeout = 5000").Error
+		if sqlDB, sqlErr := db.DB(); sqlErr == nil {
+			sqlDB.SetMaxOpenConns(1)
+			sqlDB.SetMaxIdleConns(1)
+		}
+		if err := db.Exec("PRAGMA busy_timeout = 10000").Error; err != nil {
+			return nil, fmt.Errorf("configure busy_timeout: %w", err)
+		}
 		if !strings.Contains(cfg.Database.DSN, ":memory:") {
 			_ = db.Exec("PRAGMA journal_mode = WAL").Error
 		}
-		_ = db.Exec("PRAGMA foreign_keys = ON").Error
+		if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+			return nil, fmt.Errorf("configure foreign_keys: %w", err)
+		}
 		if err := createSQLiteTables(db); err != nil {
 			return nil, fmt.Errorf("failed to create tables: %w", err)
+		}
+	} else if cfg.Database.Driver == "postgres" {
+		if err := db.AutoMigrate(
+			&models.User{},
+			&models.Organization{},
+			&models.OrganizationMember{},
+			&models.Team{},
+			&models.TeamMember{},
+			&models.TeamInvitation{},
+			&models.Account{},
+			&models.AccountCredential{},
+			&models.SSHKey{},
+			&models.Pattern{},
+			&models.Session{},
+			&models.LicenseKey{},
+			&models.AuditLog{},
+			&models.CloneHistory{},
+			&models.SystemMetric{},
+		); err != nil {
+			return nil, fmt.Errorf("failed to migrate postgres schema: %w", err)
 		}
 	}
 
@@ -252,6 +297,8 @@ CREATE TABLE IF NOT EXISTS organization_members (
     organization_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     role TEXT DEFAULT 'member',
+    expires_at DATETIME,
+    is_revoked INTEGER DEFAULT 0,
     joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (organization_id) REFERENCES organizations(id),
     FOREIGN KEY (user_id) REFERENCES users(id)
@@ -276,6 +323,8 @@ CREATE TABLE IF NOT EXISTS team_members (
     team_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     role TEXT DEFAULT 'member',
+    expires_at DATETIME,
+    is_revoked INTEGER DEFAULT 0,
     invited_by TEXT,
     joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (team_id) REFERENCES teams(id),
@@ -434,23 +483,43 @@ CREATE INDEX IF NOT EXISTS idx_patterns_account ON patterns(account_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
+	var userVersion int
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 2 {
+		return nil
+	}
+
 	if err := db.Exec(sql).Error; err != nil {
 		return err
 	}
-	// Add gpg_key_id and display_name to existing accounts tables (idempotent)
-	for _, col := range []string{"gpg_key_id", "display_name"} {
+	// Add columns to pre-existing tables idempotently and return any unexpected ALTER errors.
+	alterColumns := []struct {
+		table string
+		col   string
+		ddl   string
+	}{
+		{"accounts", "gpg_key_id", "ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''"},
+		{"accounts", "display_name", "ALTER TABLE accounts ADD COLUMN display_name TEXT DEFAULT ''"},
+		{"ssh_keys", "passphrase_encrypted", "ALTER TABLE ssh_keys ADD COLUMN passphrase_encrypted INTEGER DEFAULT 0"},
+		{"organization_members", "expires_at", "ALTER TABLE organization_members ADD COLUMN expires_at DATETIME"},
+		{"organization_members", "is_revoked", "ALTER TABLE organization_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
+		{"team_members", "expires_at", "ALTER TABLE team_members ADD COLUMN expires_at DATETIME"},
+		{"team_members", "is_revoked", "ALTER TABLE team_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
+	}
+	for _, m := range alterColumns {
 		var exists int
-		if db.Raw("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name=?", col).Scan(&exists).Error == nil && exists == 0 {
-			_ = db.Exec(fmt.Sprintf("ALTER TABLE accounts ADD COLUMN %s TEXT DEFAULT ''", col)).Error
+		if err := db.Raw(fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name=?", m.table), m.col).Scan(&exists).Error; err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", m.table, m.col, err)
+		}
+		if exists == 0 {
+			if err := db.Exec(m.ddl).Error; err != nil {
+				return fmt.Errorf("migrate %s.%s: %w", m.table, m.col, err)
+			}
 		}
 	}
-	// Ensure passphrase_encrypted exists on pre-existing ssh_keys tables (idempotent)
-	{
-		var exists int
-		if db.Raw("SELECT COUNT(*) FROM pragma_table_info('ssh_keys') WHERE name='passphrase_encrypted'").Scan(&exists).Error == nil && exists == 0 {
-			_ = db.Exec("ALTER TABLE ssh_keys ADD COLUMN passphrase_encrypted INTEGER DEFAULT 0").Error
-		}
+	if err := db.Exec("PRAGMA user_version = 2").Error; err != nil {
+		return fmt.Errorf("set user_version: %w", err)
 	}
 	return nil
 }

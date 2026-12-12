@@ -16,9 +16,10 @@ $Failed = 0
 Write-Host "[1/6] go vet ./..." -ForegroundColor Yellow
 try {
     go vet ./...
+    if ($LASTEXITCODE -ne 0) { throw "go vet exited $LASTEXITCODE" }
     Write-Host "  PASS" -ForegroundColor Green
 } catch {
-    Write-Host "  FAIL" -ForegroundColor Red
+    Write-Host "  FAIL ($_)" -ForegroundColor Red
     $Failed++
 }
 
@@ -38,11 +39,14 @@ Write-Host "[3/6] Build CLI, Server, Interceptor..." -ForegroundColor Yellow
 try {
     New-Item -ItemType Directory -Path bin -Force | Out-Null
     go build -o bin/gitm.exe ./cmd/cli
+    if ($LASTEXITCODE -ne 0) { throw "gitm build failed ($LASTEXITCODE)" }
     go build -o bin/gitmultiverse-server.exe ./cmd/backend
+    if ($LASTEXITCODE -ne 0) { throw "server build failed ($LASTEXITCODE)" }
     go build -o bin/git-interceptor.exe ./cmd/git-interceptor
+    if ($LASTEXITCODE -ne 0) { throw "interceptor build failed ($LASTEXITCODE)" }
     Write-Host "  PASS" -ForegroundColor Green
 } catch {
-    Write-Host "  FAIL" -ForegroundColor Red
+    Write-Host "  FAIL ($_)" -ForegroundColor Red
     $Failed++
 }
 

@@ -168,7 +168,8 @@ Example:
   gitm clone https://github.com/myorg/myrepo.git
   gitm clone git@github.com:company/project.git ./my-project
   gitm clone --verbose https://github.com/user/repo.git`,
-		RunE: func(cmd *cobra.Command, args []string) error {
+	Args: cobra.MaximumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
 		url := ""
 		if len(args) >= 1 {
 			url = args[0]

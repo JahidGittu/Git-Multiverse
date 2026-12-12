@@ -65,11 +65,11 @@ jobs:
           go build -ldflags "-s -w" -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
           cp cmd/GitMultiverse/bin/gitm dist-desktop/gitm
           if [ "$RUNNER_OS" = "Linux" ]; then
-            go build -tags desktop,production,webkit2_41 -ldflags "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
+            go build -tags desktop,production,webkit2_41 -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
             tar -czf "GitMultiverse-Desktop-Linux-amd64-$VERSION.tar.gz" -C dist-desktop GitMultiverse gitm
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-Linux-amd64-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            go build -tags desktop,production -ldflags "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
+            go build -tags desktop,production -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
             tar -czf "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" -C dist-desktop GitMultiverse gitm
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           fi
@@ -93,14 +93,17 @@ jobs:
           cache-dependency-path: "frontend/package-lock.json"
 
       - name: Build Windows Desktop App & CLI
+        env:
+          VERSION: ${{ github.ref_name }}
         run: .\scripts\build.ps1
         shell: pwsh
 
       - name: Upload to GitHub Release
         run: |
           $version = "${{ github.ref_name }}" -replace '^v', ''
+          Copy-Item "bin/GitMultiverse.exe" -Destination "GitMultiverse-Windows-amd64-$version.exe"
           Copy-Item "bin/GitMultiverse.exe" -Destination "GitMultiverse-Windows-$version.exe"
-          gh release upload "${{ github.ref_name }}" "GitMultiverse-Windows-$version.exe" --repo "${{ github.repository }}" --clobber
+          gh release upload "${{ github.ref_name }}" "GitMultiverse-Windows-amd64-$version.exe" "GitMultiverse-Windows-$version.exe" --repo "${{ github.repository }}" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -109,3 +112,18 @@ jobs:
         with:
           name: GitMultiverse-Windows-${{ github.ref_name }}
           path: bin/*.exe
+
+  publish-checksums:
+    runs-on: ubuntu-latest
+    needs: [goreleaser, desktop-unix, windows-installer]
+    steps:
+      - name: Consolidate SHA-256 checksums across all release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-assets
+          gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --dir release-assets
+          cd release-assets
+          rm -f checksums.txt
+          sha256sum * | sort -k2 > checksums.txt
+          gh release upload "${{ github.ref_name }}" checksums.txt --repo "${{ github.repository }}" --clobber

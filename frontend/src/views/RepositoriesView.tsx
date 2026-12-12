@@ -62,6 +62,12 @@ export default function RepositoriesView({
   const detectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!initAcct && accounts.length > 0) {
+      setInitAcct(accounts[0].name);
+    }
+  }, [accounts, initAcct]);
+
+  useEffect(() => {
     return () => {
       if (detectTimerRef.current !== null) {
         window.clearTimeout(detectTimerRef.current);
@@ -106,7 +112,7 @@ export default function RepositoriesView({
       await onRefresh();
       await onScan();
       const clonedMatch = /Cloned into (.+?) \(/i.exec(msg || '');
-      const target = cloneDir.trim() || clonedMatch?.[1] || '';
+      const target = clonedMatch?.[1]?.trim() || cloneDir.trim() || '';
       if (target) onSelectRepo(target);
     } catch (err) {
       toast(String(err), 'error');
@@ -255,9 +261,9 @@ export default function RepositoriesView({
               </div>
             </div>
             {isAssetDir && parentSuggestion && (
-              <div className="p-3 rounded-md bg-amber-500/10 border border-amber-500/30 space-y-2 text-xs text-app-text">
+              <div className="banner-warn flex-col gap-2">
                 <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
                   <span>
                     <code className="font-mono">{initBase}/</code> looks like a subfolder inside a project. Do you want to use the main folder{' '}
                     <code className="font-mono">{parentSuggestion}</code> instead?

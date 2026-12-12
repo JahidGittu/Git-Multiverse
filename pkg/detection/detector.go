@@ -124,44 +124,59 @@ func (d *Detector) Detect(gitURL string) *DetectionResult {
 	}
 }
 
-// matchPattern checks if a pattern matches the Git URL
+// matchPattern checks if a pattern matches the Git URL using proper specificity ordering:
+// Path/Repo (1.0) > Org/Subgroup (0.95) > Regex (0.90) > Domain (0.80) > Email (0.70).
 func (d *Detector) matchPattern(pattern *models.Pattern, parsed *git.GitURL) (float64, []string) {
 	var score float64
 	var matched []string
-	
+
 	switch pattern.PatternType {
-	case models.PatternTypeDomain:
-		if d.matchDomain(pattern.Pattern, parsed) {
-			score = 1.0
-			matched = append(matched, "domain:"+pattern.Pattern)
-		}
-		
-	case models.PatternTypeRegex, "url_regex":
-		if d.matchRegex(pattern.Pattern, parsed) {
-			score = 0.95
-			matched = append(matched, "regex:"+pattern.Pattern)
-		}
-		
-	case models.PatternTypeOrg:
-		if d.matchOrg(pattern.Pattern, parsed) {
-			score = 0.9
-			matched = append(matched, "org:"+pattern.Pattern)
-		}
-		
 	case models.PatternTypePath:
 		if d.matchPath(pattern.Pattern, parsed) {
-			score = 0.85
+			score = 1.0
 			matched = append(matched, "path:"+pattern.Pattern)
 		}
 
+	case models.PatternTypeOrg:
+		if d.matchOrg(pattern.Pattern, parsed) {
+			score = 0.95
+			matched = append(matched, "org:"+pattern.Pattern)
+		}
+
+	case models.PatternTypeRegex, "url_regex":
+		if d.matchRegex(pattern.Pattern, parsed) {
+			score = 0.90
+			matched = append(matched, "regex:"+pattern.Pattern)
+		}
+
+	case models.PatternTypeDomain:
+		if d.matchDomain(pattern.Pattern, parsed) {
+			score = 0.80
+			matched = append(matched, "domain:"+pattern.Pattern)
+		}
+
 	case models.PatternTypeEmail:
-		if parsed.Owner != "" && strings.Contains(strings.ToLower(pattern.Pattern), strings.ToLower(parsed.Owner)) {
-			score = 0.75
+		if d.matchEmail(pattern.Pattern, parsed) {
+			score = 0.70
 			matched = append(matched, "email:"+pattern.Pattern)
 		}
 	}
-	
+
 	return score, matched
+}
+
+func (d *Detector) matchEmail(pattern string, parsed *git.GitURL) bool {
+	if parsed.Owner == "" || pattern == "" {
+		return false
+	}
+	pat := strings.ToLower(strings.TrimSpace(pattern))
+	owner := strings.ToLower(strings.TrimSpace(parsed.Owner))
+	if at := strings.IndexByte(pat, '@'); at > 0 {
+		local := pat[:at]
+		domain := pat[at+1:]
+		return local == owner || domain == strings.ToLower(parsed.Host)
+	}
+	return pat == owner
 }
 
 // matchDomain checks if the domain matches (including GitMultiverse SSH host aliases like github.com-work)
@@ -260,14 +275,14 @@ func (d *Detector) matchOrg(pattern string, parsed *git.GitURL) bool {
 	return false
 }
 
-// matchPath checks if the path or owner/repo prefix matches.
+// matchPath checks if the path matches cleanly at segment boundaries (owner/repo or owner/ prefix).
 func (d *Detector) matchPath(pattern string, parsed *git.GitURL) bool {
-	path := strings.ToLower(strings.TrimPrefix(parsed.Path, "/"))
-	pattern = strings.ToLower(strings.TrimPrefix(pattern, "/"))
-	if pattern == "" {
+	path := strings.ToLower(strings.Trim(strings.TrimPrefix(parsed.Path, "/"), "/"))
+	pat := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimPrefix(pattern, "/"), "/"), ".git"))
+	if pat == "" || path == "" {
 		return false
 	}
-	return strings.HasPrefix(path, pattern) || strings.Contains(path, pattern)
+	return path == pat || strings.HasPrefix(path, pat+"/")
 }
 
 // DetectProvider detects the provider from a URL

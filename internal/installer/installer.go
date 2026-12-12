@@ -5,6 +5,7 @@ package installer
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unsafe"
 
 	"embed"
 	"syscall"
@@ -163,7 +166,7 @@ func WriteInstallMarker(targetDir, version string) error {
 		return nil
 	}
 	if version == "" {
-		version = "2.0.0"
+		version = "2.1.0"
 	}
 	content := fmt.Sprintf("version=%s\ninstalled_at=%s\n", version, time.Now().UTC().Format(time.RFC3339))
 	return os.WriteFile(filepath.Join(targetDir, InstallMarkerFile), []byte(content), 0644)
@@ -256,7 +259,7 @@ func getInstallDirFromExe() string {
 // Writes HKCU for user-space installs and HKLM when elevated.
 func RegisterAddRemovePrograms(installDir, exePath, version string) {
 	if version == "" {
-		version = "2.0.0"
+		version = "2.1.0"
 	}
 	keyPath := `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`
 	rootKey := registry.CURRENT_USER
@@ -273,10 +276,11 @@ func RegisterAddRemovePrograms(installDir, exePath, version string) {
 	defer k.Close()
 	_ = k.SetStringValue("DisplayName", "GitMultiverse")
 	_ = k.SetStringValue("UninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
+	_ = k.SetStringValue("QuietUninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
 	_ = k.SetStringValue("InstallLocation", installDir)
 	_ = k.SetStringValue("DisplayVersion", version)
 	_ = k.SetStringValue("Publisher", "GitMultiverse Team")
-	_ = k.SetStringValue("DisplayIcon", exePath)
+	_ = k.SetStringValue("DisplayIcon", fmt.Sprintf(`"%s",0`, exePath))
 	_ = k.SetDWordValue("NoModify", 1)
 	_ = k.SetDWordValue("NoRepair", 1)
 	_ = k.SetDWordValue("EstimatedSize", 45000)
@@ -600,7 +604,7 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 	var progress *walk.ProgressBar
 	var status *walk.Label
 
-	declarative.Dialog{
+	if err := (declarative.Dialog{
 		AssignTo:   &dlg,
 		Title:      "GitMultiverse Setup - Step 4/5: Installing",
 		MinSize:    declarative.Size{Width: wizardWidth, Height: wizardHeight},
@@ -625,7 +629,9 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 				TextColor: walk.RGB(80, 80, 80),
 			},
 		},
-	}.Create(nil)
+	}.Create(nil)); err != nil {
+		return
+	}
 
 	centerFormOnScreen(dlg)
 	dlg.Show()
@@ -659,17 +665,26 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 		} {
 			if err := restoreBinary(embeddedBinaries, item.src, item.dst); err != nil {
 				update(fmt.Sprintf("Install error extracting %s: %v", filepath.Base(item.dst), err), 30)
+				time.Sleep(1500 * time.Millisecond)
+				dlg.Synchronize(func() { dlg.Close(0) })
 				return
 			}
 		}
 
-		// Copy current executable
+		// Copy current executable (atomically renaming aside if currently running there)
 		if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
 			if selfData, err := os.ReadFile(self); err == nil {
+				oldApp := appPath + ".old"
+				_ = os.Remove(oldApp)
+				_ = os.Rename(appPath, oldApp)
 				if wErr := os.WriteFile(appPath, selfData, 0755); wErr != nil {
+					_ = os.Rename(oldApp, appPath)
 					update(fmt.Sprintf("Failed to install app binary: %v", wErr), 40)
+					time.Sleep(1500 * time.Millisecond)
+					dlg.Synchronize(func() { dlg.Close(0) })
 					return
 				}
+				_ = os.Remove(oldApp)
 			}
 		}
 
@@ -743,8 +758,29 @@ func showCompleteDialog() int {
 	return dlg.Run()
 }
 
+// readRawRegistryString reads a Windows registry string/EXPAND_SZ without expanding %VAR% placeholders.
+func readRawRegistryString(k registry.Key, name string) (string, uint32, error) {
+	n, valType, err := k.GetValue(name, nil)
+	if err != nil {
+		return "", registry.EXPAND_SZ, err
+	}
+	buf := make([]byte, n)
+	_, valType, err = k.GetValue(name, buf)
+	if err != nil {
+		return "", valType, err
+	}
+	if len(buf) < 2 {
+		return "", valType, nil
+	}
+	u16 := make([]uint16, len(buf)/2)
+	for i := range u16 {
+		u16[i] = uint16(buf[i*2]) | uint16(buf[i*2+1])<<8
+	}
+	return syscall.UTF16ToString(u16), valType, nil
+}
+
 // AddDirToRegistryPATH prepends dir to the user's PATH environment variable if missing,
-// matching semicolon-separated segments and preserving REG_EXPAND_SZ when present.
+// matching semicolon-separated segments and preserving unexpanded REG_EXPAND_SZ tokens.
 func AddDirToRegistryPATH(dir string) bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
@@ -752,7 +788,7 @@ func AddDirToRegistryPATH(dir string) bool {
 	}
 	defer k.Close()
 
-	pathVal, valType, err := k.GetStringValue("Path")
+	pathVal, valType, err := readRawRegistryString(k, "Path")
 	if err != nil {
 		pathVal = ""
 		valType = registry.EXPAND_SZ
@@ -816,7 +852,7 @@ func removeDirsFromRegistryPATH(dirs []string) {
 		}
 		defer k.Close()
 
-		pathVal, valType, err := k.GetStringValue("Path")
+		pathVal, valType, err := readRawRegistryString(k, "Path")
 		if err != nil {
 			return
 		}
@@ -867,19 +903,77 @@ func removeDirsFromRegistryPATH(dirs []string) {
 	}
 }
 
+func systemPowerShellExe() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		p := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "powershell.exe"
+}
+
+func encodePowerShellUTF16(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	raw := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		raw[i*2] = byte(v)
+		raw[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func desktopCandidateDirs() []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(d string) {
+		trimmed := strings.TrimSpace(d)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`, registry.QUERY_VALUE); err == nil {
+		if val, _, rErr := k.GetStringValue("Desktop"); rErr == nil && val != "" {
+			if exp, eErr := registry.ExpandString(val); eErr == nil && exp != "" {
+				add(exp)
+			} else {
+				add(os.ExpandEnv(val))
+			}
+		}
+		_ = k.Close()
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, "Desktop"))
+		add(filepath.Join(home, "OneDrive", "Desktop"))
+	}
+	return dirs
+}
+
 func broadcastEnvironmentUpdate() {
-	script := `$HWND_BROADCAST=[IntPtr]0xffff;$WM_SETTINGCHANGE=0x001A;$SMTO_ABORTIFHUNG=0x0002;$r=0;$sig='[DllImport("user32.dll",CharSet=CharSet.Auto)]public static extern IntPtr SendMessageTimeout(IntPtr hWnd,uint Msg,IntPtr wParam,string lParam,uint fuFlags,uint uTimeout,out IntPtr lpdwResult);';$t=Add-Type -MemberDefinition $sig -Name Win32 -Namespace EnvWatcher -PassThru;$t::SendMessageTimeout($HWND_BROADCAST,$WM_SETTINGCHANGE,[IntPtr]::Zero,"Environment",$SMTO_ABORTIFHUNG,1000,[ref]$r)`
-	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	const (
+		HWND_BROADCAST   = 0xFFFF
+		WM_SETTINGCHANGE = 0x001A
+		SMTO_ABORTIFHUNG = 0x0002
+	)
+	user32 := syscall.NewLazyDLL("user32.dll")
+	sendMsg := user32.NewProc("SendMessageTimeoutW")
+	env, _ := syscall.UTF16PtrFromString("Environment")
+	_, _, _ = sendMsg.Call(HWND_BROADCAST, WM_SETTINGCHANGE, 0, uintptr(unsafe.Pointer(env)), SMTO_ABORTIFHUNG, 1000, 0)
 }
 
 func createShortcuts(targetPath string) {
-	home, _ := os.UserHomeDir()
-	desktop := filepath.Join(home, "Desktop")
-	oneDriveDesktop := filepath.Join(home, "OneDrive", "Desktop")
-
-	createShortcut(filepath.Join(desktop, "GitMultiverse.lnk"), targetPath)
-	createShortcut(filepath.Join(oneDriveDesktop, "GitMultiverse.lnk"), targetPath)
-	// Uninstall via Control Panel (Settings > Apps) - no desktop shortcut
+	for _, dir := range desktopCandidateDirs() {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		createShortcut(filepath.Join(dir, "GitMultiverse.lnk"), targetPath)
+	}
 }
 
 func createShortcut(shortcutPath, targetPath string, args ...string) {
@@ -890,7 +984,7 @@ func createShortcut(shortcutPath, targetPath string, args ...string) {
 	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
 	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.Arguments='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
 		esc(shortcutPath), esc(targetPath), esc(argStr), esc(filepath.Dir(targetPath)))
-	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+	_ = runNoWindow(systemPowerShellExe(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellUTF16(psScript))
 }
 
 func restoreBinary(fs embed.FS, src, dest string) error {
@@ -1030,6 +1124,9 @@ func collectCandidateInstallDirs(primaryInstallDir string) []string {
 }
 
 func needsAdminElevation(candidateDirs []string) bool {
+	if tok := windows.GetCurrentProcessToken(); tok.IsElevated() {
+		return false
+	}
 	for _, d := range candidateDirs {
 		if _, err := os.Stat(d); err == nil {
 			if !testDirWritable(d) {
@@ -1065,7 +1162,7 @@ func stopOtherGitMultiverseProcesses() {
 		`Get-Process GitMultiverse,gitmultiverse-server,gitm,git-interceptor -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne %d } | Stop-Process -Force -ErrorAction SilentlyContinue`,
 		selfPID,
 	)
-	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	_ = runNoWindow(systemPowerShellExe(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellUTF16(script))
 }
 
 func isPathInsideDir(targetPath, dir string) bool {
@@ -1080,14 +1177,32 @@ func schedulePostExitDirRemoval(dirs []string) {
 	}
 	var ops []string
 	for _, d := range dirs {
-		clean := strings.ReplaceAll(filepath.Clean(d), "'", "''")
+		cleanDir := filepath.Clean(d)
+		if !isSafeInstallDirToRemove(cleanDir) {
+			continue
+		}
+		clean := strings.ReplaceAll(cleanDir, "'", "''")
 		ops = append(ops, fmt.Sprintf(`if (Test-Path -LiteralPath '%s') { Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue }`, clean, clean))
 	}
+	if len(ops) == 0 {
+		return
+	}
 	psScript := "Start-Sleep -Seconds 2; " + strings.Join(ops, "; ")
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+	cmd := exec.Command(systemPowerShellExe(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellUTF16(psScript))
 	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	_ = cmd.Start()
+}
+
+func isSafeInstallDirToRemove(dir string) bool {
+	clean := filepath.Clean(dir)
+	if clean == "" || clean == "." || len(clean) <= 3 {
+		return false
+	}
+	if strings.EqualFold(filepath.Base(clean), "GitMultiverse") {
+		return true
+	}
+	return hasInstallArtifacts(clean)
 }
 
 // getInstallDirForUninstall returns install dir (from exe or registry when installed, else default).
@@ -1105,10 +1220,10 @@ func getInstallDirForUninstall() string {
 }
 
 func removeShortcuts() {
-	home, _ := os.UserHomeDir()
-	for _, name := range []string{"GitMultiverse.lnk", "Uninstall GitMultiverse.lnk"} {
-		_ = os.Remove(filepath.Join(home, "Desktop", name))
-		_ = os.Remove(filepath.Join(home, "OneDrive", "Desktop", name))
+	for _, dir := range desktopCandidateDirs() {
+		for _, name := range []string{"GitMultiverse.lnk", "Uninstall GitMultiverse.lnk"} {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
 	}
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		sm := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
@@ -1133,6 +1248,9 @@ func removeDatabase() {
 }
 
 func removeInstallDir(installDir string) error {
+	if !isSafeInstallDirToRemove(installDir) {
+		return fmt.Errorf("refusing to remove non-GitMultiverse directory %q", installDir)
+	}
 	return os.RemoveAll(installDir)
 }
 

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -88,7 +89,7 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 	}
 
 	var existing models.Account
-	err = db.Where("user_id = ? AND provider = ? AND username = ?", userID, "github", user.Login).First(&existing).Error
+	err = db.Where("user_id = ? AND provider = ? AND (account_type = 'personal' OR LOWER(name) = LOWER(?)) AND username = ?", userID, "github", user.Login, user.Login).First(&existing).Error
 	if err != nil {
 		account := models.Account{
 			ID:          uuid.New(),
@@ -105,21 +106,22 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 				"importedVia": "oauth",
 			},
 		}
-		if err := db.Create(&account).Error; err == nil {
-			result.AccountsCreated++
-			existing = account
+		if cErr := db.Create(&account).Error; cErr != nil {
+			return nil, fmt.Errorf("create GitHub account '%s': %w", user.Login, cErr)
+		}
+		result.AccountsCreated++
+		existing = account
 
-			pattern := models.Pattern{
-				ID:          uuid.New(),
-				AccountID:   account.ID,
-				PatternType: models.PatternTypeOrg,
-				Pattern:     strings.ToLower(user.Login),
-				Priority:    9,
-				IsEnabled:   true,
-			}
-			if err := db.Create(&pattern).Error; err == nil {
-				result.PatternsCreated++
-			}
+		pattern := models.Pattern{
+			ID:          uuid.New(),
+			AccountID:   account.ID,
+			PatternType: models.PatternTypeOrg,
+			Pattern:     strings.ToLower(user.Login),
+			Priority:    9,
+			IsEnabled:   true,
+		}
+		if pErr := db.Create(&pattern).Error; pErr == nil {
+			result.PatternsCreated++
 		}
 	} else if existing.DisplayName == "" && displayName != "" {
 		existing.DisplayName = displayName
@@ -195,7 +197,9 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		return nil, fmt.Errorf("failed to fetch GitLab profile: %w", err)
 	}
 
-	result.Emails = append(result.Emails, user.Email)
+	if user.Email != "" {
+		result.Emails = append(result.Emails, user.Email)
+	}
 
 	displayName := user.Name
 	if displayName == "" {
@@ -244,6 +248,87 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 	}
 
 	return result, nil
+}
+
+// UploadSSHPublicKeyToGitHub uploads a public SSH key to the authenticated GitHub user's account.
+func UploadSSHPublicKeyToGitHub(token, title, publicKey string) error {
+	if strings.TrimSpace(token) == "" {
+		return fmt.Errorf("GitHub access token is required to upload an SSH key")
+	}
+	if strings.TrimSpace(publicKey) == "" {
+		return fmt.Errorf("SSH public key cannot be empty")
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "GitMultiverse"
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"title": title,
+		"key":   strings.TrimSpace(publicKey),
+	})
+	req, err := http.NewRequest("POST", "https://api.github.com/user/keys", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := providerHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 422 && strings.Contains(string(body), "already in use") {
+		return nil
+	}
+	return fmt.Errorf("GitHub SSH key upload failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// CheckTokenHealth probes GitHub or GitLab user endpoints to check whether a saved token is valid and reads expiry headers if returned.
+type TokenHealthResult struct {
+	Valid     bool   `json:"valid"`
+	Username  string `json:"username,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	Scopes    string `json:"scopes,omitempty"`
+	Message   string `json:"message"`
+}
+
+func CheckTokenHealth(provider, token string) TokenHealthResult {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return TokenHealthResult{Valid: false, Message: "No token stored"}
+	}
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	endpoint := "https://api.github.com/user"
+	if prov == models.ProviderGitLab {
+		endpoint = "https://gitlab.com/api/v4/user"
+	} else if prov != models.ProviderGitHub && prov != "" {
+		return TokenHealthResult{Valid: true, Message: "Token stored (live expiry check supported for GitHub/GitLab)"}
+	}
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return TokenHealthResult{Valid: false, Message: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := providerHTTPClient.Do(req)
+	if err != nil {
+		return TokenHealthResult{Valid: false, Message: "Network error: " + err.Error()}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	exp := strings.TrimSpace(resp.Header.Get("GitHub-Authentication-Token-Expiration"))
+	scopes := strings.TrimSpace(resp.Header.Get("X-OAuth-Scopes"))
+	if resp.StatusCode == 200 {
+		msg := "Token active"
+		if exp != "" {
+			msg = "Token active (expires " + exp + ")"
+		}
+		return TokenHealthResult{Valid: true, ExpiresAt: exp, Scopes: scopes, Message: msg}
+	}
+	return TokenHealthResult{Valid: false, ExpiresAt: exp, Scopes: scopes, Message: fmt.Sprintf("Server rejected token (HTTP %d)", resp.StatusCode)}
 }
 
 func githubGet[T any](token, url string) (*T, error) {

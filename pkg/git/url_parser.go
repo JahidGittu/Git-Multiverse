@@ -27,30 +27,37 @@ type GitURL struct {
 	Error   error
 }
 
-// ParseURL parses a Git URL and extracts all components
+// ParseURL parses a Git URL and extracts all components safely.
 func ParseURL(input string) *GitURL {
-	// Trim whitespace
 	input = strings.TrimSpace(input)
-	
+
 	result := &GitURL{
 		Original: input,
-		IsValid: false,
+		IsValid:  false,
 	}
-	
+
 	if input == "" {
 		result.Error = fmt.Errorf("empty URL")
 		return result
 	}
-	if strings.ContainsAny(input, "\r\n\x00") || strings.HasPrefix(input, "-") {
+	if strings.ContainsAny(input, "\r\n\x00\t\"'`$") || strings.HasPrefix(input, "-") {
 		result.Error = fmt.Errorf("unsafe repository URL")
 		return result
 	}
-	low := strings.ToLower(input)
-	if strings.HasPrefix(low, "ext::") || strings.HasPrefix(low, "fd::") {
-		result.Error = fmt.Errorf("external git transport helpers (ext::/fd::) are blocked for security")
+	// Block ALL git remote transport helpers (<helper>::<address>) before the first slash.
+	firstSlash := strings.IndexByte(input, '/')
+	checkPart := input
+	if firstSlash >= 0 {
+		checkPart = input[:firstSlash]
+	}
+	if strings.Contains(checkPart, "::") && !strings.Contains(checkPart, "://") {
+		result.Error = fmt.Errorf("external git transport helpers (::) are blocked for security")
 		return result
 	}
-	
+	if strings.HasPrefix(input, "./") || strings.HasPrefix(input, "../") || strings.HasPrefix(input, "/") || isWindowsDrivePath(input) {
+		return parseLocalPathURL(input, result)
+	}
+
 	// Try parsing SCP-style SSH URLs (user@host:path) when no scheme is present.
 	if !strings.Contains(input, "://") && isSCPStyleURL(input) {
 		return parseSCPStyle(input, result)
@@ -58,6 +65,47 @@ func ParseURL(input string) *GitURL {
 
 	// Try parsing as standard URL
 	return parseStandardURL(input, result)
+}
+
+func isWindowsDrivePath(s string) bool {
+	return len(s) >= 3 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
+}
+
+func parseLocalPathURL(input string, result *GitURL) *GitURL {
+	slashPath := strings.TrimSuffix(strings.ReplaceAll(input, "\\", "/"), ".git")
+	slashPath = strings.TrimRight(slashPath, "/")
+	parts := strings.Split(slashPath, "/")
+	repo := ""
+	if len(parts) > 0 {
+		repo = parts[len(parts)-1]
+	}
+	if !isSafeRepoSegment(repo) {
+		result.Error = fmt.Errorf("unsafe local repository name: %q", repo)
+		return result
+	}
+	result.Protocol = "file"
+	result.Path = slashPath
+	result.Repo = repo
+	result.Provider = "local"
+	result.IsValid = true
+	return result
+}
+
+func isSafeRepoSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, "-") {
+		return false
+	}
+	return !strings.ContainsAny(seg, `/\:`+"\x00\r\n<>\"|?*")
+}
+
+func isSafeHostOrUser(val string, allowAt bool) bool {
+	if val == "" || strings.HasPrefix(val, "-") || strings.ContainsAny(val, " \t\r\n\x00/\\`'\"$;|&<>") {
+		return false
+	}
+	if !allowAt && strings.ContainsRune(val, '@') {
+		return false
+	}
+	return true
 }
 
 func isSCPStyleURL(input string) bool {
@@ -113,20 +161,38 @@ func parseStandardURL(input string, result *GitURL) *GitURL {
 		return result
 	}
 	
-	result.Protocol = parsed.Scheme
+	result.Protocol = strings.ToLower(parsed.Scheme)
+	switch result.Protocol {
+	case "https", "http", "ssh", "git", "file":
+	default:
+		result.Error = fmt.Errorf("unsupported repository protocol: %s", result.Protocol)
+		return result
+	}
+	if result.Protocol == "file" {
+		return parseLocalPathURL(parsed.Path, result)
+	}
+
 	result.Host = parsed.Hostname()
 	result.Port = parsed.Port()
-	
+	if !isSafeHostOrUser(result.Host, false) {
+		result.Error = fmt.Errorf("invalid repository host: %q", result.Host)
+		return result
+	}
+
 	// Parse user
 	if parsed.User != nil {
 		result.User = parsed.User.Username()
+		if !isSafeHostOrUser(result.User, false) {
+			result.Error = fmt.Errorf("invalid repository user: %q", result.User)
+			return result
+		}
 	} else if result.Protocol == "ssh" || result.Protocol == "git" {
 		result.User = "git"
 	}
-	
+
 	// Parse path
 	result.Path = strings.TrimSuffix(parsed.Path, ".git")
-	
+
 	// Extract owner and repo cleanly (supports GitLab nested subgroups like group/sub/repo)
 	if result.Path != "" && result.Path != "/" {
 		parts := strings.Split(strings.TrimPrefix(result.Path, "/"), "/")
@@ -138,10 +204,14 @@ func parseStandardURL(input string, result *GitURL) *GitURL {
 			result.Repo = ""
 		}
 	}
-	
+	if result.Repo != "" && !isSafeRepoSegment(result.Repo) {
+		result.Error = fmt.Errorf("unsafe repository name: %q", result.Repo)
+		return result
+	}
+
 	// Detect provider
 	result.Provider = detectProvider(result.Host)
-	
+
 	result.IsValid = true
 	return result
 }
@@ -159,6 +229,10 @@ func parseSCPStyle(input string, result *GitURL) *GitURL {
 	result.Protocol = "ssh"
 	result.User = matches[1]
 	result.Host = matches[2]
+	if !isSafeHostOrUser(result.User, false) || !isSafeHostOrUser(result.Host, false) {
+		result.Error = fmt.Errorf("unsafe SSH host or user")
+		return result
+	}
 	result.Path = strings.TrimSuffix(strings.TrimPrefix(matches[3], "/"), ".git")
 
 	// Extract owner and repo (supports nested subgroups cleanly)
@@ -170,10 +244,14 @@ func parseSCPStyle(input string, result *GitURL) *GitURL {
 		result.Owner = parts[0]
 		result.Repo = ""
 	}
-	
+	if result.Repo != "" && !isSafeRepoSegment(result.Repo) {
+		result.Error = fmt.Errorf("unsafe repository name: %q", result.Repo)
+		return result
+	}
+
 	// Detect provider
 	result.Provider = detectProvider(result.Host)
-	
+
 	result.IsValid = true
 	return result
 }

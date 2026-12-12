@@ -1,13 +1,13 @@
 package handlers
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/config"
+	"github.com/gitmultiverse/gitmultiverse/internal/middleware"
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
@@ -15,6 +15,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+// AppVersion can be injected at build time via -ldflags.
+var AppVersion = "2.1.0"
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
@@ -76,12 +79,23 @@ func (h *Handlers) HealthCheck(w http.ResponseWriter, r *http.Request) {
 
 	Success(w, map[string]string{
 		"status":  "healthy",
-		"version": "1.0.0",
+		"version": AppVersion,
 	})
+}
+
+func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method != method {
+		Error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return false
+	}
+	return true
 }
 
 // Register handles user registration
 func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
 	var input models.CreateUserInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -89,7 +103,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate input
-	if input.FullName == "" {
+	if strings.TrimSpace(input.FullName) == "" {
 		Error(w, http.StatusBadRequest, "Full name is required")
 		return
 	}
@@ -100,7 +114,11 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Password must be at least 8 characters")
 			return
 		}
-		hashed, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+		cost := h.cfg.Security.HashCost
+		if cost < bcrypt.MinCost || cost > bcrypt.MaxCost {
+			cost = bcrypt.DefaultCost
+		}
+		hashed, err := bcrypt.GenerateFromPassword([]byte(input.Password), cost)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Failed to process password")
 			return
@@ -114,7 +132,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		ID:           uuid.New(),
 		Email:        input.Email,
 		PasswordHash: passwordHash,
-		FullName:     input.FullName,
+		FullName:     strings.TrimSpace(input.FullName),
 		IsGuest:      input.IsGuest,
 		IsActive:     true,
 		Settings:     models.MapJSON{},
@@ -129,8 +147,11 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 	Success(w, user.ToResponse())
 }
 
-// Login handles user login -- generates a session API key stored in config.
+// Login handles user login -- issues a per-user signed JWT backed by a DB Session record.
 func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
 	var input struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
@@ -151,44 +172,89 @@ func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenBytes := make([]byte, 32)
-	if _, err := rand.Read(tokenBytes); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to generate session token")
+	sessionID := uuid.New()
+	expiresAt := time.Now().Add(24 * time.Hour)
+	token, err := middleware.SignSessionToken(h.cfg.Security.JWTSecret, user.ID, sessionID, expiresAt)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to sign session token")
 		return
 	}
-	token := hex.EncodeToString(tokenBytes)
-	h.cfg.APIKey = token
 
-	Success(w, map[string]string{
-		"token": token,
+	sess := &models.Session{
+		ID:        sessionID,
+		UserID:    user.ID,
+		Token:     middleware.HashSessionToken(token),
+		ExpiresAt: expiresAt,
+		IsActive:  true,
+	}
+	if err := h.db.WithContext(r.Context()).Create(sess).Error; err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+
+	Success(w, map[string]interface{}{
+		"token":      token,
+		"expires_at": expiresAt,
 	})
 }
 
-// Logout handles user logout -- clears the API key.
+// Logout revokes only the caller's session without touching server config.
 func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
-	h.cfg.APIKey = ""
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if sid, ok := r.Context().Value(middleware.ContextSessionIDKey).(uuid.UUID); ok && sid != uuid.Nil {
+		_ = h.db.WithContext(r.Context()).Model(&models.Session{}).Where("id = ?", sid).Update("is_active", false).Error
+	}
 	Success(w, map[string]string{
 		"message": "Logged out successfully",
 	})
 }
 
-// RefreshToken handles token refresh -- generates a new API key.
+// RefreshToken rotates the authenticated caller's session token cleanly.
 func (h *Handlers) RefreshToken(w http.ResponseWriter, r *http.Request) {
-	tokenBytes := make([]byte, 32)
-	if _, err := rand.Read(tokenBytes); err != nil {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil || userID == uuid.Nil {
+		Error(w, http.StatusUnauthorized, "Authenticated user required")
+		return
+	}
+	if oldSID, ok := r.Context().Value(middleware.ContextSessionIDKey).(uuid.UUID); ok && oldSID != uuid.Nil {
+		_ = h.db.WithContext(r.Context()).Model(&models.Session{}).Where("id = ?", oldSID).Update("is_active", false).Error
+	}
+
+	sessionID := uuid.New()
+	expiresAt := time.Now().Add(24 * time.Hour)
+	token, err := middleware.SignSessionToken(h.cfg.Security.JWTSecret, userID, sessionID, expiresAt)
+	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to generate token")
 		return
 	}
-	token := hex.EncodeToString(tokenBytes)
-	h.cfg.APIKey = token
+	sess := &models.Session{
+		ID:        sessionID,
+		UserID:    userID,
+		Token:     middleware.HashSessionToken(token),
+		ExpiresAt: expiresAt,
+		IsActive:  true,
+	}
+	if err := h.db.WithContext(r.Context()).Create(sess).Error; err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to save refreshed session")
+		return
+	}
 
-	Success(w, map[string]string{
-		"token": token,
+	Success(w, map[string]interface{}{
+		"token":      token,
+		"expires_at": expiresAt,
 	})
 }
 
 // CreateGuest creates a guest user
 func (h *Handlers) CreateGuest(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
 	userRepo := repository.NewUserRepository(h.db)
 	user, err := userRepo.FindOrCreateGuest(r.Context(), "Guest User")
 	if err != nil {
@@ -212,6 +278,9 @@ func (h *Handlers) AccountHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) resolveRequestUserID(r *http.Request) (uuid.UUID, error) {
+	if userID, ok := r.Context().Value(middleware.ContextUserIDKey).(uuid.UUID); ok && userID != uuid.Nil {
+		return userID, nil
+	}
 	if userID, ok := r.Context().Value("userID").(uuid.UUID); ok && userID != uuid.Nil {
 		return userID, nil
 	}
@@ -283,9 +352,17 @@ func (h *Handlers) createAccount(w http.ResponseWriter, r *http.Request) {
 
 	if input.SSHKeyID != nil {
 		id, err := uuid.Parse(*input.SSHKeyID)
-		if err == nil {
-			account.SSHKeyID = &id
+		if err != nil {
+			Error(w, http.StatusBadRequest, "Invalid SSH key ID")
+			return
 		}
+		sshKeyRepo := repository.NewSSHKeyRepository(h.db)
+		key, kErr := sshKeyRepo.FindByID(r.Context(), id)
+		if kErr != nil || key == nil || key.UserID != userID {
+			Error(w, http.StatusForbidden, "SSH key not found for current user")
+			return
+		}
+		account.SSHKeyID = &id
 	}
 
 	accountRepo := repository.NewAccountRepository(h.db)
@@ -439,8 +516,13 @@ func (h *Handlers) PatternHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) listPatterns(w http.ResponseWriter, r *http.Request) {
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
+	}
 	patternRepo := repository.NewPatternRepository(h.db)
-	patterns, err := patternRepo.FindAllEnabled(r.Context())
+	patterns, err := patternRepo.FindAllEnabledByUserID(r.Context(), userID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list patterns")
 		return
@@ -466,6 +548,16 @@ func (h *Handlers) createPattern(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid account ID")
 		return
 	}
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
+	}
+	acct, aErr := repository.NewAccountRepository(h.db).FindByID(r.Context(), accountID)
+	if aErr != nil || acct == nil || acct.UserID != userID {
+		Error(w, http.StatusForbidden, "Account does not belong to current user")
+		return
+	}
 
 	pattern := &models.Pattern{
 		AccountID:   accountID,
@@ -486,6 +578,9 @@ func (h *Handlers) createPattern(w http.ResponseWriter, r *http.Request) {
 
 // DetectAccount handles account detection requests
 func (h *Handlers) DetectAccount(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
 	var input struct {
 		URL string `json:"url"`
 	}
@@ -498,9 +593,14 @@ func (h *Handlers) DetectAccount(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "URL is required")
 		return
 	}
+	userID, err := h.resolveRequestUserID(r)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve user")
+		return
+	}
 
 	interceptor := services.NewGitInterceptor(h.db, h.cfg)
-	account, pattern, confidence, err := interceptor.DetectAccount(input.URL)
+	account, pattern, confidence, err := interceptor.DetectAccountForUser(userID, input.URL)
 	if err != nil {
 		Error(w, http.StatusNotFound, "No matching account found")
 		return

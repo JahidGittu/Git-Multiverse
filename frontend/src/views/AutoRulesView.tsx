@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   FolderGit2,
@@ -46,6 +46,11 @@ export default function AutoRulesView({
   const [testResult, setTestResult] = useState<DetectResult | null>(null);
   const [testErr, setTestErr] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!ruleAcct && accounts.length > 0) setRuleAcct(accounts[0].name);
+    if (!patAcctID && accounts.length > 0) setPatAcctID(accounts[0].id);
+  }, [accounts, ruleAcct, patAcctID]);
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -219,6 +224,8 @@ export default function AutoRulesView({
                     </div>
                   </div>
                   <button
+                    type="button"
+                    aria-label={`Remove folder rule ${r.directory}`}
                     onClick={async () => {
                       try {
                         await removeDirectoryRule(r.directory);
@@ -228,7 +235,7 @@ export default function AutoRulesView({
                         toast(String(err), 'error');
                       }
                     }}
-                    className="btn-ghost text-red-500 p-1.5 shrink-0"
+                    className="btn-ghost text-app-err p-1.5 shrink-0"
                     title="Remove rule"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -302,6 +309,8 @@ export default function AutoRulesView({
                     <div className="text-[11px] text-app-muted mt-0.5">→ {acctName(p.account_id)}</div>
                   </div>
                   <button
+                    type="button"
+                    aria-label={`Delete URL pattern ${p.pattern}`}
                     onClick={async () => {
                       try {
                         await deletePattern(p.id);
@@ -311,7 +320,7 @@ export default function AutoRulesView({
                         toast(String(err), 'error');
                       }
                     }}
-                    className="btn-ghost text-red-500 p-1.5 shrink-0"
+                    className="btn-ghost text-app-err p-1.5 shrink-0"
                     title="Delete pattern"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

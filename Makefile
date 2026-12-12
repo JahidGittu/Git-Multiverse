@@ -1,8 +1,8 @@
 .PHONY: all build cli server interceptor clean test install dev doctor scan \
        build-all frontend-build wails-build wails-dev docker release e2e
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "2.0.0")
-LDFLAGS := -s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$(VERSION) -X main.version=$(VERSION)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "2.1.0")
+LDFLAGS := -s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$(VERSION) -X main.version=$(VERSION) -X main.appVersion=$(VERSION)
 
 # ─── Core Builds ───────────────────────────────────────────────
 
@@ -26,7 +26,7 @@ test:
 	go test -v -count=1 ./...
 
 clean:
-	rm -rf bin/ dist/ frontend/dist/
+	rm -rf bin/ dist/ frontend/dist/ cmd/GitMultiverse/bin/
 
 # ─── Cross-Platform CLI Builds ─────────────────────────────────
 

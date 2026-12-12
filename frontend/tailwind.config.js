@@ -21,6 +21,9 @@ export default {
           text: 'rgb(var(--app-text) / <alpha-value>)',
           muted: 'rgb(var(--app-muted) / <alpha-value>)',
           dim: 'rgb(var(--app-dim) / <alpha-value>)',
+          ok: 'rgb(var(--app-ok) / <alpha-value>)',
+          warn: 'rgb(var(--app-warn) / <alpha-value>)',
+          err: 'rgb(var(--app-err) / <alpha-value>)',
         },
       },
       fontFamily: {

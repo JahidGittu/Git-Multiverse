@@ -110,7 +110,7 @@ Examples:
 		}
 
 		fmt.Printf("\n  Initializing '%s' with %s (%s)...\n", targetPath, selectedAcc.Name, selectedAcc.AuthorName())
-		gitInit := exec.Command("git", "init", targetPath)
+		gitInit := exec.Command("git", "init", "--", targetPath)
 		gitInit.Stdout = os.Stdout
 		gitInit.Stderr = os.Stderr
 		if err := gitInit.Run(); err != nil {

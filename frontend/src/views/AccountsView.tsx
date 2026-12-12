@@ -14,6 +14,7 @@ import Modal from '../components/Modal';
 import {
   authGitHub,
   authGitLab,
+  checkAccountTokenHealth,
   completeGitHubDeviceFlow,
   createAccount,
   deleteAccountCredential,
@@ -28,8 +29,9 @@ import {
   startGitHubDeviceFlow,
   storeAccountCredential,
   updateAccount,
+  uploadSSHKeyToAccountGitHub,
 } from '../api';
-import type { Account, DeviceCodeResponse, SSHKey } from '../api/types';
+import type { Account, DeviceCodeResponse, SSHKey, TokenHealthResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface AccountsViewProps {
@@ -93,6 +95,12 @@ export default function AccountsView({
   const [patProvider, setPatProvider] = useState<'github' | 'gitlab'>('github');
   const [importPAT, setImportPAT] = useState('');
   const [busy, setBusy] = useState(false);
+  const [tokenHealthMap, setTokenHealthMap] = useState<Record<string, TokenHealthResult>>({});
+  const [checkingTokenId, setCheckingTokenId] = useState<string | null>(null);
+  const githubPATAccounts = accounts.filter(
+    (a) => a.provider === 'github' && a.has_token
+  );
+  const [uploadAcctId, setUploadAcctId] = useState('');
 
   const openAdd = () => {
     setEditing(null);
@@ -337,6 +345,11 @@ export default function AccountsView({
                       <span className="pill-warn">No Token</span>
                     )}
                     {acc.ssh_key_id && <span className="pill-accent">SSH Linked</span>}
+                    {tokenHealthMap[acc.id] && (
+                      <span className={tokenHealthMap[acc.id].valid ? 'pill-ok' : 'pill-err'}>
+                        {tokenHealthMap[acc.id].message}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs font-mono text-app-muted truncate">
                     {acc.display_name || acc.username} &lt;{acc.email}&gt; • @{acc.username}
@@ -361,6 +374,28 @@ export default function AccountsView({
                     <KeyRound className="w-3.5 h-3.5 text-emerald-500" />
                     {acc.has_token ? 'Update Token' : 'Add Token'}
                   </button>
+                  {acc.has_token && (
+                    <button
+                      type="button"
+                      disabled={checkingTokenId === acc.id}
+                      onClick={async () => {
+                        setCheckingTokenId(acc.id);
+                        try {
+                          const res = await checkAccountTokenHealth(acc.id);
+                          setTokenHealthMap((prev) => ({ ...prev, [acc.id]: res }));
+                          toast(res.message, res.valid ? 'success' : 'warning');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setCheckingTokenId(null);
+                        }
+                      }}
+                      className="btn-ghost"
+                      title="Verify token validity and expiration"
+                    >
+                      {checkingTokenId === acc.id ? 'Checking...' : 'Check Token'}
+                    </button>
+                  )}
                   {acc.has_token && (
                     <button
                       onClick={async () => {
@@ -397,8 +432,10 @@ export default function AccountsView({
                     Edit
                   </button>
                   <button
+                    type="button"
+                    aria-label={`Delete account ${acc.name}`}
                     onClick={() => setConfirmDeleteAccount(acc)}
-                    className="btn-ghost text-red-500 hover:bg-red-500/10"
+                    className="btn-ghost text-app-err hover:bg-app-err/10"
                     title="Delete profile & credentials"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -417,9 +454,9 @@ export default function AccountsView({
               <label className="field-label">New SSH Key Name (~/.ssh/)</label>
               <input required value={sshName} onChange={(e) => setSshName(e.target.value)} className="input font-mono" />
             </div>
-            <div className="w-40">
-              <label className="field-label">Key Type</label>
-              <select value={sshType} onChange={(e) => setSshType(e.target.value as 'ed25519' | 'rsa')} className="select">
+            <div className="w-48">
+              <label htmlFor="ssh-key-type" className="field-label">Key Type</label>
+              <select id="ssh-key-type" value={sshType} onChange={(e) => setSshType(e.target.value as 'ed25519' | 'rsa')} className="select">
                 <option value="ed25519">Ed25519 (Recommended)</option>
                 <option value="rsa">RSA 4096</option>
               </select>
@@ -449,15 +486,54 @@ export default function AccountsView({
               <div className="p-8 text-center text-xs text-app-muted">No SSH keys registered yet.</div>
             ) : (
               sshKeys.map((k) => (
-                <div key={k.id} className="p-4 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono font-semibold text-app-text">{k.name}</span>
+                <div key={k.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-mono font-semibold text-app-text truncate">{k.name}</span>
                       <span className="pill-accent">{k.key_type}</span>
                     </div>
                     <div className="text-[11px] font-mono text-app-dim truncate mt-0.5">{k.fingerprint}</div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {githubPATAccounts.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        {githubPATAccounts.length > 1 && (
+                          <select
+                            aria-label="GitHub account for SSH upload"
+                            value={uploadAcctId || githubPATAccounts[0].id}
+                            onChange={(e) => setUploadAcctId(e.target.value)}
+                            className="select !w-36 py-1 text-[11px] shrink-0"
+                          >
+                            {githubPATAccounts.map((ga) => (
+                              <option key={ga.id} value={ga.id}>
+                                {ga.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            const targetAcct = uploadAcctId || githubPATAccounts[0]?.id;
+                            if (!targetAcct) return;
+                            setBusy(true);
+                            try {
+                              await uploadSSHKeyToAccountGitHub(targetAcct, k.id);
+                              toast(`Uploaded '${k.name}' public key to GitHub`, 'success');
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="btn-secondary py-1.5"
+                          title="Uploads this public key directly to your GitHub account via API"
+                        >
+                          Upload to GitHub
+                        </button>
+                      </div>
+                    )}
                     <button
                       onClick={async () => {
                         try {
@@ -472,8 +548,10 @@ export default function AccountsView({
                       <Copy className="w-3.5 h-3.5" /> Copy Public Key
                     </button>
                     <button
+                      type="button"
+                      aria-label={`Delete SSH key ${k.name}`}
                       onClick={() => setConfirmDeleteSSHKey(k)}
-                      className="btn-ghost text-red-500 hover:bg-red-500/10"
+                      className="btn-ghost text-app-err hover:bg-app-err/10"
                       title="Delete SSH key"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

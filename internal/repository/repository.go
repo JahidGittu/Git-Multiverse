@@ -2,11 +2,13 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Repository provides generic CRUD operations
@@ -76,8 +78,16 @@ func NewAccountRepository(db *gorm.DB) *AccountRepository {
 	return &AccountRepository{db: db}
 }
 
-// Create creates a new account
+// Create creates a new account, enforcing at most one default account per user.
 func (r *AccountRepository) Create(ctx context.Context, account *models.Account) error {
+	if account != nil && account.IsDefault && account.UserID != uuid.Nil {
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&models.Account{}).Where("user_id = ?", account.UserID).Update("is_default", false).Error; err != nil {
+				return err
+			}
+			return tx.Create(account).Error
+		})
+	}
 	return r.db.WithContext(ctx).Create(account).Error
 }
 
@@ -108,9 +118,9 @@ func (r *AccountRepository) FindDefault(ctx context.Context, userID uuid.UUID) (
 	return &account, nil
 }
 
-// Update updates an account
+// Update updates an account without clobbering foreign keys from preloaded associations.
 func (r *AccountRepository) Update(ctx context.Context, account *models.Account) error {
-	return r.db.WithContext(ctx).Save(account).Error
+	return r.db.WithContext(ctx).Omit(clause.Associations).Save(account).Error
 }
 
 // Delete deletes an account
@@ -118,15 +128,20 @@ func (r *AccountRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return r.db.WithContext(ctx).Delete(&models.Account{}, "id = ?", id).Error
 }
 
-// SetDefault sets an account as default and unsets others
+// SetDefault sets an account as default and unsets others atomically within the user scope.
 func (r *AccountRepository) SetDefault(ctx context.Context, accountID uuid.UUID, userID uuid.UUID) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Unset current default
 		if err := tx.Model(&models.Account{}).Where("user_id = ?", userID).Update("is_default", false).Error; err != nil {
 			return err
 		}
-		// Set new default
-		return tx.Model(&models.Account{}).Where("id = ?", accountID).Update("is_default", true).Error
+		res := tx.Model(&models.Account{}).Where("id = ? AND user_id = ?", accountID, userID).Update("is_default", true)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
 	})
 }
 
@@ -174,11 +189,14 @@ func (r *UserRepository) FindGuest(ctx context.Context) (*models.User, error) {
 	return &user, nil
 }
 
-// FindOrCreateGuest finds an existing guest user or creates a new one.
-// Uses deterministic ordering so we always get the same user.
+// FindOrCreateGuest finds an existing guest user or creates a new one atomically.
 func (r *UserRepository) FindOrCreateGuest(ctx context.Context, fullName string) (*models.User, error) {
-	if user, err := r.FindGuest(ctx); err == nil {
+	user, err := r.FindGuest(ctx)
+	if err == nil {
 		return user, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("lookup guest user: %w", err)
 	}
 
 	guest := &models.User{
@@ -189,6 +207,9 @@ func (r *UserRepository) FindOrCreateGuest(ctx context.Context, fullName string)
 	}
 
 	if err := r.db.WithContext(ctx).Create(guest).Error; err != nil {
+		if existing, retryErr := r.FindGuest(ctx); retryErr == nil {
+			return existing, nil
+		}
 		return nil, fmt.Errorf("failed to create guest user: %w", err)
 	}
 
@@ -288,6 +309,18 @@ func (r *PatternRepository) FindByAccountID(ctx context.Context, accountID uuid.
 func (r *PatternRepository) FindAllEnabled(ctx context.Context) ([]models.Pattern, error) {
 	var patterns []models.Pattern
 	result := r.db.WithContext(ctx).Where("is_enabled = ?", true).Preload("Account").Order("priority desc").Find(&patterns)
+	return patterns, result.Error
+}
+
+// FindAllEnabledByUserID finds all enabled patterns scoped strictly to a specific user's accounts.
+func (r *PatternRepository) FindAllEnabledByUserID(ctx context.Context, userID uuid.UUID) ([]models.Pattern, error) {
+	var patterns []models.Pattern
+	result := r.db.WithContext(ctx).
+		Joins("JOIN accounts ON accounts.id = patterns.account_id").
+		Where("patterns.is_enabled = ? AND accounts.user_id = ?", true, userID).
+		Preload("Account").
+		Order("patterns.priority desc").
+		Find(&patterns)
 	return patterns, result.Error
 }
 

@@ -202,7 +202,9 @@ func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) er
 			return fmt.Errorf("failed to delete SSH keys: %w", err)
 		}
 
-		_ = tx.Where("user_id = ?", userID).Delete(&models.OrganizationMember{}).Error
+		if err := tx.Where("user_id = ?", userID).Delete(&models.OrganizationMember{}).Error; err != nil {
+			return fmt.Errorf("failed to delete organization memberships: %w", err)
+		}
 		if err := tx.Where("user_id = ?", userID).Delete(&models.TeamMember{}).Error; err != nil {
 			return fmt.Errorf("failed to delete team memberships: %w", err)
 		}
@@ -267,7 +269,9 @@ func RemoveUserDataInProcess(db *gorm.DB, ctx context.Context, userID uuid.UUID)
 		if err := tx.Where("user_id = ?", userID).Delete(&models.SSHKey{}).Error; err != nil {
 			return fmt.Errorf("failed to delete SSH keys: %w", err)
 		}
-		_ = tx.Where("user_id = ?", userID).Delete(&models.OrganizationMember{}).Error
+		if err := tx.Where("user_id = ?", userID).Delete(&models.OrganizationMember{}).Error; err != nil {
+			return fmt.Errorf("failed to delete organization memberships: %w", err)
+		}
 		if err := tx.Where("user_id = ?", userID).Delete(&models.TeamMember{}).Error; err != nil {
 			return fmt.Errorf("failed to delete team memberships: %w", err)
 		}
@@ -281,8 +285,13 @@ func RemoveUserDataInProcess(db *gorm.DB, ctx context.Context, userID uuid.UUID)
 	for _, dir := range AppConfigCandidateDirs() {
 		_ = os.RemoveAll(filepath.Join(dir, "profiles"))
 		_ = os.Remove(filepath.Join(dir, ".master_key"))
+		_ = os.Remove(filepath.Join(dir, ".jwt_secret"))
 		_ = os.Remove(filepath.Join(dir, "ui-state.json"))
+		_ = os.Remove(filepath.Join(dir, "workbench_state.json"))
+		_ = os.Remove(filepath.Join(dir, "gitmultiverse-backup.json"))
 	}
+	_ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error
+	_ = db.Exec("VACUUM").Error
 	return nil
 }
 
@@ -334,7 +343,10 @@ func removeDirectoryRulesForAccount(accountName string, dirs []string) {
 	if slug == "" {
 		return
 	}
-	profileName := fmt.Sprintf("profile_%s.gitconfig", slug)
+	profileNames := []string{
+		fmt.Sprintf("%s.gitconfig", slug),
+		fmt.Sprintf("profile_%s.gitconfig", slug),
+	}
 	if out, err := HiddenCmd("git", "config", "--global", "--list", "-z").Output(); err == nil {
 		for _, rec := range strings.Split(string(out), "\x00") {
 			parts := strings.SplitN(rec, "\n", 2)
@@ -343,15 +355,20 @@ func removeDirectoryRulesForAccount(accountName string, dirs []string) {
 			}
 			key := strings.TrimSpace(parts[0])
 			val := strings.ToLower(filepath.ToSlash(strings.TrimSpace(parts[1])))
-			if strings.HasPrefix(strings.ToLower(key), "includeif.") &&
-				strings.HasSuffix(strings.ToLower(key), ".path") &&
-				strings.Contains(val, "/profiles/"+strings.ToLower(profileName)) {
-				_ = HiddenCmd("git", "config", "--global", "--unset-all", key).Run()
+			if strings.HasPrefix(strings.ToLower(key), "includeif.") && strings.HasSuffix(strings.ToLower(key), ".path") {
+				for _, pn := range profileNames {
+					if strings.Contains(val, "/profiles/"+strings.ToLower(pn)) {
+						_ = HiddenCmd("git", "config", "--global", "--unset-all", key).Run()
+						break
+					}
+				}
 			}
 		}
 	}
 	for _, dir := range AppConfigCandidateDirs() {
-		_ = os.Remove(filepath.Join(dir, "profiles", profileName))
+		for _, pn := range profileNames {
+			_ = os.Remove(filepath.Join(dir, "profiles", pn))
+		}
 	}
 }
 
@@ -380,7 +397,8 @@ func removeSSHConfigEntry(sshDir, keyName string) {
 			pendingComments = append(pendingComments, line)
 			continue
 		}
-		if strings.HasPrefix(lower, "host ") || strings.HasPrefix(lower, "match ") {
+		fields := strings.Fields(trimmed)
+		if len(fields) > 0 && (strings.EqualFold(fields[0], "host") || strings.EqualFold(fields[0], "match")) {
 			if len(current.lines) > 0 {
 				blocks = append(blocks, current)
 			}
@@ -504,6 +522,9 @@ func clearWindowsCredentials(email, username, provider string) {
 				continue
 			}
 			target := strings.TrimSpace(t[7:])
+			if idx := strings.Index(strings.ToLower(target), "target="); idx >= 0 {
+				target = strings.TrimSpace(target[idx+len("target="):])
+			}
 			low := strings.ToLower(target)
 			if strings.HasPrefix(low, "gh:") {
 				continue

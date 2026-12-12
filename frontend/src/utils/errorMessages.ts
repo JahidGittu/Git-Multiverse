@@ -14,12 +14,12 @@ export function humanizeError(rawInput: unknown): string {
     return `Push blocked: Git tried logging in as '${deniedMatch[2]}' on '${deniedMatch[1]}'. Switch repo login or save a valid token for that account.`;
   }
 
-  if (lower.includes('403') || lower.includes('forbidden')) {
+  if (/\b403\b/.test(lower) || lower.includes('forbidden')) {
     return 'Push blocked (access denied): Cached Windows/OS credentials belong to an account without write access to this repository.';
   }
 
   if (
-    lower.includes('401') ||
+    /\b401\b/.test(lower) ||
     lower.includes('authentication failed') ||
     lower.includes('invalid username or password') ||
     lower.includes('logon failed') ||
@@ -28,7 +28,7 @@ export function humanizeError(rawInput: unknown): string {
     return 'Login rejected: Your Access Token (PAT) or saved password is invalid or expired. Update it in Accounts & Logins.';
   }
 
-  if (lower.includes('repository not found') || lower.includes('404')) {
+  if (lower.includes('repository not found') || /\b404\b/.test(lower) || lower.includes('http 404')) {
     return 'Repository not found or access denied: Check the repository URL, or ensure the active account has access to this private repo.';
   }
 
@@ -38,6 +38,14 @@ export function humanizeError(rawInput: unknown): string {
 
   if (lower.includes('author identity unknown') || lower.includes('please tell me who you are')) {
     return 'Missing commit author: Choose your Git name and email (pick an account and apply it to this project or everywhere).';
+  }
+
+  if (lower.includes('index.lock') || lower.includes('another git process')) {
+    return 'Repository is busy: Another Git process holds a lock file (.git/index.lock). Wait for it to finish or remove stale lock files.';
+  }
+
+  if (lower.includes('gpg failed to sign')) {
+    return 'Commit signing failed: GPG could not sign this commit. Verify your GPG key ID and gpg-agent passphrase cache.';
   }
 
   if (lower.includes('non-fast-forward') || lower.includes('fetch first') || lower.includes('[rejected]')) {

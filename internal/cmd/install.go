@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 
@@ -84,21 +83,8 @@ and passes all other commands through to the real git binary.`,
 			}
 		}
 
-		// If running inside source tree with go.mod, attempt building git-interceptor directly.
 		if sourcePath == "" {
-			fallbackTarget := filepath.Join(exeDir, gitIntName)
-			if _, modErr := os.Stat("go.mod"); modErr == nil {
-				fmt.Println("📦 Building git-interceptor binary from source...")
-				buildCmd := exec.Command("go", "build", "-o", fallbackTarget, "./cmd/git-interceptor")
-				buildCmd.Stdout = os.Stdout
-				buildCmd.Stderr = os.Stderr
-				if bErr := buildCmd.Run(); bErr != nil {
-					return fmt.Errorf("failed to build git-interceptor: %w", bErr)
-				}
-				sourcePath = fallbackTarget
-			} else {
-				return fmt.Errorf("git-interceptor binary not found beside %s; reinstall GitMultiverse or run 'gitm clone' / 'gitm init' directly", exeDir)
-			}
+			return fmt.Errorf("git-interceptor binary not found beside %s; reinstall GitMultiverse or run 'gitm clone' / 'gitm init' directly", exeDir)
 		}
 
 		// Copy/rename the interceptor

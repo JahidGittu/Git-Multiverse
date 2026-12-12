@@ -23,8 +23,11 @@ Pop-Location
 Write-Host "[3/6] Building CLI, server & interceptor..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Path bin -Force | Out-Null
 go build -ldflags "-s -w" -o bin/gitm.exe ./cmd/cli
+if ($LASTEXITCODE -ne 0) { throw "gitm build failed" }
 go build -ldflags "-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
+if ($LASTEXITCODE -ne 0) { throw "server build failed" }
 go build -ldflags "-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
+if ($LASTEXITCODE -ne 0) { throw "interceptor build failed" }
 
 # Step 4: Stage embedded binaries
 Write-Host "[4/6] Staging embedded binaries..." -ForegroundColor Yellow
@@ -41,12 +44,13 @@ if (Get-Command rsrc -ErrorAction SilentlyContinue) {
     Push-Location cmd/GitMultiverse
     if (Test-Path "rsrc.syso") { Remove-Item -Force "rsrc.syso" }
     rsrc -arch amd64 -manifest manifest.xml -ico icon.ico -o rsrc_windows_amd64.syso
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "rsrc failed" }
     Pop-Location
 }
 
 # Step 6: Build Wails v2 application natively via Go
 Write-Host "[6/6] Building Wails v2 desktop binary..." -ForegroundColor Yellow
-go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.1.0 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.1.0" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 if ($LASTEXITCODE -ne 0) { throw "Wails desktop build failed" }
 
 Write-Host "Build Complete: bin/GitMultiverse.exe" -ForegroundColor Green

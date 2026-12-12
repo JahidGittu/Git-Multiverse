@@ -5,16 +5,19 @@ package main
 
 import (
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/installer"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"golang.org/x/sys/windows/registry"
 	"gorm.io/gorm"
 )
 
@@ -57,17 +60,18 @@ func platformShouldAutoRunInstallerOnLaunch() bool {
 	dir := filepath.Dir(exe)
 	dirBase := strings.ToLower(filepath.Base(dir))
 	exeBase := strings.ToLower(filepath.Base(exe))
-	if strings.HasPrefix(exeBase, "gitmultiverse-") || strings.Contains(exeBase, "setup") {
-		return true
-	}
-	if dirBase == "bin" || dirBase == "dist" || dirBase == "build" {
-		return true
-	}
+	// Marker and adjacent bin\ take precedence so an installed copy never re-opens setup.
 	if _, mErr := os.Stat(filepath.Join(dir, installer.InstallMarkerFile)); mErr == nil {
 		return false
 	}
 	if _, bErr := os.Stat(filepath.Join(dir, "bin", "gitm.exe")); bErr == nil {
 		return false
+	}
+	if strings.HasPrefix(exeBase, "gitmultiverse-") || strings.Contains(exeBase, "setup") {
+		return true
+	}
+	if dirBase == "bin" || dirBase == "dist" || dirBase == "build" {
+		return true
 	}
 	if !platformIsAlreadyInstalled() {
 		return true
@@ -87,19 +91,73 @@ func platformAddToPATH(dir string) {
 	_ = installer.AddDirToRegistryPATH(dir)
 }
 
-func platformCreateShortcuts(targetPath string) {
-	home, _ := os.UserHomeDir()
-	desktopDirs := []string{filepath.Join(home, "Desktop")}
-	oneDriveDesktop := filepath.Join(home, "OneDrive", "Desktop")
-	if info, err := os.Stat(oneDriveDesktop); err == nil && info.IsDir() {
-		desktopDirs = append(desktopDirs, oneDriveDesktop)
+func windowsDesktopCandidates() []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(d string) {
+		trimmed := strings.TrimSpace(d)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			dirs = append(dirs, clean)
+		}
 	}
-	for _, dir := range desktopDirs {
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`, registry.QUERY_VALUE); err == nil {
+		if val, _, rErr := k.GetStringValue("Desktop"); rErr == nil && val != "" {
+			if exp, eErr := registry.ExpandString(val); eErr == nil && exp != "" {
+				add(exp)
+			} else {
+				add(os.ExpandEnv(val))
+			}
+		}
+		_ = k.Close()
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, "Desktop"))
+		oneDriveDesktop := filepath.Join(home, "OneDrive", "Desktop")
+		if info, err := os.Stat(oneDriveDesktop); err == nil && info.IsDir() {
+			add(oneDriveDesktop)
+		}
+	}
+	return dirs
+}
+
+func systemPowerShellExe() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		p := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "powershell.exe"
+}
+
+func encodePowerShellUTF16(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	raw := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		raw[i*2] = byte(v)
+		raw[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func platformCreateShortcuts(targetPath string) {
+	psExe := systemPowerShellExe()
+	for _, dir := range windowsDesktopCandidates() {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
 		shortcutPath := filepath.Join(dir, "GitMultiverse.lnk")
 		esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
 		psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
 			esc(shortcutPath), esc(targetPath), esc(filepath.Dir(targetPath)))
-		_ = appRunNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+		encoded := encodePowerShellUTF16(psScript)
+		_ = appRunNoWindow(psExe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
 	}
 }
 

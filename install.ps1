@@ -10,6 +10,9 @@ Write-Host "GitMultiverse CLI Installer" -ForegroundColor Cyan
 Write-Host "===========================" -ForegroundColor Cyan
 
 $Arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { "386" }
+if ($Arch -ne "amd64" -and [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq "Arm64") {
+    $Arch = "arm64"
+}
 
 $Latest = (Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest").tag_name
 $Version = $Latest.TrimStart("v")
@@ -23,32 +26,60 @@ Write-Host "Installing GitMultiverse CLI v$Version..."
 
 $Archive = "GitMultiverse-Windows-${Arch}-${Version}.zip"
 $Url = "https://github.com/$Repo/releases/download/$Latest/$Archive"
-$TmpDir = Join-Path $env:TEMP "gitmultiverse-install"
+$ChecksumsUrl = "https://github.com/$Repo/releases/download/$Latest/checksums.txt"
+$TmpDir = Join-Path $env:TEMP ("gitmultiverse-install-" + [guid]::NewGuid().ToString("N"))
 
-if (Test-Path $TmpDir) { Remove-Item $TmpDir -Recurse -Force }
 New-Item -ItemType Directory -Path $TmpDir | Out-Null
+try {
+    Write-Host "Downloading $Url..."
+    Invoke-WebRequest -Uri $Url -OutFile "$TmpDir\$Archive"
+    Write-Host "Verifying SHA-256 checksum..."
+    Invoke-WebRequest -Uri $ChecksumsUrl -OutFile "$TmpDir\checksums.txt"
 
-Write-Host "Downloading $Url..."
-Invoke-WebRequest -Uri $Url -OutFile "$TmpDir\$Archive"
+    $Expected = ""
+    foreach ($line in Get-Content "$TmpDir\checksums.txt") {
+        $parts = ($line.Trim() -split '\s+')
+        if ($parts.Length -ge 2 -and ([System.IO.Path]::GetFileName($parts[1]) -eq $Archive)) {
+            $Expected = $parts[0].ToLowerInvariant()
+            break
+        }
+    }
+    if (-not $Expected) {
+        throw "Checksum entry for $Archive missing in checksums.txt — aborting unsafe install."
+    }
+    $Actual = (Get-FileHash "$TmpDir\$Archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($Actual -ne $Expected) {
+        throw "SHA-256 verification failed! Expected $Expected, got $Actual"
+    }
 
-Write-Host "Extracting..."
-Expand-Archive -Path "$TmpDir\$Archive" -DestinationPath $TmpDir -Force
+    Write-Host "Extracting..."
+    Expand-Archive -Path "$TmpDir\$Archive" -DestinationPath $TmpDir -Force
 
-if (-not (Test-Path $InstallDir)) {
-    New-Item -ItemType Directory -Path $InstallDir | Out-Null
+    if (-not (Test-Path $InstallDir)) {
+        New-Item -ItemType Directory -Path $InstallDir | Out-Null
+    }
+
+    Copy-Item "$TmpDir\gitm.exe" "$InstallDir\gitm.exe" -Force
+
+    $CurrentPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $Segments = @()
+    if ($CurrentPath) {
+        $Segments = $CurrentPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }
+    }
+    $NormalizedTarget = $InstallDir.TrimEnd('\').ToLowerInvariant()
+    $HasEntry = $Segments | Where-Object { $_.Trim().TrimEnd('\').ToLowerInvariant() -eq $NormalizedTarget }
+    if (-not $HasEntry) {
+        $NewPath = (@($InstallDir) + $Segments) -join ';'
+        [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+        Write-Host "Added $InstallDir to PATH" -ForegroundColor Green
+    }
+
+    Write-Host ""
+    Write-Host "GitMultiverse CLI installed cleanly (SHA-256 verified)!" -ForegroundColor Green
+    Write-Host "Restart your terminal, then run: gitm --help"
+    Write-Host "Run 'gitm doctor' to verify your setup."
+} finally {
+    if (Test-Path $TmpDir) {
+        Remove-Item $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
-
-Copy-Item "$TmpDir\gitm.exe" "$InstallDir\gitm.exe" -Force
-
-$CurrentPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($CurrentPath -notlike "*$InstallDir*") {
-    [Environment]::SetEnvironmentVariable("Path", "$CurrentPath;$InstallDir", "User")
-    Write-Host "Added $InstallDir to PATH" -ForegroundColor Green
-}
-
-Remove-Item $TmpDir -Recurse -Force
-
-Write-Host ""
-Write-Host "GitMultiverse CLI installed successfully!" -ForegroundColor Green
-Write-Host "Restart your terminal, then run: gitm --help"
-Write-Host "Run 'gitm doctor' to verify your setup."
