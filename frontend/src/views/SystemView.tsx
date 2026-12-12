@@ -36,7 +36,7 @@ const CLI_REFERENCE = [
   { group: 'Switch & Check', cmd: 'gitm use <account> --global', desc: 'Switch active email, login token & SSH key everywhere' },
   { group: 'Switch & Check', cmd: 'gitm whoami', desc: 'Show which email, token & scope this folder uses' },
   { group: 'Fix Push Errors', cmd: 'gitm rescue', desc: 'Find why a push was blocked and separate repo logins' },
-  { group: 'Fix Push Errors', cmd: 'gitm rescue move-up', desc: 'Move .git out of a subfolder up to the main project folder' },
+  { group: 'Fix Push Errors', cmd: 'gitm repo move-up', desc: 'Move .git out of a subfolder up to the main project folder' },
   { group: 'Auto-Switch', cmd: 'gitm rule add --dir ~/work --account work', desc: 'Always use the right account inside a specific folder' },
   { group: 'Auto-Switch', cmd: 'gitm clone <url>', desc: 'Clone a project using the matching account automatically' },
   { group: 'Commits & Safety', cmd: 'gitm fix --apply', desc: 'Fix wrong email on commits you have not pushed yet' },

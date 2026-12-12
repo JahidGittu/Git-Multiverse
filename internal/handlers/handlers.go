@@ -376,9 +376,19 @@ func (h *Handlers) createSSHKey(w http.ResponseWriter, r *http.Request) {
 	if input.KeyType == "" {
 		input.KeyType = models.KeyTypeED25519
 	}
+	if err := services.ValidateSSHKeyName(input.Name); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	masterKey, err := services.GetOrCreateDeviceMasterKey()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to resolve vault master key")
+		return
+	}
 
 	// Generate key pair
-	encService, err := services.NewEncryptionService(userID.String())
+	encService, err := services.NewEncryptionService(masterKey)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to initialize encryption service")
 		return

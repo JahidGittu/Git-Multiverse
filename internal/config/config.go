@@ -79,6 +79,7 @@ func NewConfig() *Config {
 			SoloMode:        getEnvBool("SOLO_MODE", true),
 			AutoPermissions: getEnvBool("AUTO_PERMISSIONS", true),
 		},
+		APIKey: getEnv("API_KEY", ""),
 	}
 }
 
@@ -200,12 +201,13 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
-	// Note: Auto-migration disabled for SQLite compatibility
-	// Schema is managed via SQL migrations in /migrations folder
-	// For now, tables are created manually or use the SQL scripts
-
-	// Create tables for SQLite if they don't exist
+	// Configure SQLite pragmas and create tables if they don't exist
 	if cfg.Database.Driver == "sqlite" {
+		_ = db.Exec("PRAGMA busy_timeout = 5000").Error
+		if !strings.Contains(cfg.Database.DSN, ":memory:") {
+			_ = db.Exec("PRAGMA journal_mode = WAL").Error
+		}
+		_ = db.Exec("PRAGMA foreign_keys = ON").Error
 		if err := createSQLiteTables(db); err != nil {
 			return nil, fmt.Errorf("failed to create tables: %w", err)
 		}
@@ -347,6 +349,7 @@ CREATE TABLE IF NOT EXISTS ssh_keys (
     encrypted_private_key TEXT NOT NULL,
     fingerprint TEXT UNIQUE NOT NULL,
     key_type TEXT DEFAULT 'ed25519',
+    passphrase_encrypted INTEGER DEFAULT 0,
     is_active INTEGER DEFAULT 1,
     last_used DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -440,6 +443,13 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 		var exists int
 		if db.Raw("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name=?", col).Scan(&exists).Error == nil && exists == 0 {
 			_ = db.Exec(fmt.Sprintf("ALTER TABLE accounts ADD COLUMN %s TEXT DEFAULT ''", col)).Error
+		}
+	}
+	// Ensure passphrase_encrypted exists on pre-existing ssh_keys tables (idempotent)
+	{
+		var exists int
+		if db.Raw("SELECT COUNT(*) FROM pragma_table_info('ssh_keys') WHERE name='passphrase_encrypted'").Scan(&exists).Error == nil && exists == 0 {
+			_ = db.Exec("ALTER TABLE ssh_keys ADD COLUMN passphrase_encrypted INTEGER DEFAULT 0").Error
 		}
 	}
 	return nil

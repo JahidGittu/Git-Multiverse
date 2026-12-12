@@ -15,7 +15,6 @@ import (
 
 	"github.com/gitmultiverse/gitmultiverse/internal/installer"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
-	"golang.org/x/sys/windows/registry"
 	"gorm.io/gorm"
 )
 
@@ -44,32 +43,16 @@ func platformDefaultInstallDir() string {
 }
 
 func platformIsAlreadyInstalled() bool {
-	if _, err := os.Stat(`C:\Program Files\GitMultiverse\GitMultiverse.exe`); err == nil {
-		return true
-	}
-	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		if _, err := os.Stat(filepath.Join(localApp, "GitMultiverse", "GitMultiverse.exe")); err == nil {
-			return true
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if _, err := os.Stat(filepath.Join(home, "AppData", "Local", "GitMultiverse", "GitMultiverse.exe")); err == nil {
-			return true
-		}
-	}
-	return false
+	return installer.FindInstalledLocation() != ""
 }
 
 // platformShouldAutoRunInstallerOnLaunch mirrors the single-file Windows installer UX:
 // double-clicking GitMultiverse-Windows-*.exe in Downloads or bin\ starts the 5-step setup wizard,
-// while running the installed GitMultiverse\GitMultiverse.exe opens the Desktop app directly.
+// while running any installed GitMultiverse executable opens the Desktop app directly.
 func platformShouldAutoRunInstallerOnLaunch() bool {
-	if !platformIsAlreadyInstalled() {
-		return true
-	}
 	exe, err := os.Executable()
 	if err != nil {
-		return false
+		return !platformIsAlreadyInstalled()
 	}
 	dir := filepath.Dir(exe)
 	dirBase := strings.ToLower(filepath.Base(dir))
@@ -77,7 +60,19 @@ func platformShouldAutoRunInstallerOnLaunch() bool {
 	if strings.HasPrefix(exeBase, "gitmultiverse-") || strings.Contains(exeBase, "setup") {
 		return true
 	}
-	return dirBase == "bin" || dirBase != "gitmultiverse"
+	if dirBase == "bin" || dirBase == "dist" || dirBase == "build" {
+		return true
+	}
+	if _, mErr := os.Stat(filepath.Join(dir, installer.InstallMarkerFile)); mErr == nil {
+		return false
+	}
+	if _, bErr := os.Stat(filepath.Join(dir, "bin", "gitm.exe")); bErr == nil {
+		return false
+	}
+	if !platformIsAlreadyInstalled() {
+		return true
+	}
+	return dirBase != "gitmultiverse"
 }
 
 func platformDesktopBinaryName() string {
@@ -89,19 +84,7 @@ func platformCLIBinaryNames() []string {
 }
 
 func platformAddToPATH(dir string) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
-	if err != nil {
-		return
-	}
-	defer func() { _ = k.Close() }()
-	path, _, err := k.GetStringValue("Path")
-	if err != nil {
-		path = ""
-	}
-	if !strings.Contains(strings.ToLower(path), strings.ToLower(dir)) {
-		newPath := dir + ";" + path
-		_ = k.SetStringValue("Path", newPath)
-	}
+	_ = installer.AddDirToRegistryPATH(dir)
 }
 
 func platformCreateShortcuts(targetPath string) {
@@ -113,48 +96,21 @@ func platformCreateShortcuts(targetPath string) {
 	}
 	for _, dir := range desktopDirs {
 		shortcutPath := filepath.Join(dir, "GitMultiverse.lnk")
-		psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut("%s");$S.TargetPath="%s";$S.WorkingDirectory="%s";$S.Description="GitMultiverse";$S.Save()`, shortcutPath, targetPath, filepath.Dir(targetPath))
+		esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+		psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
+			esc(shortcutPath), esc(targetPath), esc(filepath.Dir(targetPath)))
 		_ = appRunNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 	}
 }
 
 func platformFinalizeInstall(targetDir, binDir, appPath, version string) {
+	_ = installer.WriteInstallMarker(targetDir, version)
 	installer.CleanupStaleGitShim(binDir)
 	installer.RegisterAddRemovePrograms(targetDir, appPath, version)
 }
 
 func appRunNoWindow(name string, args ...string) error {
 	return services.HiddenCmd(name, args...).Run()
-}
-
-func platformInstallShellPrompt(binDir string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	marker := "# GitMultiverse prompt"
-	oldPipe := "gitm prompt --install powershell | Invoke-Expression"
-	safePipe := "(& gitm prompt --install powershell | Out-String) | Invoke-Expression"
-	line := fmt.Sprintf("\n\n%s\n$env:PATH = \"%s;$env:PATH\"; %s\n", marker, binDir, safePipe)
-	for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
-		profileDir := filepath.Join(home, "Documents", subDir)
-		profilePath := filepath.Join(profileDir, "Microsoft.PowerShell_profile.ps1")
-		if data, err := os.ReadFile(profilePath); err == nil {
-			content := string(data)
-			if strings.Contains(content, marker) {
-				if strings.Contains(content, oldPipe) && !strings.Contains(content, safePipe) {
-					updated := strings.ReplaceAll(content, oldPipe, safePipe)
-					_ = os.WriteFile(profilePath, []byte(updated), 0644)
-				}
-				continue
-			}
-		}
-		_ = os.MkdirAll(profileDir, 0755)
-		if f, err := os.OpenFile(profilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
-			_, _ = f.WriteString(line)
-			_ = f.Close()
-		}
-	}
 }
 
 func platformBroadcastEnvChange() {

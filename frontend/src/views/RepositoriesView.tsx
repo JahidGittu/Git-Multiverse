@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -54,24 +54,46 @@ export default function RepositoriesView({
   const [cloneURL, setCloneURL] = useState('');
   const [cloneDir, setCloneDir] = useState('');
   const [cloneAcct, setCloneAcct] = useState('');
+  const [acctManuallyChosen, setAcctManuallyChosen] = useState(false);
   const [detectPreview, setDetectPreview] = useState<DetectResult | null>(null);
   const [initDir, setInitDir] = useState('');
   const [initAcct, setInitAcct] = useState(accounts[0]?.name || '');
   const [busy, setBusy] = useState(false);
+  const detectTimerRef = useRef<number | null>(null);
 
-  const handleURLChange = async (url: string) => {
-    setCloneURL(url);
-    if (!url.trim()) {
+  useEffect(() => {
+    return () => {
+      if (detectTimerRef.current !== null) {
+        window.clearTimeout(detectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runURLDetection = (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (detectTimerRef.current !== null) {
+      window.clearTimeout(detectTimerRef.current);
+      detectTimerRef.current = null;
+    }
+    if (!trimmed) {
       setDetectPreview(null);
+      if (!acctManuallyChosen) setCloneAcct('');
       return;
     }
-    try {
-      const res = await detectAccount(url.trim());
-      setDetectPreview(res);
-      if (!cloneAcct) setCloneAcct(res.account.name);
-    } catch {
-      setDetectPreview(null);
-    }
+    detectTimerRef.current = window.setTimeout(async () => {
+      try {
+        const res = await detectAccount(trimmed);
+        setDetectPreview(res);
+        if (!acctManuallyChosen) setCloneAcct(res.account.name);
+      } catch {
+        setDetectPreview(null);
+      }
+    }, 220);
+  };
+
+  const handleURLChange = (url: string) => {
+    setCloneURL(url);
+    runURLDetection(url);
   };
 
   const handleClone = async (e: React.FormEvent) => {
@@ -83,7 +105,9 @@ export default function RepositoriesView({
       toast(msg || 'Repository cloned cleanly', 'success');
       await onRefresh();
       await onScan();
-      if (cloneDir.trim()) onSelectRepo(cloneDir.trim());
+      const clonedMatch = /Cloned into (.+?) \(/i.exec(msg || '');
+      const target = cloneDir.trim() || clonedMatch?.[1] || '';
+      if (target) onSelectRepo(target);
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -178,7 +202,15 @@ export default function RepositoriesView({
           </div>
           <div>
             <label className="field-label">Account to Use</label>
-            <select value={cloneAcct} onChange={(e) => setCloneAcct(e.target.value)} className="select">
+            <select
+              value={cloneAcct}
+              onChange={(e) => {
+                const v = e.target.value;
+                setCloneAcct(v);
+                setAcctManuallyChosen(v !== '');
+              }}
+              className="select"
+            >
               <option value="">Auto-detect from URL</option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.name}>
@@ -264,13 +296,28 @@ export default function RepositoriesView({
       {history.length > 0 && (
         <div className="surface divide-y divide-app-border">
           <div className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-dim">
-            Recent Clones
+            Recent Clones (click to reuse URL or open folder)
           </div>
           {history.slice(0, 5).map((h) => (
-            <div key={h.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
-              <span className="font-mono text-app-text truncate">{h.url}</span>
+            <button
+              key={h.id}
+              type="button"
+              onClick={() => {
+                if (h.localPath) {
+                  onSelectRepo(h.localPath);
+                } else {
+                  setAcctManuallyChosen(false);
+                  handleURLChange(h.url);
+                }
+              }}
+              className="w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-app-hover/50 transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="font-mono text-app-text truncate">{h.url}</div>
+                {h.localPath && <div className="text-[10px] font-mono text-app-dim truncate">{h.localPath}</div>}
+              </div>
               <span className="pill-muted shrink-0">{h.accountName || 'Auto'}</span>
-            </div>
+            </button>
           ))}
         </div>
       )}

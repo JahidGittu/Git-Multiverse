@@ -123,6 +123,8 @@ export interface RepoScanResult {
   issueReason?: string;
   fixId?: string;
   fixLabel?: string;
+  secondaryFixId?: string;
+  secondaryFixLabel?: string;
 }
 
 export interface ConfigScopeEntry {
@@ -161,6 +163,8 @@ export interface RescueDiagnosis {
   explanation: string;
   fixId: string;
   fixLabel: string;
+  secondaryFixId?: string;
+  secondaryFixLabel?: string;
   fixCommand: string;
   params?: Record<string, string>;
 }

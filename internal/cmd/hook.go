@@ -168,7 +168,7 @@ func init() {
 	hookCmd.AddCommand(hookInstallCmd, hookRemoveCmd, hookStatusCmd)
 	RootCmd.AddCommand(hookCmd)
 
-	RootCmd.AddCommand(&cobra.Command{
+	removeUserCmd := &cobra.Command{
 		Use:     "remove-user",
 		Aliases: []string{"rm-user"},
 		Short:   "Completely remove Git accounts from this device (never touches repos/projects)",
@@ -185,33 +185,36 @@ This NEVER deletes:
   - Your code, commits, branches, or working trees
   - Repository-level .git/config files`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Println()
-			fmt.Println("🗑️  GitMultiverse Complete Account Removal")
-			fmt.Println(strings.Repeat("━", 44))
-			fmt.Println()
-			fmt.Println("  WILL REMOVE from this device:")
-			fmt.Println("    • Account identity profiles & vault tokens (database)")
-			fmt.Println("    • SSH keys (database + ~/.ssh/)")
-			fmt.Println("    • Global .gitconfig (user.name, user.email)")
-			fmt.Println("    • Stored credentials (Credential Manager)")
-			fmt.Println("    • Patterns, clone history, audit logs")
-			fmt.Println("    • Sessions, team memberships")
-			fmt.Println("    • App config (~/.config/gitmultiverse/)")
-			fmt.Println()
-			fmt.Println("  WILL NOT TOUCH:")
-			fmt.Println("    ✓ Your Git repositories and project files")
-			fmt.Println("    ✓ Your code, commits, branches")
-			fmt.Println("    ✓ Repository-level .git/config")
-			fmt.Println()
-			fmt.Println(strings.Repeat("━", 44))
-			fmt.Print("  Type 'DELETE' to confirm (or Enter to cancel): ")
-
-			var confirm string
-			_, _ = fmt.Scanln(&confirm)
-			if confirm != "DELETE" {
+			yesFlag, _ := cmd.Flags().GetBool("yes")
+			if !yesFlag {
 				fmt.Println()
-				fmt.Println("  Cancelled. No data was removed.")
-				return nil
+				fmt.Println("🗑️  GitMultiverse Complete Account Removal")
+				fmt.Println(strings.Repeat("━", 44))
+				fmt.Println()
+				fmt.Println("  WILL REMOVE from this device:")
+				fmt.Println("    • Account identity profiles & vault tokens (database)")
+				fmt.Println("    • GitMultiverse-generated SSH keys (pre-existing user keys kept)")
+				fmt.Println("    • Global .gitconfig (user.name, user.email) & managed rules/hooks")
+				fmt.Println("    • Stored credentials (Credential Manager)")
+				fmt.Println("    • Patterns, clone history, audit logs")
+				fmt.Println("    • Sessions, team memberships")
+				fmt.Println("    • App config (~/.config/gitmultiverse/)")
+				fmt.Println()
+				fmt.Println("  WILL NOT TOUCH:")
+				fmt.Println("    ✓ Your Git repositories and project files")
+				fmt.Println("    ✓ Your code, commits, branches")
+				fmt.Println("    ✓ Repository-level .git/config")
+				fmt.Println()
+				fmt.Println(strings.Repeat("━", 44))
+				fmt.Print("  Type 'DELETE' to confirm (or Enter to cancel): ")
+
+				var confirm string
+				_, _ = fmt.Scanln(&confirm)
+				if confirm != "DELETE" {
+					fmt.Println()
+					fmt.Println("  Cancelled. No data was removed.")
+					return nil
+				}
 			}
 
 			cfg := config.NewConfig()
@@ -232,11 +235,17 @@ This NEVER deletes:
 			if err := services.RemoveUserCompletely(db, context.Background(), user.ID); err != nil {
 				return fmt.Errorf("removal failed: %w", err)
 			}
+			if sqlDB, sErr := db.DB(); sErr == nil {
+				_ = sqlDB.Close()
+			}
+			_ = services.CleanupGitMultiverseArtifacts()
 
 			fmt.Println()
 			fmt.Println("✅ Done. All Git accounts removed from this device.")
 			fmt.Println("   Your repositories and project files are untouched.")
 			return nil
 		},
-	})
+	}
+	removeUserCmd.Flags().BoolP("yes", "y", false, "Skip interactive DELETE confirmation")
+	RootCmd.AddCommand(removeUserCmd)
 }

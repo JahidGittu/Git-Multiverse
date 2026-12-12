@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/ssh"
@@ -65,8 +66,23 @@ func GenerateRandomSalt() ([]byte, error) {
 	return salt, nil
 }
 
+// ValidateSSHKeyName rejects empty, traversal, or path-separator SSH key names.
+func ValidateSSHKeyName(keyName string) error {
+	trimmed := strings.TrimSpace(keyName)
+	if trimmed == "" || trimmed == "." || trimmed == ".." {
+		return errors.New("SSH key name cannot be empty")
+	}
+	if strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, `/\:`+"\x00") {
+		return fmt.Errorf("invalid SSH key name %q: must be a filename without path separators", keyName)
+	}
+	return nil
+}
+
 // WriteSSHKeyToDisk writes the private and public SSH key pair into ~/.ssh/ with safe permissions.
 func WriteSSHKeyToDisk(keyName, privateKeyPEM, publicKey string) (string, error) {
+	if err := ValidateSSHKeyName(keyName); err != nil {
+		return "", err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -75,7 +91,12 @@ func WriteSSHKeyToDisk(keyName, privateKeyPEM, publicKey string) (string, error)
 	if err := os.MkdirAll(sshDir, 0700); err != nil {
 		return "", fmt.Errorf("create ~/.ssh dir: %w", err)
 	}
-	privPath := filepath.Join(sshDir, keyName)
+	privPath := filepath.Join(sshDir, strings.TrimSpace(keyName))
+	if absSSH, err1 := filepath.Abs(sshDir); err1 == nil {
+		if absPriv, err2 := filepath.Abs(privPath); err2 == nil && filepath.Dir(absPriv) != absSSH {
+			return "", errors.New("invalid SSH key destination outside ~/.ssh")
+		}
+	}
 	pubPath := privPath + ".pub"
 	if err := os.WriteFile(privPath, []byte(privateKeyPEM), 0600); err != nil {
 		return "", fmt.Errorf("write private key: %w", err)

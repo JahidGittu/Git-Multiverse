@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
@@ -20,23 +22,36 @@ import (
 )
 
 type BackupData struct {
-	Version   string           `json:"version"`
-	CreatedAt time.Time        `json:"createdAt"`
-	Accounts  []BackupAccount  `json:"accounts"`
-	Patterns  []BackupPattern  `json:"patterns"`
-	SSHKeys   []BackupSSHKey   `json:"sshKeys,omitempty"`
-	Rules     []DirectoryRule  `json:"rules,omitempty"`
-	Settings  models.MapJSON   `json:"settings,omitempty"`
+	Version     string             `json:"version"`
+	CreatedAt   time.Time          `json:"createdAt"`
+	Accounts    []BackupAccount    `json:"accounts"`
+	Patterns    []BackupPattern    `json:"patterns"`
+	Credentials []BackupCredential `json:"credentials,omitempty"`
+	SSHKeys     []BackupSSHKey     `json:"sshKeys,omitempty"`
+	Rules       []DirectoryRule    `json:"rules,omitempty"`
+	Settings    models.MapJSON     `json:"settings,omitempty"`
 }
 
 type BackupAccount struct {
 	Name        string         `json:"name"`
+	DisplayName string         `json:"displayName,omitempty"`
 	Email       string         `json:"email"`
 	Username    string         `json:"username"`
 	Provider    string         `json:"provider"`
 	AccountType string         `json:"accountType"`
+	SSHKeyName  string         `json:"sshKeyName,omitempty"`
+	GPGKeyID    string         `json:"gpgKeyId,omitempty"`
 	IsDefault   bool           `json:"isDefault"`
 	Settings    models.MapJSON `json:"settings,omitempty"`
+}
+
+type BackupCredential struct {
+	AccountName string `json:"accountName"`
+	Provider    string `json:"provider"`
+	Username    string `json:"username"`
+	Token       string `json:"token"`
+	TokenType   string `json:"tokenType"`
+	Scopes      string `json:"scopes,omitempty"`
 }
 
 type BackupPattern struct {
@@ -50,30 +65,54 @@ type BackupPattern struct {
 type BackupSSHKey struct {
 	Name                string `json:"name"`
 	PublicKey           string `json:"publicKey"`
-	EncryptedPrivateKey string `json:"encryptedPrivateKey"`
+	PrivateKeyPEM       string `json:"privateKeyPem,omitempty"`
+	EncryptedPrivateKey string `json:"encryptedPrivateKey,omitempty"`
 	Fingerprint         string `json:"fingerprint"`
 	KeyType             string `json:"keyType"`
 }
 
-// CreateBackup exports all accounts, patterns, settings, and optionally SSH keys.
-func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeKeys bool) (*BackupData, error) {
+func normalizeDirForPortableBackup(dir string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return dir
+	}
+	slashHome := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(home)), "/")
+	slashDir := filepath.ToSlash(filepath.Clean(dir))
+	if strings.EqualFold(slashDir, slashHome) {
+		return "~"
+	}
+	if len(slashDir) > len(slashHome) && strings.EqualFold(slashDir[:len(slashHome)], slashHome) && slashDir[len(slashHome)] == '/' {
+		return "~" + slashDir[len(slashHome):]
+	}
+	return dir
+}
+
+// CreateBackup exports all accounts, patterns, rules, settings, and (when includeSecrets is true) decrypted SSH private keys + access tokens for re-encryption under the backup passphrase.
+func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeSecrets bool) (*BackupData, error) {
 	backup := &BackupData{
-		Version:   "1.0",
+		Version:   "2.0",
 		CreatedAt: time.Now(),
 	}
 
 	var accounts []models.Account
-	if err := db.WithContext(ctx).Preload("Patterns").Where("user_id = ?", userID).Find(&accounts).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("Patterns").Preload("SSHKey").Where("user_id = ?", userID).Find(&accounts).Error; err != nil {
 		return nil, fmt.Errorf("failed to load accounts: %w", err)
 	}
 
 	for _, acc := range accounts {
+		sshKeyName := ""
+		if acc.SSHKey != nil {
+			sshKeyName = acc.SSHKey.Name
+		}
 		backup.Accounts = append(backup.Accounts, BackupAccount{
 			Name:        acc.Name,
+			DisplayName: acc.DisplayName,
 			Email:       acc.Email,
 			Username:    acc.Username,
 			Provider:    acc.Provider,
 			AccountType: acc.AccountType,
+			SSHKeyName:  sshKeyName,
+			GPGKeyID:    acc.GPGKeyID,
 			IsDefault:   acc.IsDefault,
 			Settings:    acc.Settings,
 		})
@@ -87,25 +126,48 @@ func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeKey
 				IsEnabled:   p.IsEnabled,
 			})
 		}
+
+		if includeSecrets {
+			if tok, err := GetPAT(db, ctx, acc.ID); err == nil && tok != "" {
+				var cred models.AccountCredential
+				_ = db.WithContext(ctx).Where("account_id = ?", acc.ID).First(&cred).Error
+				backup.Credentials = append(backup.Credentials, BackupCredential{
+					AccountName: acc.Name,
+					Provider:    acc.Provider,
+					Username:    acc.Username,
+					Token:       tok,
+					TokenType:   cred.TokenType,
+					Scopes:      cred.Scopes,
+				})
+			}
+		}
 	}
 
-	if includeKeys {
+	if includeSecrets {
 		var keys []models.SSHKey
 		if err := db.WithContext(ctx).Where("user_id = ?", userID).Find(&keys).Error; err != nil {
 			return nil, fmt.Errorf("failed to load SSH keys: %w", err)
 		}
 		for _, k := range keys {
-			backup.SSHKeys = append(backup.SSHKeys, BackupSSHKey{
-				Name:                k.Name,
-				PublicKey:           k.PublicKey,
-				EncryptedPrivateKey: k.EncryptedPrivateKey,
-				Fingerprint:         k.Fingerprint,
-				KeyType:             k.KeyType,
-			})
+			privPEM, _ := DecryptSSHPrivateKey(k.EncryptedPrivateKey, userID.String())
+			bKey := BackupSSHKey{
+				Name:          k.Name,
+				PublicKey:     k.PublicKey,
+				PrivateKeyPEM: privPEM,
+				Fingerprint:   k.Fingerprint,
+				KeyType:       k.KeyType,
+			}
+			if privPEM == "" {
+				bKey.EncryptedPrivateKey = k.EncryptedPrivateKey
+			}
+			backup.SSHKeys = append(backup.SSHKeys, bKey)
 		}
 	}
 
 	rules, _ := ListDirectoryRules()
+	for i := range rules {
+		rules[i].Directory = normalizeDirForPortableBackup(rules[i].Directory)
+	}
 	backup.Rules = rules
 
 	var user models.User
@@ -116,8 +178,21 @@ func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeKey
 	return backup, nil
 }
 
-// SaveBackup writes backup data to a file, optionally encrypted.
+// SaveBackup writes backup data to a file, enforcing password encryption whenever secrets (tokens or private keys) are included.
 func SaveBackup(backup *BackupData, outputPath, password string) error {
+	if backup != nil && password == "" {
+		hasPrivKey := false
+		for _, k := range backup.SSHKeys {
+			if k.PrivateKeyPEM != "" {
+				hasPrivKey = true
+				break
+			}
+		}
+		if len(backup.Credentials) > 0 || hasPrivKey {
+			return fmt.Errorf("a backup password is required to protect access tokens and SSH private keys")
+		}
+	}
+
 	data, err := json.MarshalIndent(backup, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to serialize backup: %w", err)
@@ -136,14 +211,22 @@ func SaveBackup(backup *BackupData, outputPath, password string) error {
 	return nil
 }
 
-// LoadBackup reads and parses a backup file, optionally decrypting.
+// LoadBackup reads and parses a backup file, auto-detecting GMV2 encrypted envelopes.
 func LoadBackup(inputPath, password string) (*BackupData, error) {
 	data, err := os.ReadFile(inputPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read backup file: %w", err)
 	}
 
-	if password != "" {
+	if bytes.HasPrefix(data, backupMagicV2) {
+		if password == "" {
+			return nil, fmt.Errorf("this backup file is encrypted — enter the backup password to restore it")
+		}
+		data, err = decrypt(data, password)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
+		}
+	} else if password != "" && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 		data, err = decrypt(data, password)
 		if err != nil {
 			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
@@ -157,27 +240,89 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 	return &backup, nil
 }
 
-// RestoreBackup imports accounts, patterns, and optionally SSH keys from a backup.
+// RestoreBackup imports accounts, patterns, SSH keys, credentials, settings, and folder rules cleanly onto the target machine.
 func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *BackupData) error {
+	var restoredAccounts []models.Account
+
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		accountMap := make(map[string]uuid.UUID)
+		sshKeyByName := make(map[string]uuid.UUID)
 
+		// 1. Restore SSH keys first so accounts can re-link by key name.
+		masterKey, mkErr := GetOrCreateDeviceMasterKey()
+		for _, bk := range backup.SSHKeys {
+			var existingKey models.SSHKey
+			if tx.Where("user_id = ? AND (fingerprint = ? OR name = ?)", userID, bk.Fingerprint, bk.Name).First(&existingKey).Error == nil {
+				sshKeyByName[bk.Name] = existingKey.ID
+				continue
+			}
+
+			encPriv := bk.EncryptedPrivateKey
+			if bk.PrivateKeyPEM != "" {
+				if mkErr == nil {
+					if enc, eErr := NewEncryptionService(masterKey); eErr == nil {
+						if sealed, sErr := enc.Encrypt(bk.PrivateKeyPEM); sErr == nil {
+							encPriv = sealed
+						}
+					}
+				}
+				if ValidateSSHKeyName(bk.Name) == nil {
+					sshDir := ""
+					if home, hErr := os.UserHomeDir(); hErr == nil {
+						sshDir = filepath.Join(home, ".ssh", bk.Name)
+					}
+					if sshDir != "" {
+						if _, statErr := os.Stat(sshDir); os.IsNotExist(statErr) {
+							_, _ = WriteSSHKeyToDisk(bk.Name, bk.PrivateKeyPEM, bk.PublicKey)
+						}
+					}
+				}
+			} else if encPriv == "" {
+				encPriv = "imported-public-only"
+			}
+
+			key := models.SSHKey{
+				ID:                  uuid.New(),
+				UserID:              userID,
+				Name:                bk.Name,
+				PublicKey:           bk.PublicKey,
+				EncryptedPrivateKey: encPriv,
+				Fingerprint:         bk.Fingerprint,
+				KeyType:             bk.KeyType,
+			}
+			if err := tx.Create(&key).Error; err != nil {
+				return fmt.Errorf("failed to restore SSH key: %w", err)
+			}
+			sshKeyByName[bk.Name] = key.ID
+		}
+
+		// 2. Restore accounts with full metadata and SSH key linkage.
 		for _, ba := range backup.Accounts {
 			var existing models.Account
-			err := tx.Where("user_id = ? AND name = ?", userID, ba.Name).First(&existing).Error
-			if err == nil {
+			if tx.Where("user_id = ? AND name = ?", userID, ba.Name).First(&existing).Error == nil {
 				accountMap[ba.Name] = existing.ID
+				restoredAccounts = append(restoredAccounts, existing)
 				continue
+			}
+
+			var linkedSSHID *uuid.UUID
+			if ba.SSHKeyName != "" {
+				if kid, ok := sshKeyByName[ba.SSHKeyName]; ok {
+					linkedSSHID = &kid
+				}
 			}
 
 			account := models.Account{
 				ID:          uuid.New(),
 				UserID:      userID,
 				Name:        ba.Name,
+				DisplayName: ba.DisplayName,
 				Email:       ba.Email,
 				Username:    ba.Username,
 				Provider:    ba.Provider,
 				AccountType: ba.AccountType,
+				SSHKeyID:    linkedSSHID,
+				GPGKeyID:    ba.GPGKeyID,
 				IsDefault:   ba.IsDefault,
 				IsActive:    true,
 				Settings:    ba.Settings,
@@ -186,8 +331,10 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 				return fmt.Errorf("failed to restore account '%s': %w", ba.Name, err)
 			}
 			accountMap[ba.Name] = account.ID
+			restoredAccounts = append(restoredAccounts, account)
 		}
 
+		// 3. Restore patterns deduplicating by (account_id, pattern_type, pattern).
 		for _, bp := range backup.Patterns {
 			accID, ok := accountMap[bp.AccountName]
 			if !ok {
@@ -195,7 +342,7 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 			}
 
 			var count int64
-			tx.Model(&models.Pattern{}).Where("account_id = ? AND pattern = ?", accID, bp.Pattern).Count(&count)
+			tx.Model(&models.Pattern{}).Where("account_id = ? AND pattern_type = ? AND pattern = ?", accID, bp.PatternType, bp.Pattern).Count(&count)
 			if count > 0 {
 				continue
 			}
@@ -213,25 +360,8 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 			}
 		}
 
-		for _, bk := range backup.SSHKeys {
-			var count int64
-			tx.Model(&models.SSHKey{}).Where("user_id = ? AND fingerprint = ?", userID, bk.Fingerprint).Count(&count)
-			if count > 0 {
-				continue
-			}
-
-			key := models.SSHKey{
-				ID:                  uuid.New(),
-				UserID:              userID,
-				Name:                bk.Name,
-				PublicKey:           bk.PublicKey,
-				EncryptedPrivateKey: bk.EncryptedPrivateKey,
-				Fingerprint:         bk.Fingerprint,
-				KeyType:             bk.KeyType,
-			}
-			if err := tx.Create(&key).Error; err != nil {
-				return fmt.Errorf("failed to restore SSH key: %w", err)
-			}
+		if len(backup.Settings) > 0 {
+			_ = tx.Model(&models.User{}).Where("id = ?", userID).Update("settings", backup.Settings).Error
 		}
 
 		return nil
@@ -240,9 +370,30 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 		return err
 	}
 
-	// Apply directory rules only after DB commit succeeds
+	// 4. Restore encrypted HTTPS tokens & full directory rules AFTER DB commit.
+	acctByName := make(map[string]*models.Account, len(restoredAccounts))
+	for i := range restoredAccounts {
+		acctByName[strings.ToLower(restoredAccounts[i].Name)] = &restoredAccounts[i]
+	}
+
+	for _, bc := range backup.Credentials {
+		if bc.Token == "" {
+			continue
+		}
+		acc := acctByName[strings.ToLower(bc.AccountName)]
+		if acc == nil {
+			continue
+		}
+		_ = StorePAT(db, ctx, userID, acc.ID, bc.Provider, bc.Username, bc.Token, bc.TokenType)
+	}
+
 	for _, rule := range backup.Rules {
-		_ = AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName)
+		acc := acctByName[strings.ToLower(rule.AccountName)]
+		if acc != nil {
+			_ = AddDirectoryRuleForAccount(rule.Directory, acc)
+		} else {
+			_ = AddDirectoryRule(rule.Directory, rule.AccountName, rule.Email, rule.AccountName)
+		}
 	}
 	return nil
 }

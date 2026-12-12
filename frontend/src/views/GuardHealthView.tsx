@@ -266,12 +266,12 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
         </div>
 
         <div>
-          <label className="field-label">Backup Password</label>
+          <label className="field-label">Backup Password (required to protect tokens &amp; SSH keys)</label>
           <input
             type="password"
             value={backupPass}
             onChange={(e) => setBackupPass(e.target.value)}
-            placeholder="Password to lock/unlock your .gmv2 backup file"
+            placeholder="Strong password to lock/unlock your .gmv2 backup file"
             className="input font-mono"
           />
         </div>
@@ -280,6 +280,10 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
           <button
             disabled={busy}
             onClick={async () => {
+              if (!backupPass.trim()) {
+                toast('Enter a backup password first so your tokens and SSH keys stay encrypted.', 'warning');
+                return;
+              }
               setBusy(true);
               try {
                 const out = await saveFileDialog('Save Vault Backup', 'gitmultiverse-backup.gmv2');

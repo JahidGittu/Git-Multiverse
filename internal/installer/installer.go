@@ -153,15 +153,100 @@ func RunInstaller(db *gorm.DB, embeddedBinaries embed.FS, version string) {
 	}
 }
 
-// getInstallDirFromExe returns the install dir when running from installed location.
+// InstallMarkerFile identifies an installed GitMultiverse application directory
+// regardless of whether the user chose a custom folder name.
+const InstallMarkerFile = ".gitmultiverse-installed"
+
+// WriteInstallMarker stamps targetDir so launch and uninstall reliably detect custom paths.
+func WriteInstallMarker(targetDir, version string) error {
+	if targetDir == "" {
+		return nil
+	}
+	if version == "" {
+		version = "2.0.0"
+	}
+	content := fmt.Sprintf("version=%s\ninstalled_at=%s\n", version, time.Now().UTC().Format(time.RFC3339))
+	return os.WriteFile(filepath.Join(targetDir, InstallMarkerFile), []byte(content), 0644)
+}
+
+func hasInstallArtifacts(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "GitMultiverse.exe")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, InstallMarkerFile)); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bin", "gitm.exe")); err == nil {
+		return true
+	}
+	return strings.EqualFold(filepath.Base(dir), "GitMultiverse")
+}
+
+// FindInstalledLocation locates an active GitMultiverse installation across:
+// 1. The running executable's directory (supports custom install folders),
+// 2. Windows Uninstall registry InstallLocation (HKCU / HKLM),
+// 3. Standard Program Files and %LOCALAPPDATA%\GitMultiverse paths.
+func FindInstalledLocation() string {
+	if dir := getInstallDirFromExe(); dir != "" {
+		return dir
+	}
+	const keyPath = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GitMultiverse`
+	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		if k, err := registry.OpenKey(root, keyPath, registry.QUERY_VALUE); err == nil {
+			loc, _, lErr := k.GetStringValue("InstallLocation")
+			_ = k.Close()
+			if lErr == nil && hasInstallArtifacts(loc) {
+				return filepath.Clean(loc)
+			}
+		}
+	}
+	for _, candidate := range []string{
+		`C:\Program Files\GitMultiverse`,
+	} {
+		if hasInstallArtifacts(candidate) {
+			return candidate
+		}
+	}
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		p := filepath.Join(localApp, "GitMultiverse")
+		if hasInstallArtifacts(p) {
+			return p
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		p := filepath.Join(home, "AppData", "Local", "GitMultiverse")
+		if hasInstallArtifacts(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+// getInstallDirFromExe returns the install dir when running from an installed location.
 func getInstallDirFromExe() string {
 	exe, err := os.Executable()
 	if err != nil {
 		return ""
 	}
+	exeBase := strings.ToLower(filepath.Base(exe))
+	if strings.HasPrefix(exeBase, "gitmultiverse-") || strings.Contains(exeBase, "setup") {
+		return ""
+	}
 	dir := filepath.Dir(exe)
-	// When installed: exe is .../GitMultiverse/GitMultiverse.exe, parent dir is install root
-	if filepath.Base(dir) == "GitMultiverse" {
+	dirBase := strings.ToLower(filepath.Base(dir))
+	if dirBase == "bin" || dirBase == "dist" || dirBase == "build" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(dir, InstallMarkerFile)); err == nil {
+		return dir
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bin", "gitm.exe")); err == nil {
+		return dir
+	}
+	if strings.EqualFold(filepath.Base(dir), "GitMultiverse") {
 		return dir
 	}
 	return ""
@@ -567,14 +652,24 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 
 		// Extract all binaries from embedded FS (do NOT hijack git.exe by default)
 		CleanupStaleGitShim(binDir)
-		_ = restoreBinary(embeddedBinaries, "bin/gitm.exe", cliPath)
-		_ = restoreBinary(embeddedBinaries, "bin/gitmultiverse-server.exe", serverPath)
-		_ = restoreBinary(embeddedBinaries, "bin/git-interceptor.exe", interceptorPath)
+		for _, item := range []struct{ src, dst string }{
+			{"bin/gitm.exe", cliPath},
+			{"bin/gitmultiverse-server.exe", serverPath},
+			{"bin/git-interceptor.exe", interceptorPath},
+		} {
+			if err := restoreBinary(embeddedBinaries, item.src, item.dst); err != nil {
+				update(fmt.Sprintf("Install error extracting %s: %v", filepath.Base(item.dst), err), 30)
+				return
+			}
+		}
 
 		// Copy current executable
 		if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
 			if selfData, err := os.ReadFile(self); err == nil {
-				_ = os.WriteFile(appPath, selfData, 0755)
+				if wErr := os.WriteFile(appPath, selfData, 0755); wErr != nil {
+					update(fmt.Sprintf("Failed to install app binary: %v", wErr), 40)
+					return
+				}
 			}
 		}
 
@@ -584,7 +679,8 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 		time.Sleep(800 * time.Millisecond)
 
 		update("Adding to PATH and creating shortcuts...", 80)
-		addToSystemPATH(binDir)
+		_ = WriteInstallMarker(targetDir, version)
+		AddDirToRegistryPATH(binDir)
 		createShortcuts(appPath)
 		RegisterAddRemovePrograms(targetDir, appPath, version)
 		time.Sleep(800 * time.Millisecond)
@@ -647,21 +743,51 @@ func showCompleteDialog() int {
 	return dlg.Run()
 }
 
-func addToSystemPATH(dir string) {
+// AddDirToRegistryPATH prepends dir to the user's PATH environment variable if missing,
+// matching semicolon-separated segments and preserving REG_EXPAND_SZ when present.
+func AddDirToRegistryPATH(dir string) bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
-		return
+		return false
 	}
 	defer k.Close()
 
-	path, _, err := k.GetStringValue("Path")
+	pathVal, valType, err := k.GetStringValue("Path")
 	if err != nil {
-		path = ""
+		pathVal = ""
+		valType = registry.EXPAND_SZ
 	}
 
-	if !strings.Contains(strings.ToLower(path), strings.ToLower(dir)) {
-		newPath := dir + ";" + path
-		k.SetStringValue("Path", newPath)
+	targetNorm := strings.ToLower(filepath.Clean(dir))
+	for _, seg := range strings.Split(pathVal, ";") {
+		s := strings.TrimSpace(seg)
+		if s == "" {
+			continue
+		}
+		if strings.ToLower(filepath.Clean(s)) == targetNorm {
+			return false
+		}
+	}
+
+	newPath := dir
+	if strings.TrimSpace(pathVal) != "" {
+		newPath = dir + ";" + pathVal
+	}
+	var setErr error
+	if valType == registry.EXPAND_SZ || strings.Contains(newPath, "%") {
+		setErr = k.SetExpandStringValue("Path", newPath)
+	} else {
+		setErr = k.SetStringValue("Path", newPath)
+	}
+	if setErr != nil {
+		return false
+	}
+	_ = os.Setenv("PATH", dir+";"+os.Getenv("PATH"))
+	return true
+}
+
+func addToSystemPATH(dir string) {
+	if AddDirToRegistryPATH(dir) {
 		broadcastEnvironmentUpdate()
 	}
 }
@@ -761,7 +887,9 @@ func createShortcut(shortcutPath, targetPath string, args ...string) {
 	if len(args) > 0 {
 		argStr = " " + strings.Join(args, " ")
 	}
-	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut("%s");$S.TargetPath="%s";$S.Arguments="%s";$S.WorkingDirectory="%s";$S.Description="GitMultiverse";$S.Save()`, shortcutPath, targetPath, argStr, filepath.Dir(targetPath))
+	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.Arguments='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
+		esc(shortcutPath), esc(targetPath), esc(argStr), esc(filepath.Dir(targetPath)))
 	_ = runNoWindow("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 }
 
@@ -962,9 +1090,9 @@ func schedulePostExitDirRemoval(dirs []string) {
 	_ = cmd.Start()
 }
 
-// getInstallDirForUninstall returns install dir (from exe location when installed, else default).
+// getInstallDirForUninstall returns install dir (from exe or registry when installed, else default).
 func getInstallDirForUninstall() string {
-	if dir := getInstallDirFromExe(); dir != "" {
+	if dir := FindInstalledLocation(); dir != "" {
 		return dir
 	}
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {

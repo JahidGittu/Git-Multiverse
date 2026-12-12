@@ -48,17 +48,19 @@ type WrongFolderWarning struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
-// RescueDiagnosis describes a detected issue and provides an automated fix action.
+// RescueDiagnosis describes a detected issue and provides primary/optional secondary fix actions.
 type RescueDiagnosis struct {
-	ID          string            `json:"id"`
-	Severity    string            `json:"severity"` // critical, warning, info
-	Title       string            `json:"title"`
-	RootCause   string            `json:"rootCause"`
-	Explanation string            `json:"explanation"`
-	FixID       string            `json:"fixId"`
-	FixLabel    string            `json:"fixLabel"`
-	FixCommand  string            `json:"fixCommand"`
-	Params      map[string]string `json:"params,omitempty"`
+	ID                string            `json:"id"`
+	Severity          string            `json:"severity"` // critical, warning, info
+	Title             string            `json:"title"`
+	RootCause         string            `json:"rootCause"`
+	Explanation       string            `json:"explanation"`
+	FixID             string            `json:"fixId"`
+	FixLabel          string            `json:"fixLabel"`
+	FixCommand        string            `json:"fixCommand"`
+	Params            map[string]string `json:"params,omitempty"`
+	SecondaryFixID    string            `json:"secondaryFixId,omitempty"`
+	SecondaryFixLabel string            `json:"secondaryFixLabel,omitempty"`
 }
 
 // RepoConfigInspection captures the full Precedence Waterfall and Transport Auth Matrix for a repo.
@@ -181,19 +183,21 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 		}
 	}
 
-	// Detect wrong-folder git init
-	if out.IsGitRepo {
+	// Detect wrong-folder git init (respecting optional local trust override)
+	if out.IsGitRepo && !strings.EqualFold(strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.ignoreWrongFolder")), "true") {
 		out.WrongFolder = detectWrongFolderInit(out.RepoPath)
 		if out.WrongFolder.Detected {
 			out.Issues = append(out.Issues, RescueDiagnosis{
-				ID:          "wrong-folder-init",
-				Severity:    "warning",
-				Title:       ".git is inside subfolder '" + filepath.Base(out.RepoPath) + "/' instead of project root",
-				RootCause:   out.WrongFolder.Reason,
-				Explanation: "Parent folder '" + filepath.Base(out.WrongFolder.SuggestedParent) + "/' has project files that won't be tracked.",
-				FixID:       "move-repo-up",
-				FixLabel:    "Move .git Up to " + filepath.Base(out.WrongFolder.SuggestedParent),
-				FixCommand:  fmt.Sprintf("gitm repo move-up --path \"%s\"", out.RepoPath),
+				ID:                "wrong-folder-init",
+				Severity:          "warning",
+				Title:             ".git is inside subfolder '" + filepath.Base(out.RepoPath) + "/' instead of project root",
+				RootCause:         out.WrongFolder.Reason,
+				Explanation:       "Parent folder '" + filepath.Base(out.WrongFolder.SuggestedParent) + "/' has project files that won't be tracked.",
+				FixID:             "move-repo-up",
+				FixLabel:          "Move .git Up to " + filepath.Base(out.WrongFolder.SuggestedParent),
+				FixCommand:        fmt.Sprintf("gitm repo move-up --path \"%s\"", out.RepoPath),
+				SecondaryFixID:    "ignore-wrong-folder",
+				SecondaryFixLabel: "Trust This Folder",
 			})
 		}
 	}
@@ -259,8 +263,8 @@ func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
 			})
 		}
 
-		if lowerKey == "credential.helper" && val != "" {
-			out.CredentialHelpers = append(out.CredentialHelpers, val)
+		if lowerKey == "credential.helper" {
+			out.CredentialHelpers = append(out.CredentialHelpers, strings.TrimSpace(val))
 		}
 		if strings.HasPrefix(lowerKey, "url.") && strings.HasSuffix(lowerKey, ".insteadof") {
 			insteadOfRules = append(insteadOfRules, fmt.Sprintf("%s -> %s", val, strings.TrimSuffix(strings.TrimPrefix(key, "url."), ".insteadof")))
@@ -553,21 +557,31 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 		}
 	}
 
+	if strings.EqualFold(strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.ignoreMismatch")), "true") {
+		return
+	}
+	allowAccount := strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.allowAccount"))
+	if allowAccount != "" && emailOwner != nil && strings.EqualFold(allowAccount, emailOwner.Name) {
+		return
+	}
+
 	if expectedAcct != nil && (emailOwner == nil || emailOwner.ID != expectedAcct.ID) {
 		currentLabel := out.EffectiveEmail
 		if emailOwner != nil {
 			currentLabel = emailOwner.Name
 		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
-			ID:          "remote-account-mismatch",
-			Severity:    "warning",
-			Title:       fmt.Sprintf("Wrong account: using %s on a %s repo", currentLabel, expectedAcct.Name),
-			RootCause:   fmt.Sprintf("Remote (%s) expects %s, not %s.", expectedOwnerLabel, expectedAcct.Name, currentLabel),
-			Explanation: fmt.Sprintf("Switch this repo to %s <%s> so commits and logins match.", expectedAcct.Name, expectedAcct.Email),
-			FixID:       "bind-account-https",
-			FixLabel:    "Switch to " + expectedAcct.Name,
-			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", expectedAcct.Name),
-			Params:      map[string]string{"account": expectedAcct.Name},
+			ID:                "remote-account-mismatch",
+			Severity:          "warning",
+			Title:             fmt.Sprintf("Wrong account: using %s on a %s repo", currentLabel, expectedAcct.Name),
+			RootCause:         fmt.Sprintf("Remote (%s) expects %s, not %s.", expectedOwnerLabel, expectedAcct.Name, currentLabel),
+			Explanation:       fmt.Sprintf("Switch this repo to %s <%s> so commits and logins match, or click Keep Current if this is a collaborator repo.", expectedAcct.Name, expectedAcct.Email),
+			FixID:             "bind-account-https",
+			FixLabel:          "Switch to " + expectedAcct.Name,
+			FixCommand:        fmt.Sprintf("gitm use \"%s\"", expectedAcct.Name),
+			Params:            map[string]string{"account": expectedAcct.Name},
+			SecondaryFixID:    "allow-repo-mismatch",
+			SecondaryFixLabel: "Keep " + currentLabel,
 		})
 		return
 	}
@@ -581,15 +595,17 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 			}
 		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
-			ID:          "unknown-active-email",
-			Severity:    "warning",
-			Title:       fmt.Sprintf("Active email (%s) isn't saved in GitMultiverse", out.EffectiveEmail),
-			RootCause:   "Current git user.email doesn't match any saved account.",
-			Explanation: fmt.Sprintf("Use %s <%s> here to manage logins and commit emails for this project.", suggested.Name, suggested.Email),
-			FixID:       "bind-account-https",
-			FixLabel:    "Use " + suggested.Name,
-			FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested.Name),
-			Params:      map[string]string{"account": suggested.Name},
+			ID:                "unknown-active-email",
+			Severity:          "warning",
+			Title:             fmt.Sprintf("Active email (%s) isn't saved in GitMultiverse", out.EffectiveEmail),
+			RootCause:         "Current git user.email doesn't match any saved account.",
+			Explanation:       fmt.Sprintf("Use %s <%s> here to manage logins and commit emails for this project.", suggested.Name, suggested.Email),
+			FixID:             "bind-account-https",
+			FixLabel:          "Use " + suggested.Name,
+			FixCommand:        fmt.Sprintf("gitm use \"%s\"", suggested.Name),
+			Params:            map[string]string{"account": suggested.Name},
+			SecondaryFixID:    "allow-repo-mismatch",
+			SecondaryFixLabel: "Keep Email",
 		})
 	}
 }
@@ -608,10 +624,13 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		}
 	}
 
+	credIsolated := isCredentialHelperChainIsolated(out.CredentialHelpers)
 	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
-	if hasHTTPSRemote && !strings.Contains(joinedHelpers, "gitm credential") && (len(accounts) > 1 || hasBypassRisk) {
+	if hasHTTPSRemote && !credIsolated && (len(accounts) > 1 || hasBypassRisk) {
 		desc := "Shared Windows/OS login across multiple accounts can unexpectedly block pushes."
-		if bypassOwner != "" {
+		if strings.Contains(joinedHelpers, "gitm credential") {
+			desc = "System Git Credential Manager runs before gitm unless an empty credential.helper reset is added."
+		} else if bypassOwner != "" {
 			desc = fmt.Sprintf("Pushing HTTPS to '%s' currently uses your shared OS login instead of its own saved login.", bypassOwner)
 		}
 		out.Issues = append(out.Issues, RescueDiagnosis{
@@ -699,7 +718,8 @@ func probeOSCredentialTargets() []string {
 					if eq := strings.Index(strings.ToLower(t), "target="); eq >= 0 {
 						t = strings.TrimSpace(t[eq+7:])
 					}
-					if t != "" {
+					// Never mark GitHub CLI (`gh`) auth targets as conflicting Git helpers (deleting them signs users out of gh)
+					if t != "" && !strings.HasPrefix(strings.ToLower(t), "gh:") {
 						targets = append(targets, t)
 					}
 				}
@@ -841,7 +861,7 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			Explanation: "Set up this account's own SSH key here and make sure the public key is added on GitHub / GitLab.",
 			FixID:       "switch-remote-ssh",
 			FixLabel:    "Set Up Separate SSH Key",
-			FixCommand:  "gitm ssh add && update ~/.ssh/config",
+			FixCommand:  "gitm ssh-key generate && gitm use <account>",
 		}}, insp.Issues...)
 	}
 
@@ -898,12 +918,12 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		if err := fixGitCredentialHelper(); err != nil {
 			return nil, err
 		}
-		res.ActionsTaken = append(res.ActionsTaken, "Configured global credential.helper = !gitm credential and credential.useHttpPath = true")
+		res.ActionsTaken = append(res.ActionsTaken, "Reset global credential helper chain and enabled !gitm credential with useHttpPath=true")
 		if params != nil && params["clearCached"] == "true" {
-			clearWindowsCredentials("", "", "github")
-			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached global github.com Windows credential")
+			clearGitCredentialsForAccount("", "", "")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached global OS Git logins across Git hosts")
 		}
-		res.Summary = "Enabled scoped GitMultiverse credential isolation."
+		res.Summary = "Enabled separate per-project push logins."
 
 	case "clear-os-credential":
 		target := ""
@@ -940,11 +960,11 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Bound account '%s' locally (user.name/email + credential.namespace)", accountName))
 		if err := fixGitCredentialHelper(); err == nil {
-			res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + credential.useHttpPath=true")
+			res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
 		}
 		if params != nil && params["clearCached"] == "true" {
-			clearWindowsCredentials("", "", "github")
-			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global github.com credential")
+			clearGitCredentialsForAccount("", "", "")
+			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
 		}
 		res.Summary = "Bound repo transport & author identity to " + accountName
 
@@ -963,10 +983,19 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 		sshAlias := ""
 		if accountName != "" && db != nil {
+			var accCheck models.Account
+			if db.WithContext(ctx).Preload("SSHKey").Where("user_id = ? AND LOWER(name) = LOWER(?)", userID, accountName).First(&accCheck).Error == nil {
+				if accCheck.SSHKey == nil {
+					return nil, fmt.Errorf("account '%s' has no SSH key linked yet. Link or create an SSH key in Accounts & Logins first", accCheck.Name)
+				}
+			}
 			if sr, err := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath); err == nil {
 				sshAlias = sr.SSHHostAlias
 				res.ActionsTaken = append(res.ActionsTaken, "Switched profile to "+accountName)
 			}
+		}
+		if sshAlias == "" {
+			return nil, fmt.Errorf("select an account with a valid SSH key before switching remote to SSH")
 		}
 		newURL, err := RewriteRemoteToSSH(currentURL, sshAlias)
 		if err != nil {
@@ -992,7 +1021,24 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 			return nil, err
 		}
 		res.ActionsTaken = append(res.ActionsTaken, "Installed GitMultiverse pre-commit hook")
-		res.Summary = "Installed pre-commit identity guard."
+		res.Summary = "Installed wrong-email commit blocker for this repo."
+
+	case "allow-repo-mismatch":
+		_, _ = runGitCombinedInDir(absPath, "config", "--local", "gitmultiverse.ignoreMismatch", "true")
+		activeEmail := readGitConfigValue(absPath, "user.email")
+		if activeEmail != "" && db != nil {
+			var matched models.Account
+			if db.WithContext(ctx).Where("user_id = ? AND LOWER(email) = LOWER(?)", userID, activeEmail).First(&matched).Error == nil {
+				_, _ = runGitCombinedInDir(absPath, "config", "--local", "gitmultiverse.allowAccount", matched.Name)
+			}
+		}
+		res.ActionsTaken = append(res.ActionsTaken, "Marked current repository account as intentional (collaborator/org override)")
+		res.Summary = "Kept current account for this repository."
+
+	case "ignore-wrong-folder":
+		_, _ = runGitCombinedInDir(absPath, "config", "--local", "gitmultiverse.ignoreWrongFolder", "true")
+		res.ActionsTaken = append(res.ActionsTaken, "Trusted current repository root folder")
+		res.Summary = "Trusted this folder layout (warning dismissed)."
 
 	default:
 		return nil, fmt.Errorf("unknown rescue fix ID: %s", fixID)

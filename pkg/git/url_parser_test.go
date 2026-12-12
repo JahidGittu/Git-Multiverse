@@ -172,3 +172,36 @@ func TestDetectProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestParseURL_GitLabSubgroupsAndNonGitSCP(t *testing.T) {
+	gl := ParseURL("https://gitlab.com/acme/platform/core/api-gateway.git")
+	if !gl.IsValid || gl.Owner != "acme" || gl.Repo != "api-gateway" || gl.Provider != "gitlab" {
+		t.Fatalf("unexpected GitLab subgroup parse: %+v", gl)
+	}
+
+	glSSH := ParseURL("git@gitlab.com:acme/platform/core/api-gateway.git")
+	if !glSSH.IsValid || glSSH.Owner != "acme" || glSSH.Repo != "api-gateway" || glSSH.Provider != "gitlab" {
+		t.Fatalf("unexpected GitLab SSH subgroup parse: %+v", glSSH)
+	}
+
+	scpCustomUser := ParseURL("deploy@git.company.com:team/service.git")
+	if !scpCustomUser.IsValid || scpCustomUser.Protocol != "ssh" || scpCustomUser.User != "deploy" ||
+		scpCustomUser.Host != "git.company.com" || scpCustomUser.Owner != "team" || scpCustomUser.Repo != "service" {
+		t.Fatalf("unexpected non-git SCP parse: %+v", scpCustomUser)
+	}
+}
+
+func TestParseURL_SecurityRejections(t *testing.T) {
+	badInputs := []string{
+		"ext::sh -c touch /tmp/pwned",
+		"fd::1/2",
+		"-u/tmp/evil",
+		"https://github.com/user/repo\nX-Injected: true",
+	}
+	for _, raw := range badInputs {
+		res := ParseURL(raw)
+		if res.IsValid {
+			t.Errorf("ParseURL(%q) unexpectedly succeeded: %+v", raw, res)
+		}
+	}
+}

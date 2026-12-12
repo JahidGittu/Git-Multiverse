@@ -73,7 +73,7 @@ func ListCommits(repoPath string, limit int) ([]CommitInfo, error) {
 }
 
 // RewordCommit changes the message of a single commit.
-// Only works on unpushed commits (HEAD or recent).
+// Only works safely on local history (guards dirty working trees when filter-branch runs).
 func RewordCommit(repoPath, hash, newMessage string) error {
 	if repoPath == "" {
 		repoPath = "."
@@ -89,6 +89,10 @@ func RewordCommit(repoPath, hash, newMessage string) error {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))
 		}
 		return nil
+	}
+
+	if err := ensureCleanWorktreeForRewrite(repoPath); err != nil {
+		return err
 	}
 
 	tmpFile, err := os.CreateTemp("", "gitm-reword-*.txt")
@@ -135,6 +139,10 @@ func ReauthorCommit(repoPath, hash, newName, newEmail string) error {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))
 		}
 		return nil
+	}
+
+	if err := ensureCleanWorktreeForRewrite(repoPath); err != nil {
+		return err
 	}
 
 	filterScript := `if [ "$GIT_COMMIT" = "$GITM_TARGET_COMMIT" ]; then export GIT_AUTHOR_NAME="$GITM_NEW_NAME"; export GIT_AUTHOR_EMAIL="$GITM_NEW_EMAIL"; export GIT_COMMITTER_NAME="$GITM_NEW_NAME"; export GIT_COMMITTER_EMAIL="$GITM_NEW_EMAIL"; fi`
@@ -186,12 +194,15 @@ func BulkReauthor(repoPath, oldEmail, newName, newEmail string, forcePushed bool
 	if hasPushed && !forcePushed {
 		return nil, fmt.Errorf("found %d matching commit(s) that are already pushed. Use --force to rewrite them (requires force-push afterwards)", matchCount)
 	}
+	if err := ensureCleanWorktreeForRewrite(repoPath); err != nil {
+		return nil, err
+	}
 
 	var filterScript string
 	if oldEmail == "" {
 		filterScript = `export GIT_AUTHOR_NAME="$GITM_NEW_NAME"; export GIT_AUTHOR_EMAIL="$GITM_NEW_EMAIL"; export GIT_COMMITTER_NAME="$GITM_NEW_NAME"; export GIT_COMMITTER_EMAIL="$GITM_NEW_EMAIL"`
 	} else {
-		filterScript = `if [ "$GIT_AUTHOR_EMAIL" = "$GITM_OLD_EMAIL" ]; then export GIT_AUTHOR_NAME="$GITM_NEW_NAME"; export GIT_AUTHOR_EMAIL="$GITM_NEW_EMAIL"; export GIT_COMMITTER_NAME="$GITM_NEW_NAME"; export GIT_COMMITTER_EMAIL="$GITM_NEW_EMAIL"; fi`
+		filterScript = `CUR_LOWER=$(printf '%s' "$GIT_AUTHOR_EMAIL" | tr '[:upper:]' '[:lower:]'); TARGET_LOWER=$(printf '%s' "$GITM_OLD_EMAIL" | tr '[:upper:]' '[:lower:]'); if [ "$CUR_LOWER" = "$TARGET_LOWER" ]; then export GIT_AUTHOR_NAME="$GITM_NEW_NAME"; export GIT_AUTHOR_EMAIL="$GITM_NEW_EMAIL"; export GIT_COMMITTER_NAME="$GITM_NEW_NAME"; export GIT_COMMITTER_EMAIL="$GITM_NEW_EMAIL"; fi`
 	}
 
 	cmd := HiddenCmd("git", "-C", repoPath, "filter-branch", "-f",
@@ -216,17 +227,35 @@ func BulkReauthor(repoPath, oldEmail, newName, newEmail string, forcePushed bool
 	}, nil
 }
 
-func getPushedHashes(repoPath string) map[string]bool {
-	tracking, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").Output()
-	t := strings.TrimSpace(string(tracking))
-	if t == "" {
-		return nil
+func ensureCleanWorktreeForRewrite(repoPath string) error {
+	out, err := HiddenCmd("git", "-C", repoPath, "status", "--porcelain").Output()
+	if err == nil && strings.TrimSpace(string(out)) != "" {
+		return fmt.Errorf("you have uncommitted changes — commit or stash them first before rewriting history")
 	}
-	pushed, _ := HiddenCmd("git", "-C", repoPath, "log", "--format=%H", t).Output()
+	return nil
+}
+
+// getPushedHashes returns all commit hashes already reachable from upstream @{u} OR any refs/remotes/* branch.
+func getPushedHashes(repoPath string) map[string]bool {
 	m := make(map[string]bool)
-	for _, h := range strings.Split(strings.TrimSpace(string(pushed)), "\n") {
-		if h != "" {
-			m[h] = true
+	if tracking, err := HiddenCmd("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").Output(); err == nil {
+		if t := strings.TrimSpace(string(tracking)); t != "" {
+			if pushed, pErr := HiddenCmd("git", "-C", repoPath, "log", "--format=%H", t).Output(); pErr == nil {
+				for _, h := range strings.Split(strings.TrimSpace(string(pushed)), "\n") {
+					if h != "" {
+						m[h] = true
+					}
+				}
+			}
+		}
+	}
+	if remRefs, err := HiddenCmd("git", "-C", repoPath, "for-each-ref", "--format=%(refname)", "refs/remotes/").Output(); err == nil && strings.TrimSpace(string(remRefs)) != "" {
+		if pushedRem, pErr := HiddenCmd("git", "-C", repoPath, "log", "--format=%H", "--remotes").Output(); pErr == nil {
+			for _, h := range strings.Split(strings.TrimSpace(string(pushedRem)), "\n") {
+				if h != "" {
+					m[h] = true
+				}
+			}
 		}
 	}
 	return m

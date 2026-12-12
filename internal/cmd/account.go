@@ -521,7 +521,9 @@ func init() {
 	accountCmd.AddCommand(accountUpdateCmd)
 	accountCmd.AddCommand(accountDeleteCmd)
 	accountCmd.AddCommand(accountSetDefaultCmd)
+	accountCmd.AddCommand(accountImportCmd)
 	accountCmd.AddCommand(accountCredentialCmd)
+	RootCmd.AddCommand(importCmd)
 	accountCredentialCmd.AddCommand(accountCredentialSetCmd, accountCredentialRemoveCmd, accountCredentialStatusCmd)
 
 	// Account add flags
@@ -773,4 +775,95 @@ var accountCredentialStatusCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+var accountImportCmd = &cobra.Command{
+	Use:   "import",
+	Short: "Discover and import existing Git accounts and SSH keys on this PC",
+	Long: `Scans global/local Git configs, includeIf profiles, GitHub CLI (gh), Credential Manager,
+and ~/.ssh public keys to import any new identities cleanly into your vault.`,
+	RunE: runAccountImport,
+}
+
+var importCmd = &cobra.Command{
+	Use:   "import",
+	Short: "Discover and import existing Git accounts and SSH keys on this PC",
+	RunE:  runAccountImport,
+}
+
+func runAccountImport(_ *cobra.Command, _ []string) error {
+	db, err := initDB()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+	if err != nil {
+		return err
+	}
+	discovered, err := services.ImportGitAccounts(user.ID)
+	if err != nil {
+		return err
+	}
+	accRepo := repository.NewAccountRepository(db)
+	patRepo := repository.NewPatternRepository(db)
+	existing, _ := accRepo.FindByUserID(ctx, user.ID)
+	seenEmail := make(map[string]bool)
+	for _, a := range existing {
+		seenEmail[strings.ToLower(strings.TrimSpace(a.Email))] = true
+	}
+
+	imported := 0
+	for _, acc := range discovered {
+		key := strings.ToLower(strings.TrimSpace(acc.Email))
+		if key == "" || seenEmail[key] {
+			continue
+		}
+		seenEmail[key] = true
+		acc.UserID = user.ID
+		acc.IsActive = true
+		if err := accRepo.Create(ctx, &acc); err == nil {
+			imported++
+			fmt.Printf("  + Imported %s <%s> [%s]\n", acc.Name, acc.Email, acc.Provider)
+			if acc.Username != "" {
+				_ = patRepo.Create(ctx, &models.Pattern{
+					AccountID:   acc.ID,
+					PatternType: models.PatternTypeOrg,
+					Pattern:     strings.ToLower(acc.Username),
+					Priority:    8,
+					IsEnabled:   true,
+				})
+			}
+		}
+	}
+
+	keysImported := 0
+	if sshKeys, kErr := services.DiscoverSSHKeys(); kErr == nil {
+		sshRepo := repository.NewSSHKeyRepository(db)
+		existingKeys, _ := sshRepo.FindByUserID(ctx, user.ID)
+		seenFP := make(map[string]bool)
+		seenKeyNames := make(map[string]bool)
+		for _, k := range existingKeys {
+			if k.Fingerprint != "" {
+				seenFP[k.Fingerprint] = true
+			}
+			seenKeyNames[strings.ToLower(k.Name)] = true
+		}
+		for _, k := range sshKeys {
+			if services.ValidateSSHKeyName(k.Name) != nil {
+				continue
+			}
+			if (k.Fingerprint != "" && seenFP[k.Fingerprint]) || seenKeyNames[strings.ToLower(k.Name)] {
+				continue
+			}
+			k.UserID = user.ID
+			k.EncryptedPrivateKey = "imported-public-only"
+			if sshRepo.Create(ctx, &k) == nil {
+				keysImported++
+			}
+		}
+	}
+
+	fmt.Printf("\n✅ Import complete: %d new account(s), %d new SSH key(s) added.\n", imported, keysImported)
+	return nil
 }

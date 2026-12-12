@@ -89,27 +89,34 @@ func AppConfigCandidateDirs() []string {
 func cleanGlobalGitMultiverseConfig() bool {
 	changed := false
 
-	// 1. Remove only credential.helper lines belonging to `gitm credential`
+	// 1. Remove only credential.helper lines belonging to `gitm credential`,
+	// plus any empty reset (`""`) added specifically to shadow system helpers.
 	if out, err := HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output(); err == nil {
 		if strings.Contains(string(out), "gitm credential") {
 			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper", `gitm credential`).Run() == nil {
 				changed = true
 			}
-		}
-	}
-
-	// 2. Remove credential.namespace if it belongs to GitMultiverse
-	if out, err := HiddenCmd("git", "config", "--global", "--get", "credential.namespace").Output(); err == nil {
-		ns := strings.TrimSpace(string(out))
-		if strings.HasPrefix(strings.ToLower(ns), "gitmultiverse:") {
-			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.namespace").Run() == nil {
+			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper", `^$`).Run() == nil {
 				changed = true
 			}
 		}
 	}
 
+	// 2. Remove credential.namespace entries belonging to GitMultiverse
+	if out, err := HiddenCmd("git", "config", "--global", "--get-all", "credential.namespace").Output(); err == nil {
+		for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+			ns := strings.TrimSpace(line)
+			if strings.HasPrefix(strings.ToLower(ns), "gitmultiverse:") {
+				if HiddenCmd("git", "config", "--global", "--unset-all", "credential.namespace", `^gitmultiverse:`).Run() == nil {
+					changed = true
+				}
+				break
+			}
+		}
+	}
+
 	// 3. Remove gitmultiverse.account global marker
-	if out, err := HiddenCmd("git", "config", "--global", "--get", "gitmultiverse.account").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+	if out, err := HiddenCmd("git", "config", "--global", "--get-all", "gitmultiverse.account").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 		if HiddenCmd("git", "config", "--global", "--unset-all", "gitmultiverse.account").Run() == nil {
 			changed = true
 		}
@@ -172,15 +179,19 @@ func cleanSSHConfigGitMultiverseBlocks() bool {
 		}
 
 		if skipManagedBlock {
-			if strings.HasPrefix(lower, "host ") {
-				if !seenHostInBlock {
+			if !seenHostInBlock {
+				if strings.HasPrefix(lower, "host ") || strings.HasPrefix(lower, "match ") {
 					seenHostInBlock = true
 					continue
 				}
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+					continue
+				}
 				skipManagedBlock = false
-			} else if trimmed == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-				continue
 			} else {
+				if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") || trimmed == "" {
+					continue
+				}
 				skipManagedBlock = false
 			}
 		}
@@ -233,23 +244,30 @@ func cleanPowerShellProfile(profilePath string) bool {
 	lines := strings.Split(content, "\n")
 	var kept []string
 	inBlock := false
+	braceDepth := 0
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.Contains(trimmed, "# GitMultiverse prompt") || strings.Contains(trimmed, "# GitMultiverse") {
+		if strings.Contains(trimmed, "# GitMultiverse") {
 			inBlock = true
+			braceDepth = 0
 			continue
 		}
 		if inBlock {
-			if trimmed == "" || strings.Contains(trimmed, "gitm prompt") || strings.Contains(strings.ToLower(trimmed), "gitmultiverse") {
-				if trimmed == "" {
-					inBlock = false
-				}
+			braceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+			if braceDepth > 0 ||
+				strings.Contains(trimmed, "gitm prompt") ||
+				strings.Contains(strings.ToLower(trimmed), "gitmultiverse") ||
+				strings.HasPrefix(strings.ToLower(trimmed), "function prompt") {
+				continue
+			}
+			if trimmed == "" {
+				inBlock = false
 				continue
 			}
 			inBlock = false
 		}
-		if strings.Contains(trimmed, "gitm prompt --install") || strings.Contains(strings.ToLower(trimmed), `gitmultiverse\bin`) {
+		if strings.Contains(trimmed, "gitm prompt") || strings.Contains(strings.ToLower(trimmed), `gitmultiverse\bin`) {
 			continue
 		}
 		kept = append(kept, line)
@@ -274,10 +292,33 @@ func cleanUnixStyleShellProfile(profilePath string) bool {
 
 	lines := strings.Split(content, "\n")
 	var kept []string
+	inBlock := false
+	braceDepth := 0
 	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(line)
-		if strings.Contains(line, "# GitMultiverse") ||
-			strings.Contains(lower, "gitm prompt --install") ||
+		if strings.Contains(line, "# GitMultiverse") {
+			inBlock = true
+			braceDepth = 0
+			continue
+		}
+		if inBlock {
+			braceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+			if braceDepth > 0 ||
+				strings.Contains(lower, "gitm prompt") ||
+				strings.Contains(lower, "__gitm_prompt") ||
+				strings.Contains(lower, "prompt_subst") ||
+				strings.Contains(lower, "prompt_command") ||
+				strings.Contains(lower, "gitmultiverse") {
+				continue
+			}
+			if trimmed == "" {
+				inBlock = false
+				continue
+			}
+			inBlock = false
+		}
+		if strings.Contains(lower, "gitm prompt") ||
 			strings.Contains(lower, "gitmultiverse/bin") {
 			continue
 		}

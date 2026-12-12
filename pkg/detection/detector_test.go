@@ -180,3 +180,35 @@ func TestDetectProvider(t *testing.T) {
 		t.Error("empty URL should return empty string")
 	}
 }
+
+func TestDetect_SSHHostAliasAndURLRegex(t *testing.T) {
+	work := makeAccount("work", "work@company.com", "github", false)
+	patterns := []models.Pattern{
+		makePattern(work.ID, "domain", "github.com", 5),
+		makePattern(work.ID, "url_regex", `internal\.corp\.net/team`, 9),
+	}
+	d := NewDetector(patterns, []models.Account{work})
+
+	aliasRes := d.Detect("git@github.com-work:someone/repo.git")
+	if aliasRes.Account == nil || aliasRes.Account.Name != "work" {
+		t.Fatalf("expected SSH alias github.com-work to match domain pattern github.com, got %+v", aliasRes)
+	}
+
+	urlRegexRes := d.Detect("https://internal.corp.net/team/project.git")
+	if urlRegexRes.Account == nil || urlRegexRes.Account.Name != "work" {
+		t.Fatalf("expected url_regex pattern type to match, got %+v", urlRegexRes)
+	}
+}
+
+func TestDetect_GitLabNestedSubgroup(t *testing.T) {
+	gl := makeAccount("gl-team", "dev@corp.io", "gitlab", false)
+	patterns := []models.Pattern{
+		makePattern(gl.ID, "org", "platform", 8),
+	}
+	d := NewDetector(patterns, []models.Account{gl})
+
+	res := d.Detect("https://gitlab.com/acme/platform/backend/service.git")
+	if res.Account == nil || res.Account.Name != "gl-team" {
+		t.Fatalf("expected subgroup org segment 'platform' to match gl-team, got %+v", res)
+	}
+}

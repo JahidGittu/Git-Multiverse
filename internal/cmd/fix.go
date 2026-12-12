@@ -19,6 +19,7 @@ Examples:
   gitm fix --last 10    # check last 10 commits`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		apply, _ := cmd.Flags().GetBool("apply")
+		yes, _ := cmd.Flags().GetBool("yes")
 		last, _ := cmd.Flags().GetInt("last")
 		repoPath, _ := cmd.Flags().GetString("repo")
 		if repoPath == "" {
@@ -74,10 +75,12 @@ Examples:
 			return nil
 		}
 
-		ok, err := Confirm(fmt.Sprintf("Rewrite %d unpushed commit(s) with correct identity?", unpushed), false)
-		if err != nil || !ok {
-			fmt.Println("Fix cancelled.")
-			return nil
+		if !yes {
+			ok, err := Confirm(fmt.Sprintf("Rewrite %d unpushed commit(s) with correct identity?", unpushed), false)
+			if err != nil || !ok {
+				fmt.Println("Fix cancelled.")
+				return nil
+			}
 		}
 
 		expectedName := mismatched[0].ExpectedName
@@ -95,6 +98,7 @@ Examples:
 
 func init() {
 	fixCmd.Flags().Bool("apply", false, "Rewrite unpushed commits with correct identity")
+	fixCmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt when applying rewrite")
 	fixCmd.Flags().Int("last", 20, "Number of recent commits to check")
 	fixCmd.Flags().String("repo", "", "Repository path (default: current directory)")
 	RootCmd.AddCommand(fixCmd)

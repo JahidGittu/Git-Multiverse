@@ -161,6 +161,7 @@ export default function WorkspaceView({
       credHelpers.some((h) => h.includes('gitm credential')) ||
       remotes.some((r) => r.authMechanism === 'ssh-identities-only')
   );
+  const hasAnyToken = accounts.some((a) => a.has_token);
 
   const globalHookOn = Boolean(inspection?.globalHookInstalled || stats?.globalHookInstalled);
   const repoHookOn = Boolean(inspection?.hooksInstalled);
@@ -252,10 +253,15 @@ export default function WorkspaceView({
     if (!unpushedMismatched.length || !effectiveRepo) return;
     setCommitsLoading(true);
     try {
+      const expectedAcct = expectedRemoteAcct
+        ? accounts.find((a) => a.name.toLowerCase() === expectedRemoteAcct.toLowerCase())
+        : undefined;
+      const targetFixName = expectedAcct ? (expectedAcct.display_name || expectedAcct.name) : unpushedMismatched[0].expectedName;
+      const targetFixEmail = expectedAcct ? expectedAcct.email : unpushedMismatched[0].expectedEmail;
       const n = await fixMismatchedCommits(
         effectiveRepo,
-        unpushedMismatched[0].expectedName,
-        unpushedMismatched[0].expectedEmail,
+        targetFixName,
+        targetFixEmail,
         25
       );
       toast(`Fixed author on ${n} unpushed commit(s)`, 'success');
@@ -266,6 +272,33 @@ export default function WorkspaceView({
       setCommitsLoading(false);
     }
   };
+
+  if (!effectiveRepo) {
+    return (
+      <div className="px-6 py-12 max-w-3xl mx-auto">
+        <div className="surface p-8 text-center space-y-4">
+          <FolderOpen className="w-10 h-10 text-app-accent-soft mx-auto" />
+          <div className="space-y-1">
+            <h1 className="text-base font-semibold text-app-text">No Project Selected Yet</h1>
+            <p className="text-xs text-app-muted max-w-md mx-auto leading-relaxed">
+              Click any project from the Explorer sidebar on the left, browse for an existing Git repository, or clone/start a new project.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap">
+            <button type="button" onClick={onBrowseRepo} className="btn-primary">
+              <FolderOpen className="w-3.5 h-3.5" /> Open Project Folder
+            </button>
+            <button type="button" onClick={() => onNavigate('repos')} className="btn-secondary">
+              Clone or Init Repository
+            </button>
+            <button type="button" onClick={() => onNavigate('overview')} className="btn-ghost">
+              ← Control Center
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
@@ -346,12 +379,23 @@ export default function WorkspaceView({
                 </div>
                 <p className="text-xs text-app-muted">{iss.explanation}</p>
               </div>
-              <button
-                onClick={() => onApplyFix(iss.fixId, iss.params)}
-                className="btn-primary shrink-0"
-              >
-                {iss.fixLabel}
-              </button>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {iss.secondaryFixId && (
+                  <button
+                    onClick={() => onApplyFix(iss.secondaryFixId!, iss.params)}
+                    className="btn-secondary py-1 text-[11px]"
+                    title="Keep current configuration and mark as intentional"
+                  >
+                    {iss.secondaryFixLabel || 'Keep Current'}
+                  </button>
+                )}
+                <button
+                  onClick={() => onApplyFix(iss.fixId, iss.params)}
+                  className="btn-primary shrink-0"
+                >
+                  {iss.fixLabel}
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -653,12 +697,17 @@ export default function WorkspaceView({
             <div className="flex items-center gap-2 flex-wrap">
               {!credIsolated && accounts.length > 0 && activeAcctChoice && (
                 <button
-                  onClick={() =>
+                  onClick={() => {
+                    if (!hasAnyToken) {
+                      toast('Save an access token for your account first in Accounts -> Add Token / Import gh token.', 'warning');
+                      onNavigate('accounts');
+                      return;
+                    }
                     onApplyFix('bind-account-https', {
                       account: activeAcctChoice,
                       clearCached: 'true',
-                    })
-                  }
+                    });
+                  }}
                   className="btn-primary"
                 >
                   <Wrench className="w-3.5 h-3.5" />
@@ -747,7 +796,11 @@ export default function WorkspaceView({
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="pill-accent font-mono">{c.shortHash}</span>
                       <span className="text-xs font-medium text-app-text truncate">{c.subject}</span>
-                      {!c.isPushed && <span className="pill-ok">UNPUSHED</span>}
+                      {c.isPushed ? (
+                        <span className="pill-muted" title="Already pushed to a remote branch">PUSHED</span>
+                      ) : (
+                        <span className="pill-ok">UNPUSHED</span>
+                      )}
                       {mismatch && (
                         <span className="pill-warn" title={`Expected ${mismatch.expectedEmail}`}>
                           <AlertTriangle className="w-2.5 h-2.5" />
@@ -778,9 +831,10 @@ export default function WorkspaceView({
                     </button>
                     <button
                       onClick={() => {
+                        const targetAcc = accounts.find((a) => a.name.toLowerCase() === activeAcctChoice.toLowerCase()) || accounts[0];
                         setReauthorTarget(c);
-                        setTargetName(accounts[0]?.display_name || accounts[0]?.name || c.authorName);
-                        setTargetEmail(accounts[0]?.email || c.authorEmail);
+                        setTargetName(targetAcc?.display_name || targetAcc?.name || c.authorName);
+                        setTargetEmail(targetAcc?.email || c.authorEmail);
                       }}
                       className="btn-secondary py-1 px-2.5 text-[11px]"
                     >
@@ -909,6 +963,12 @@ export default function WorkspaceView({
           }}
           className="space-y-3"
         >
+          {rewordTarget?.isPushed && (
+            <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <span>This commit is already pushed. Editing its message rewrites Git history and requires a force push to shared remotes.</span>
+            </div>
+          )}
           <textarea
             required
             rows={3}
@@ -947,6 +1007,12 @@ export default function WorkspaceView({
           }}
           className="space-y-3"
         >
+          {reauthorTarget?.isPushed && (
+            <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <span>This commit is already pushed. Changing its author rewrites Git history and requires a force push to update the remote.</span>
+            </div>
+          )}
           <div>
             <label className="field-label">Author Name</label>
             <input required value={targetName} onChange={(e) => setTargetName(e.target.value)} className="input" />

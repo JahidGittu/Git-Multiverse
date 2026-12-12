@@ -39,19 +39,7 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 		return nil, fmt.Errorf("not a git repository or no commits found")
 	}
 
-	trackingBranch, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").Output()
-	tracking := strings.TrimSpace(string(trackingBranch))
-
-	var pushedHashes map[string]bool
-	if tracking != "" {
-		pushed, _ := HiddenCmd("git", "-C", repoPath, "log", "--format=%H", tracking).Output()
-		pushedHashes = make(map[string]bool)
-		for _, h := range strings.Split(strings.TrimSpace(string(pushed)), "\n") {
-			if h != "" {
-				pushedHashes[h] = true
-			}
-		}
-	}
+	pushedHashes := getPushedHashes(repoPath)
 
 	mismatched := []MismatchedCommit{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -65,14 +53,11 @@ func FindMismatchedCommits(repoPath string, limit int) ([]MismatchedCommit, erro
 
 		hash, name, email, subject := parts[0], parts[1], parts[2], parts[3]
 
-		if email == expectedEmail {
+		if strings.EqualFold(email, expectedEmail) {
 			continue
 		}
 
-		isPushed := false
-		if pushedHashes != nil {
-			isPushed = pushedHashes[hash]
-		}
+		isPushed := pushedHashes[hash]
 
 		mismatched = append(mismatched, MismatchedCommit{
 			Hash:          hash,
@@ -126,7 +111,11 @@ func FixMismatchedCommits(repoPath, correctName, correctEmail string, limit int)
 		revRange = "HEAD"
 	}
 
-	filterScript := `if [ "$GIT_AUTHOR_EMAIL" != "$GITM_EXPECTED_EMAIL" ]; then export GIT_AUTHOR_NAME="$GITM_EXPECTED_NAME"; export GIT_AUTHOR_EMAIL="$GITM_EXPECTED_EMAIL"; export GIT_COMMITTER_NAME="$GITM_EXPECTED_NAME"; export GIT_COMMITTER_EMAIL="$GITM_EXPECTED_EMAIL"; fi`
+	if err := ensureCleanWorktreeForRewrite(repoPath); err != nil {
+		return 0, err
+	}
+
+	filterScript := `CUR_LOWER=$(printf '%s' "$GIT_AUTHOR_EMAIL" | tr '[:upper:]' '[:lower:]'); EXP_LOWER=$(printf '%s' "$GITM_EXPECTED_EMAIL" | tr '[:upper:]' '[:lower:]'); if [ "$CUR_LOWER" != "$EXP_LOWER" ]; then export GIT_AUTHOR_NAME="$GITM_EXPECTED_NAME"; export GIT_AUTHOR_EMAIL="$GITM_EXPECTED_EMAIL"; export GIT_COMMITTER_NAME="$GITM_EXPECTED_NAME"; export GIT_COMMITTER_EMAIL="$GITM_EXPECTED_EMAIL"; fi`
 
 	cmd := HiddenCmd("git", "-C", repoPath, "filter-branch", "-f",
 		"--env-filter", filterScript,

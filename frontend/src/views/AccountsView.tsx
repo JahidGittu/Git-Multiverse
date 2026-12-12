@@ -20,6 +20,7 @@ import {
   deleteSSHKey,
   discoverSSHKeys,
   generateSSHKey,
+  importGHTokenForAccount,
   importGitAccounts,
   openExternalURL,
   removeAccountCompletely,
@@ -81,6 +82,10 @@ export default function AccountsView({
   // SSH Modal
   const [sshName, setSshName] = useState('id_ed25519_work');
   const [sshType, setSshType] = useState<'ed25519' | 'rsa'>('ed25519');
+
+  // Delete confirmations
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<Account | null>(null);
+  const [confirmDeleteSSHKey, setConfirmDeleteSSHKey] = useState<SSHKey | null>(null);
 
   // OAuth / Device Flow State
   const [clientID, setClientID] = useState('');
@@ -392,15 +397,7 @@ export default function AccountsView({
                     Edit
                   </button>
                   <button
-                    onClick={async () => {
-                      try {
-                        await removeAccountCompletely(acc.id);
-                        await onRefresh();
-                        toast(`Removed ${acc.name}`, 'info');
-                      } catch (err) {
-                        toast(String(err), 'error');
-                      }
-                    }}
+                    onClick={() => setConfirmDeleteAccount(acc)}
                     className="btn-ghost text-red-500 hover:bg-red-500/10"
                     title="Delete profile & credentials"
                   >
@@ -475,15 +472,7 @@ export default function AccountsView({
                       <Copy className="w-3.5 h-3.5" /> Copy Public Key
                     </button>
                     <button
-                      onClick={async () => {
-                        try {
-                          await deleteSSHKey(k.id);
-                          await onRefresh();
-                          toast(`Deleted SSH key ${k.name}`, 'info');
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        }
-                      }}
+                      onClick={() => setConfirmDeleteSSHKey(k)}
                       className="btn-ghost text-red-500 hover:bg-red-500/10"
                       title="Delete SSH key"
                     >
@@ -678,6 +667,34 @@ export default function AccountsView({
           <p className="text-xs text-app-muted">
             Saved safely on your device and used automatically whenever you push from projects linked to this account.
           </p>
+          {patAccount?.provider === 'github' && (
+            <div className="p-2.5 rounded-md bg-app-input border border-app-border flex items-center justify-between gap-2">
+              <span className="text-[11px] text-app-muted">
+                Signed into GitHub CLI (<code className="font-mono">gh</code>)? Pull its token automatically:
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  if (!patAccount) return;
+                  setBusy(true);
+                  try {
+                    const info = await importGHTokenForAccount(patAccount.id);
+                    toast(`Imported GitHub CLI token (${info.masked}) for ${patAccount.name}`, 'success');
+                    setPatAccount(null);
+                    await onRefresh();
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="btn-secondary py-1 text-[11px] shrink-0"
+              >
+                Import from gh CLI
+              </button>
+            </div>
+          )}
           <div>
             <label className="field-label">Access Token (PAT)</label>
             <input required type="password" value={patToken} onChange={(e) => setPatToken(e.target.value)} placeholder="ghp_..." className="input font-mono" />
@@ -687,6 +704,87 @@ export default function AccountsView({
             <button type="submit" disabled={busy} className="btn-primary">Save Token</button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Confirm Account Deletion */}
+      <Modal
+        open={Boolean(confirmDeleteAccount)}
+        onClose={() => setConfirmDeleteAccount(null)}
+        title={`Remove Account: ${confirmDeleteAccount?.name || ''}`}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-app-muted leading-relaxed">
+            This removes <strong className="text-app-text">{confirmDeleteAccount?.name}</strong> (&lt;{confirmDeleteAccount?.email}&gt;),
+            its stored token, folder auto-switch rules, and any exclusively generated GitMultiverse SSH key.
+            Your code and local Git repositories are never touched.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirmDeleteAccount(null)} className="btn-ghost">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                if (!confirmDeleteAccount) return;
+                setBusy(true);
+                try {
+                  await removeAccountCompletely(confirmDeleteAccount.id);
+                  toast(`Removed ${confirmDeleteAccount.name}`, 'info');
+                  setConfirmDeleteAccount(null);
+                  await onRefresh();
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="btn-danger"
+            >
+              Remove Account
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: Confirm SSH Key Deletion */}
+      <Modal
+        open={Boolean(confirmDeleteSSHKey)}
+        onClose={() => setConfirmDeleteSSHKey(null)}
+        title={`Delete SSH Key: ${confirmDeleteSSHKey?.name || ''}`}
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-app-muted leading-relaxed">
+            Removes <code className="font-mono text-app-text">{confirmDeleteSSHKey?.name}</code> from GitMultiverse and unlinks it from any accounts.
+            Keys generated by GitMultiverse are also removed from <code className="font-mono">~/.ssh/</code>; pre-existing imported keys stay safely on disk.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirmDeleteSSHKey(null)} className="btn-ghost">
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                if (!confirmDeleteSSHKey) return;
+                setBusy(true);
+                try {
+                  await deleteSSHKey(confirmDeleteSSHKey.id);
+                  toast(`Deleted SSH key ${confirmDeleteSSHKey.name}`, 'info');
+                  setConfirmDeleteSSHKey(null);
+                  await onRefresh();
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="btn-danger"
+            >
+              Delete SSH Key
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

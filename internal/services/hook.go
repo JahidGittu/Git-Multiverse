@@ -14,32 +14,63 @@ const (
 
 const preCommitHookBlock = hookBlockStart + `
 # GitMultiverse Pre-Commit Identity Validator
-# Ensures you're committing with the correct Git identity
+# Chains local repo hooks safely and blocks wrong or placeholder author emails
+
+# Preserve and execute repository-local pre-commit hook first when active via global core.hooksPath
+if [ -z "$GITM_HOOK_CHAIN" ] && [ -f ".git/hooks/pre-commit" ] && [ -x ".git/hooks/pre-commit" ]; then
+    GITM_HOOK_CHAIN=1 sh ".git/hooks/pre-commit" "$@" || exit $?
+fi
 
 CONFIGURED_EMAIL=$(git config user.email)
 CONFIGURED_NAME=$(git config user.name)
 
 if [ -z "$CONFIGURED_EMAIL" ]; then
     echo ""
-    echo "  [GitMultiverse] ERROR: No Git identity configured for this repository."
-    echo "  Run: gitm detect $(git config --get remote.origin.url)"
+    echo "  [GitMultiverse] ERROR: No Git name or email is configured for this repository."
+    echo "  Run: gitm use <account>"
     echo ""
     exit 1
 fi
 
-REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null)
-if [ -n "$REMOTE_URL" ]; then
-    DETECTED=$(gitm detect "$REMOTE_URL" --format email 2>/dev/null)
-    if [ -n "$DETECTED" ] && [ "$DETECTED" != "$CONFIGURED_EMAIL" ]; then
+EMAIL_LOWER=$(printf '%s' "$CONFIGURED_EMAIL" | tr '[:upper:]' '[:lower:]')
+NAME_LOWER=$(printf '%s' "$CONFIGURED_NAME" | tr '[:upper:]' '[:lower:]')
+case "$EMAIL_LOWER" in
+    your.email@*|*@example.com|*@example.org)
         echo ""
-        echo "  [GitMultiverse] WARNING: Identity mismatch detected!"
-        echo "  Current:  $CONFIGURED_NAME <$CONFIGURED_EMAIL>"
-        echo "  Expected: $DETECTED"
-        echo ""
-        echo "  To fix, run: gitm switch <account>"
-        echo "  To force commit: git commit --no-verify"
+        echo "  [GitMultiverse] ERROR: Refusing commit with placeholder email <$CONFIGURED_EMAIL>."
+        echo "  Run: gitm use <account>"
         echo ""
         exit 1
+        ;;
+esac
+if [ "$NAME_LOWER" = "your name" ]; then
+    echo ""
+    echo "  [GitMultiverse] ERROR: Refusing commit with placeholder author 'Your Name'."
+    echo "  Run: gitm use <account>"
+    echo ""
+    exit 1
+fi
+
+IGNORE_MISMATCH=$(git config --bool --get gitmultiverse.ignoreMismatch 2>/dev/null || true)
+ALLOW_ACCT=$(git config --get gitmultiverse.allowAccount 2>/dev/null || true)
+
+if [ "$IGNORE_MISMATCH" != "true" ] && [ -z "$ALLOW_ACCT" ] && command -v gitm >/dev/null 2>&1; then
+    REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null || git config --get-regexp '^remote\.[^.]+\.url$' 2>/dev/null | head -n1 | awk '{print $2}')
+    if [ -n "$REMOTE_URL" ]; then
+        DETECTED=$(gitm detect "$REMOTE_URL" --strict --format email 2>/dev/null)
+        DETECTED_LOWER=$(printf '%s' "$DETECTED" | tr '[:upper:]' '[:lower:]')
+        if [ -n "$DETECTED_LOWER" ] && [ "$DETECTED_LOWER" != "$EMAIL_LOWER" ]; then
+            echo ""
+            echo "  [GitMultiverse] WARNING: Commit email mismatch detected!"
+            echo "  Current:  $CONFIGURED_NAME <$CONFIGURED_EMAIL>"
+            echo "  Expected: $DETECTED"
+            echo ""
+            echo "  To switch account:  gitm use <account>"
+            echo "  To keep as collab:  git config --local gitmultiverse.ignoreMismatch true"
+            echo "  To commit anyway:   git commit --no-verify"
+            echo ""
+            exit 1
+        fi
     fi
 fi
 ` + hookBlockEnd + "\n"
@@ -97,12 +128,21 @@ func IsRepoHookInstalled(repoPath string) bool {
 }
 
 // InstallGlobalPreCommitHook installs the pre-commit hook into ~/.config/git/hooks
-// and sets global git config core.hooksPath to activate it across repositories.
+// and sets global git config core.hooksPath without clobbering a custom existing hooksPath.
 func InstallGlobalPreCommitHook() error {
 	hooksDir, err := GlobalHooksDir()
 	if err != nil {
 		return err
 	}
+
+	if curOut, cErr := HiddenCmd("git", "config", "--global", "--get", "core.hooksPath").Output(); cErr == nil {
+		curClean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(string(curOut))))
+		targetClean := filepath.ToSlash(filepath.Clean(hooksDir))
+		if curClean != "" && !strings.EqualFold(curClean, targetClean) {
+			return fmt.Errorf("global core.hooksPath is already set to %q; refusing to overwrite your custom hooks directory (add GitMultiverse hook manually or install per repo instead)", curClean)
+		}
+	}
+
 	if err := os.MkdirAll(hooksDir, 0755); err != nil {
 		return fmt.Errorf("failed to create hooks directory: %w", err)
 	}
@@ -170,6 +210,9 @@ func installHookIntoFile(hookPath string) error {
 		content := string(data)
 		if strings.Contains(content, "GitMultiverse") {
 			return nil
+		}
+		if strings.HasPrefix(content, "#!") && !strings.Contains(content, "/bin/sh") && !strings.Contains(content, "/bin/bash") && !strings.Contains(content, "env sh") {
+			return fmt.Errorf("existing hook at %s uses a non-shell interpreter; preserving it untouched", hookPath)
 		}
 		if !strings.HasSuffix(content, "\n") && content != "" {
 			content += "\n"

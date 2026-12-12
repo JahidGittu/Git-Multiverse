@@ -624,3 +624,299 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 		t.Fatalf("expected error-non-fast-forward diagnosis, got %+v err=%v", diagPull, err)
 	}
 }
+
+func TestCredentialResolution_FailClosedAndCRLFSanitized(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	personal := models.Account{
+		ID:        uuid.New(),
+		UserID:    userID,
+		Name:      "personal",
+		Email:     "personal@dev.local",
+		Username:  "personalUser",
+		Provider:  models.ProviderGitHub,
+		IsActive:  true,
+		IsDefault: true,
+	}
+	work := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "work",
+		Email:    "work@corp.local",
+		Username: "workUser",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}
+	if err := db.Create(&personal).Error; err != nil {
+		t.Fatalf("create personal: %v", err)
+	}
+	if err := db.Create(&work).Error; err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	if err := StorePAT(db, ctx, userID, personal.ID, models.ProviderGitHub, "personalUser", "ghp_personal_secret", "pat"); err != nil {
+		t.Fatalf("StorePAT: %v", err)
+	}
+
+	repoWork := filepath.Join(tmpHome, "projects", "corp-repo")
+	runGitTestCmd(t, "", "init", repoWork)
+	runGitTestCmd(t, repoWork, "remote", "add", "origin", "https://github.com/personalUser/repo.git")
+	runGitTestCmd(t, repoWork, "config", "--local", "credential.namespace", "gitmultiverse:work")
+
+	oldWD, _ := os.Getwd()
+	_ = os.Chdir(repoWork)
+	defer func() { _ = os.Chdir(oldWD) }()
+
+	if _, _, _, err := ResolveCredentialForURL(db, ctx, userID, "github.com", "personalUser/repo.git", repoWork); err == nil {
+		t.Fatal("expected ResolveCredentialForURL to fail closed when explicitly bound account 'work' has no token")
+	}
+
+	stream := FormatGitCredentialStream(map[string]string{
+		"protocol": "https",
+		"host":     "github.com",
+		"username": "user\nevil=1",
+		"password": "tok\r\nquit=1",
+	})
+	if strings.Contains(stream, "evil=1") && strings.Contains(stream, "\nevil=1") {
+		t.Fatalf("newline injection not sanitized in credential stream: %q", stream)
+	}
+	if strings.Contains(stream, "tok\r\n") {
+		t.Fatalf("CRLF injection not sanitized in credential stream: %q", stream)
+	}
+}
+
+func TestValidateSSHKeyName_TraversalRejected(t *testing.T) {
+	invalid := []string{"", ".", "..", "../id_rsa", "sub/key", `sub\key`, "C:key", "bad\x00key"}
+	for _, n := range invalid {
+		if err := ValidateSSHKeyName(n); err == nil {
+			t.Errorf("ValidateSSHKeyName(%q) should fail", n)
+		}
+	}
+	if err := ValidateSSHKeyName("id_ed25519_work"); err != nil {
+		t.Errorf("ValidateSSHKeyName(valid) failed: %v", err)
+	}
+}
+
+func TestCollaboratorOverrides_AllowMismatchAndTrustFolder(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	personal := models.Account{
+		ID:        uuid.New(),
+		UserID:    userID,
+		Name:      "JahidGittu",
+		Email:     "jahid@real.dev",
+		Username:  "JahidGittu",
+		Provider:  models.ProviderGitHub,
+		IsActive:  true,
+		IsDefault: true,
+	}
+	clientOrg := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "ClientOrg",
+		Email:    "client@agency.dev",
+		Username: "ClientOrg",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}
+	_ = db.Create(&personal).Error
+	_ = db.Create(&clientOrg).Error
+	_ = db.Create(&models.Pattern{
+		ID:          uuid.New(),
+		AccountID:   clientOrg.ID,
+		PatternType: models.PatternTypeOrg,
+		Pattern:     "clientorg",
+		Priority:    8,
+		IsEnabled:   true,
+	}).Error
+	_ = StorePAT(db, ctx, userID, personal.ID, models.ProviderGitHub, "JahidGittu", "ghp_collab_pat_token", "pat")
+
+	runGitTestCmd(t, "", "config", "--global", "credential.helper", "!gitm credential")
+	runGitTestCmd(t, "", "config", "--global", "credential.useHttpPath", "true")
+
+	repoSub := filepath.Join(tmpHome, "Projects", "Site", "images")
+	_ = os.MkdirAll(filepath.Join(tmpHome, "Projects", "Site"), 0755)
+	_ = os.WriteFile(filepath.Join(tmpHome, "Projects", "Site", "index.html"), []byte("<h1>hi</h1>"), 0644)
+	runGitTestCmd(t, "", "init", repoSub)
+	runGitTestCmd(t, repoSub, "remote", "add", "origin", "https://github.com/ClientOrg/site.git")
+	runGitTestCmd(t, repoSub, "config", "--local", "user.name", "JahidGittu")
+	runGitTestCmd(t, repoSub, "config", "--local", "user.email", "jahid@real.dev")
+	runGitTestCmd(t, repoSub, "config", "--local", "credential.namespace", "gitmultiverse:JahidGittu")
+
+	inspBefore, err := InspectRepoConfig(db, ctx, userID, repoSub)
+	if err != nil {
+		t.Fatalf("InspectRepoConfig: %v", err)
+	}
+	if len(inspBefore.Issues) < 2 {
+		t.Fatalf("expected both wrong-folder and remote-account-mismatch issues, got %+v", inspBefore.Issues)
+	}
+
+	if _, err := ApplyRescueFix(db, ctx, userID, repoSub, "allow-repo-mismatch", map[string]string{"account": "JahidGittu"}); err != nil {
+		t.Fatalf("allow-repo-mismatch: %v", err)
+	}
+	if _, err := ApplyRescueFix(db, ctx, userID, repoSub, "ignore-wrong-folder", nil); err != nil {
+		t.Fatalf("ignore-wrong-folder: %v", err)
+	}
+
+	inspAfter, err := InspectRepoConfig(db, ctx, userID, repoSub)
+	if err != nil {
+		t.Fatalf("InspectRepoConfig after overrides: %v", err)
+	}
+	if len(inspAfter.Issues) != 0 {
+		t.Fatalf("expected 0 issues after collaborator & trust-folder overrides, got %+v", inspAfter.Issues)
+	}
+}
+
+func TestParseCloneArgs_BooleanFlagsAndTargetDir(t *testing.T) {
+	url, target, extra := ParseCloneArgs([]string{"--recurse-submodules", "--bare", "-b", "main", "https://github.com/org/repo.git", "my-folder"})
+	if url != "https://github.com/org/repo.git" || target != "my-folder" {
+		t.Fatalf("unexpected ParseCloneArgs result: url=%q target=%q extra=%v", url, target, extra)
+	}
+	if len(extra) != 4 {
+		t.Fatalf("expected 4 extra flag items, got %v", extra)
+	}
+}
+
+func TestSystemHelperEmptyReset_DetectedAndCleaned(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	sysCfg := filepath.Join(tmpHome, ".gitconfig.system")
+	_ = os.WriteFile(sysCfg, []byte("[credential]\n\thelper = manager\n"), 0644)
+
+	readHelpers := func() []string {
+		out, _ := exec.Command("git", "config", "--get-all", "credential.helper").Output()
+		lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		return lines
+	}
+
+	// Without empty reset before !gitm credential, system helper preempts !gitm credential
+	runGitTestCmd(t, "", "config", "--global", "credential.helper", "!gitm credential")
+	if isCredentialHelperChainIsolated(readHelpers()) {
+		t.Fatal("expected unisolated chain when system credential.helper precedes !gitm credential without empty reset")
+	}
+
+	// Fix resets chain with empty helper before !gitm credential
+	_ = fixGitCredentialHelper()
+	if !isCredentialHelperChainIsolated(readHelpers()) {
+		t.Fatalf("expected isolated chain after empty helper reset + !gitm credential, helpers=%v", readHelpers())
+	}
+
+	// Uninstall cleanup must remove BOTH `!gitm credential` AND the empty reset `^$`
+	_ = CleanupGitMultiverseArtifacts()
+	out, _ := exec.Command("git", "config", "--global", "--get-all", "credential.helper").Output()
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("expected empty global credential.helper after uninstall cleanup, got %q", string(out))
+	}
+}
+
+func TestDiscoverSSHKeys_PopulatesFingerprintAndType(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	enc, err := NewEncryptionService("test-master-key")
+	if err != nil {
+		t.Fatalf("NewEncryptionService: %v", err)
+	}
+	_, pub, wantFP, err := enc.GenerateSSHKeyPair("ed25519", 0)
+	if err != nil {
+		t.Fatalf("GenerateSSHKeyPair: %v", err)
+	}
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	_ = os.MkdirAll(sshDir, 0700)
+	_ = os.WriteFile(filepath.Join(sshDir, "id_ed25519_work.pub"), []byte(pub), 0644)
+
+	keys, err := DiscoverSSHKeys()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("DiscoverSSHKeys failed: keys=%+v err=%v", keys, err)
+	}
+	if keys[0].KeyType != "ed25519" || keys[0].Fingerprint != wantFP {
+		t.Fatalf("unexpected SSH key metadata: got type=%q fp=%q want fp=%q", keys[0].KeyType, keys[0].Fingerprint, wantFP)
+	}
+}
+
+func TestRemoveAccount_PreservesImportedUserSSHKey(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	_ = os.MkdirAll(sshDir, 0700)
+	privUserPath := filepath.Join(sshDir, "id_ed25519")
+	_ = os.WriteFile(privUserPath, []byte("USER-ORIGINAL-KEY"), 0600)
+	_ = os.WriteFile(privUserPath+".pub", []byte("ssh-ed25519 AAAA user@pc"), 0644)
+
+	importedKey := models.SSHKey{
+		ID:                  uuid.New(),
+		UserID:              userID,
+		Name:                "id_ed25519",
+		PublicKey:           "ssh-ed25519 AAAA user@pc",
+		EncryptedPrivateKey: "imported-public-only",
+		Fingerprint:         "SHA256:test",
+		KeyType:             "ed25519",
+	}
+	_ = db.Create(&importedKey).Error
+
+	acc := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "imported",
+		Email:    "user@pc",
+		Username: "userpc",
+		Provider: models.ProviderGitHub,
+		SSHKeyID: &importedKey.ID,
+		IsActive: true,
+	}
+	_ = db.Create(&acc).Error
+
+	if err := RemoveAccountCompletely(db, ctx, acc.ID); err != nil {
+		t.Fatalf("RemoveAccountCompletely: %v", err)
+	}
+	if _, err := os.Stat(privUserPath); err != nil {
+		t.Fatalf("expected pre-existing user SSH key on disk to remain untouched: %v", err)
+	}
+}
+
+func TestCommitFixes_UpstreamlessRemoteBranchMarkedPushed(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	bare := filepath.Join(tmpHome, "remote.git")
+	work := filepath.Join(tmpHome, "work")
+	runGitTestCmd(t, "", "init", "--bare", bare)
+	runGitTestCmd(t, "", "init", work)
+	runGitTestCmd(t, work, "remote", "add", "origin", bare)
+	runGitTestCmd(t, work, "config", "--local", "user.name", "Wrong User")
+	runGitTestCmd(t, work, "config", "--local", "user.email", "wrong@example.com")
+	_ = os.WriteFile(filepath.Join(work, "a.txt"), []byte("1"), 0644)
+	runGitTestCmd(t, work, "add", ".")
+	runGitTestCmd(t, work, "commit", "-m", "pushed without -u")
+	runGitTestCmd(t, work, "push", "origin", "HEAD:refs/heads/main")
+	runGitTestCmd(t, work, "fetch", "origin")
+
+	// Switch expected identity without setting upstream tracking branch (@{u})
+	runGitTestCmd(t, work, "config", "--local", "user.name", "Real User")
+	runGitTestCmd(t, work, "config", "--local", "user.email", "real@company.com")
+	_ = os.WriteFile(filepath.Join(work, "b.txt"), []byte("2"), 0644)
+	runGitTestCmd(t, work, "config", "--local", "user.email", "wrong@example.com")
+	runGitTestCmd(t, work, "add", ".")
+	runGitTestCmd(t, work, "commit", "-m", "unpushed local")
+	runGitTestCmd(t, work, "config", "--local", "user.email", "real@company.com")
+
+	mismatched, err := FindMismatchedCommits(work, 10)
+	if err != nil {
+		t.Fatalf("FindMismatchedCommits: %v", err)
+	}
+	if len(mismatched) != 2 {
+		t.Fatalf("expected 2 mismatched commits, got %+v", mismatched)
+	}
+	var foundPushed, foundUnpushed bool
+	for _, c := range mismatched {
+		if c.Subject == "pushed without -u" && c.IsPushed {
+			foundPushed = true
+		}
+		if c.Subject == "unpushed local" && !c.IsPushed {
+			foundUnpushed = true
+		}
+	}
+	if !foundPushed || !foundUnpushed {
+		t.Fatalf("expected remote-ref pushed detection without @{u}: %+v", mismatched)
+	}
+}

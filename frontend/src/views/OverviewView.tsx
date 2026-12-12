@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -119,14 +119,34 @@ export default function OverviewView({
     );
   }, [scopedRepos, selectedAccountObj]);
 
-  const effectiveQueueFilter = selectedAccountObj && queueFilter === 'warn' && warnRepos.length === 0 ? 'all' : queueFilter;
+  useEffect(() => {
+    if (selectedAccountObj) {
+      setQueueFilter(warnRepos.length > 0 ? 'warn' : 'all');
+    } else if (accountFilter === 'all') {
+      setQueueFilter('warn');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountFilter]);
+
+  const effectiveQueueFilter = queueFilter;
   const visibleRepos = effectiveQueueFilter === 'warn' ? warnRepos : scopedRepos;
 
   const credIsolated = Boolean(stats?.credentialHelperActive);
   const globalHookOn = Boolean(stats?.globalHookInstalled);
+  const hasAnyToken = accounts.some((a) => a.has_token);
   const defaultAccount = accounts.find((a) => a.is_default) || accounts[0];
 
   const handleGlobalIsolate = async () => {
+    if (accounts.length === 0) {
+      toast('Import or add an account first before enabling Separate Push Logins.', 'warning');
+      onNavigate('accounts');
+      return;
+    }
+    if (!hasAnyToken) {
+      toast('Save an access token for at least one account first (Accounts -> Add Token / Import gh token) before enabling Separate Push Logins.', 'warning');
+      onNavigate('accounts');
+      return;
+    }
     setBusyAction('isolate-global');
     try {
       const target = activeRepoPath || repos[0]?.path || '';
@@ -159,12 +179,21 @@ export default function OverviewView({
     }
   };
 
-  const handleQuickFixRepo = async (repo: RepoScanResult) => {
-    const fixId = repo.fixId || 'bind-account-https';
-    setBusyAction(repo.path);
+  const handleQuickFixRepo = async (repo: RepoScanResult, explicitFixId?: string, explicitAccount?: string) => {
+    const fixId = explicitFixId || repo.fixId || 'bind-account-https';
+    if ((fixId === 'enable-gitm-credential' || fixId === 'bind-account-https') && !hasAnyToken) {
+      toast('Save an access token for your account first (Accounts -> Add Token / Import gh token) before enabling Separate Push Logins.', 'warning');
+      onNavigate('accounts');
+      return;
+    }
+    setBusyAction(`${repo.path}:${fixId}`);
     try {
       const params: Record<string, string> = {};
-      if (repo.expectedAccount) {
+      if (explicitAccount) {
+        params.account = explicitAccount;
+      } else if (fixId === 'allow-repo-mismatch' && repo.accountName) {
+        params.account = repo.accountName;
+      } else if (repo.expectedAccount) {
         params.account = repo.expectedAccount;
       } else if (defaultAccount) {
         params.account = defaultAccount.name;
@@ -253,6 +282,14 @@ export default function OverviewView({
               <span className="pill-warn">
                 <AlertTriangle className="w-3 h-3" />
                 {allWarnCount} Project{allWarnCount > 1 ? 's' : ''} Need Attention
+              </span>
+            ) : accounts.length === 0 ? (
+              <span className="pill-muted">
+                Setup Needed — Add or Import Accounts
+              </span>
+            ) : repos.length === 0 ? (
+              <span className="pill-muted">
+                No Local Projects Found Yet
               </span>
             ) : (
               <span className="pill-ok">
@@ -573,8 +610,9 @@ export default function OverviewView({
               <button
                 onClick={() => onSwitchGlobal(selectedAccountObj.name)}
                 className="btn-secondary py-1 text-[11px]"
+                title="Sets global git user.name, user.email, and active fallback account across repositories without local/folder rules"
               >
-                Use as Default Account
+                Set Active Global Account
               </button>
               <button onClick={() => onNavigate('accounts')} className="btn-ghost py-1 text-[11px]">
                 Edit / Add Token
@@ -691,14 +729,24 @@ export default function OverviewView({
                     <div className="text-[10px] font-mono text-app-dim truncate">{repo.path}</div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                     {repo.hasIssue && repo.fixId && (
                       <button
-                        onClick={() => handleQuickFixRepo(repo)}
-                        disabled={isFixing}
+                        onClick={() => handleQuickFixRepo(repo, repo.fixId)}
+                        disabled={busyAction?.startsWith(repo.path)}
                         className="btn-primary py-1 text-[11px]"
                       >
-                        {isFixing ? 'Fixing...' : repo.fixLabel || 'Fix Issue'}
+                        {busyAction === `${repo.path}:${repo.fixId}` ? 'Fixing...' : repo.fixLabel || 'Fix Issue'}
+                      </button>
+                    )}
+                    {repo.hasIssue && repo.secondaryFixId && (
+                      <button
+                        onClick={() => handleQuickFixRepo(repo, repo.secondaryFixId, repo.accountName)}
+                        disabled={busyAction?.startsWith(repo.path)}
+                        className="btn-secondary py-1 text-[11px]"
+                        title="Keep your current configuration and dismiss this warning for this repository"
+                      >
+                        {busyAction === `${repo.path}:${repo.secondaryFixId}` ? 'Saving...' : repo.secondaryFixLabel || 'Keep Current'}
                       </button>
                     )}
                     <button
@@ -899,7 +947,17 @@ export default function OverviewView({
                   <div key={iss.id} className="p-3 rounded-md bg-app-input border border-amber-500/35 space-y-2">
                     <div className="text-xs font-semibold text-app-text">{iss.title}</div>
                     <p className="text-[11px] text-app-muted">{iss.explanation}</p>
-                    <div className="flex justify-end">
+                    <div className="flex justify-end gap-2 flex-wrap">
+                      {iss.secondaryFixId && (
+                        <button
+                          type="button"
+                          disabled={busyAction === `diag-${iss.secondaryFixId}`}
+                          onClick={() => handleApplyDiagnosisFix(iss.secondaryFixId!, iss.params)}
+                          className="btn-secondary py-1 text-[11px]"
+                        >
+                          {busyAction === `diag-${iss.secondaryFixId}` ? 'Saving...' : iss.secondaryFixLabel || 'Keep Current'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busyAction === `diag-${iss.fixId}`}

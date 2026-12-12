@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -80,6 +81,12 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		}
 		_ = HiddenCmd("git", "config", "--global", "credential.namespace", "gitmultiverse:"+safeName).Run()
 		_ = HiddenCmd("git", "config", "--global", "gitmultiverse.account", account.Name).Run()
+		// Best-effort sync GitHub CLI (`gh`) when switching global profile if installed.
+		if strings.EqualFold(account.Provider, models.ProviderGitHub) && account.Username != "" {
+			if _, ghErr := exec.LookPath("gh"); ghErr == nil {
+				_ = HiddenCmd("gh", "auth", "switch", "--user", account.Username).Run()
+			}
+		}
 	case ScopeDir:
 		result.Directory = absDir
 		if err := AddDirectoryRuleForAccount(absDir, &account); err != nil {
@@ -126,6 +133,15 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		if alias, err := EnsureSSHHostBlock(host, safeName, account.SSHKey.Name); err == nil {
 			result.SSHHostAlias = alias
 		}
+		// Set core.sshCommand on local repos so BOTH Windows System32 OpenSSH and MSYS2 Git Bash use the exact key.
+		if scope == ScopeLocal {
+			if home, hErr := os.UserHomeDir(); hErr == nil {
+				keyPath := filepath.ToSlash(filepath.Join(home, ".ssh", account.SSHKey.Name))
+				if _, statErr := os.Stat(filepath.FromSlash(keyPath)); statErr == nil {
+					_, _ = runGitCombinedInDir(absDir, "config", "--local", "core.sshCommand", fmt.Sprintf(`ssh -i "%s" -o IdentitiesOnly=yes`, keyPath))
+				}
+			}
+		}
 	}
 
 	gpgKey := account.GPGKeyID
@@ -165,7 +181,7 @@ func hasLocalUserConfig(dir string) bool {
 }
 
 func ensureSSHKeyMaterialOnDisk(sshKey *models.SSHKey) {
-	if sshKey == nil || sshKey.Name == "" {
+	if sshKey == nil || sshKey.Name == "" || ValidateSSHKeyName(sshKey.Name) != nil {
 		return
 	}
 	home, err := os.UserHomeDir()
@@ -176,16 +192,12 @@ func ensureSSHKeyMaterialOnDisk(sshKey *models.SSHKey) {
 	if _, err := os.Stat(keyPath); err == nil {
 		return
 	}
-	if sshKey.EncryptedPrivateKey == "" {
+	if sshKey.EncryptedPrivateKey == "" || sshKey.EncryptedPrivateKey == "imported-public-only" {
 		return
 	}
-	// Best-effort restore using device master key if encrypted with it
-	if mk, err := getOrCreateDeviceMasterKey(); err == nil {
-		if enc, err := NewEncryptionService(mk); err == nil {
-			if plain, err := enc.Decrypt(sshKey.EncryptedPrivateKey); err == nil {
-				_, _ = WriteSSHKeyToDisk(sshKey.Name, plain, sshKey.PublicKey)
-			}
-		}
+	// Restore using unified device master key first, falling back to legacy user.ID key if needed.
+	if plain, err := DecryptSSHPrivateKey(sshKey.EncryptedPrivateKey, sshKey.UserID.String()); err == nil && plain != "" {
+		_, _ = WriteSSHKeyToDisk(sshKey.Name, plain, sshKey.PublicKey)
 	}
 }
 
@@ -207,6 +219,9 @@ func EnsureSSHHostBlock(hostName, profileSlug, keyName string) (string, error) {
 	if hostName == "" || keyName == "" {
 		return "", fmt.Errorf("host and key name are required")
 	}
+	if err := ValidateSSHKeyName(keyName); err != nil {
+		return "", err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -227,13 +242,21 @@ func EnsureSSHHostBlock(hostName, profileSlug, keyName string) (string, error) {
 		existing = string(data)
 	}
 
+	// Exact line-level Host alias match (avoid prefix collisions like github.com-work matching github.com-work2)
+	for _, ln := range strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n") {
+		if strings.EqualFold(strings.TrimSpace(ln), "Host "+alias) {
+			return alias, nil
+		}
+	}
+
+	quotedIdentity := filepath.ToSlash(keyPath)
+	if strings.ContainsRune(quotedIdentity, ' ') {
+		quotedIdentity = `"` + quotedIdentity + `"`
+	}
 	marker := fmt.Sprintf("# GitMultiverse: %s", alias)
 	block := fmt.Sprintf("\n%s\nHost %s\n  HostName %s\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n",
-		marker, alias, hostName, filepath.ToSlash(keyPath))
+		marker, alias, hostName, quotedIdentity)
 
-	if strings.Contains(existing, "Host "+alias) {
-		return alias, nil
-	}
 	f, err := os.OpenFile(configPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return "", err

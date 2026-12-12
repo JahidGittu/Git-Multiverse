@@ -14,6 +14,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/google/uuid"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"gorm.io/gorm"
@@ -520,6 +521,13 @@ func (a *App) InitRepository(repoPath, accountName string) (*RepoStatusOverview,
 	if err != nil {
 		return nil, err
 	}
+	cleanAbs := filepath.Clean(absPath)
+	if vol := filepath.VolumeName(cleanAbs); cleanAbs == vol+string(filepath.Separator) || cleanAbs == string(filepath.Separator) {
+		return nil, fmt.Errorf("refusing to run git init on drive/filesystem root %q", cleanAbs)
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil && strings.EqualFold(cleanAbs, filepath.Clean(home)) {
+		return nil, fmt.Errorf("refusing to run git init directly in your user home directory %q; choose a project folder instead", cleanAbs)
+	}
 	if out, err := services.HiddenCmd("git", "init", absPath).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git init failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
@@ -700,6 +708,28 @@ func (a *App) StoreAccountCredential(accountID, token, tokenType string) (string
 	return services.MaskPAT(token), nil
 }
 
+// ImportGHTokenForAccount imports the active token from GitHub CLI (`gh auth token`)
+// for this account and stores it encrypted in the vault.
+func (a *App) ImportGHTokenForAccount(accountID string) (*CredentialStatusInfo, error) {
+	ctx := a.safeCtx()
+	uid, err := uuid.Parse(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID")
+	}
+	acc, err := repository.NewAccountRepository(a.db).FindByID(ctx, uid)
+	if err != nil {
+		return nil, fmt.Errorf("account not found")
+	}
+	tok, err := services.ImportGHTokenForAccount(acc.Username)
+	if err != nil {
+		return nil, err
+	}
+	if err := services.StorePAT(a.db, ctx, acc.UserID, acc.ID, acc.Provider, acc.Username, tok, "gh-cli"); err != nil {
+		return nil, err
+	}
+	return a.GetAccountCredentialStatus(accountID)
+}
+
 func (a *App) DeleteAccountCredential(accountID string) error {
 	uid, err := uuid.Parse(accountID)
 	if err != nil {
@@ -814,6 +844,15 @@ func (a *App) GetSSHKeys() ([]models.SSHKeyResponse, error) {
 
 func (a *App) GenerateSSHKey(name, keyType string) (*models.SSHKeyResponse, error) {
 	ctx := a.safeCtx()
+	if err := services.ValidateSSHKeyName(name); err != nil {
+		return nil, err
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil {
+		privPath := filepath.Join(home, ".ssh", name)
+		if _, statErr := os.Stat(privPath); statErr == nil {
+			return nil, fmt.Errorf("SSH key %q already exists on disk (%s); choose a different key name", name, privPath)
+		}
+	}
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
@@ -821,7 +860,11 @@ func (a *App) GenerateSSHKey(name, keyType string) (*models.SSHKeyResponse, erro
 	if keyType == "" {
 		keyType = "ed25519"
 	}
-	encService, err := services.NewEncryptionService(user.ID.String())
+	masterKey, err := services.GetOrCreateDeviceMasterKey()
+	if err != nil {
+		return nil, err
+	}
+	encService, err := services.NewEncryptionService(masterKey)
 	if err != nil {
 		return nil, err
 	}
@@ -841,20 +884,29 @@ func (a *App) GenerateSSHKey(name, keyType string) (*models.SSHKeyResponse, erro
 		Fingerprint:         fingerprint,
 		KeyType:             keyType,
 	}
-	if err := repository.NewSSHKeyRepository(a.db).Create(ctx, sshKey); err != nil {
+	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
+	if err := sshKeyRepo.Create(ctx, sshKey); err != nil {
 		return nil, err
 	}
-	_, _ = services.WriteSSHKeyToDisk(name, privateKey, sshKey.PublicKey)
+	if _, err := services.WriteSSHKeyToDisk(name, privateKey, sshKey.PublicKey); err != nil {
+		_ = sshKeyRepo.Delete(ctx, sshKey.ID)
+		return nil, fmt.Errorf("failed to write SSH key to ~/.ssh: %w", err)
+	}
 	resp := sshKey.ToResponse()
 	return &resp, nil
 }
 
 func (a *App) DeleteSSHKey(id string) error {
+	ctx := a.safeCtx()
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return fmt.Errorf("invalid SSH key ID")
 	}
-	return repository.NewSSHKeyRepository(a.db).Delete(a.safeCtx(), uid)
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	return services.RemoveSSHKeyCompletely(a.db, ctx, user.ID, uid)
 }
 
 // --- Patterns & Directory Rules (includeIf) & Hooks ---
@@ -980,6 +1032,29 @@ func (a *App) DetectAccount(url string) (*DetectResult, error) {
 }
 
 func (a *App) CloneRepository(url, targetPath, accountName string) (string, error) {
+	parsed := pkgGit.ParseURL(url)
+	if !parsed.IsValid {
+		if parsed.Error != nil {
+			return "", parsed.Error
+		}
+		return "", fmt.Errorf("invalid repository URL")
+	}
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		repoName := parsed.Repo
+		if repoName == "" {
+			repoName = "repository"
+		}
+		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+			projectsDir := filepath.Join(home, "Projects")
+			if info, sErr := os.Stat(projectsDir); sErr == nil && info.IsDir() {
+				targetPath = filepath.Join(projectsDir, repoName)
+			} else {
+				targetPath = filepath.Join(home, repoName)
+			}
+		}
+	}
+
 	interceptor := services.NewGitInterceptor(a.db, a.cfg)
 	if accountName != "" {
 		user, err := a.getGuestUser()
@@ -995,7 +1070,7 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 		if err := interceptor.CloneWithAccount(url, targetPath, nil, &account); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Cloned %s using account %s", url, account.Name), nil
+		return fmt.Sprintf("Cloned into %s (account %s)", targetPath, account.Name), nil
 	}
 	args := []string{"clone", url}
 	if targetPath != "" {
@@ -1003,6 +1078,9 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 	}
 	if err := interceptor.InterceptCommand(args); err != nil {
 		return "", err
+	}
+	if targetPath != "" {
+		return fmt.Sprintf("Cloned into %s (auto-detected)", targetPath), nil
 	}
 	return fmt.Sprintf("Successfully cloned %s", url), nil
 }
@@ -1427,13 +1505,22 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 	}
 
 	send(2, 15, "Creating installation directories...")
-	_ = os.MkdirAll(targetDir, 0755)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		a.installChan <- InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create install folder %s: %v", targetDir, err)}
+		return
+	}
 	binDir := filepath.Join(targetDir, "bin")
-	_ = os.MkdirAll(binDir, 0755)
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		a.installChan <- InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create bin folder %s: %v", binDir, err)}
+		return
+	}
 
 	send(3, 30, "Installing CLI & helper binaries...")
 	for _, binName := range platformCLIBinaryNames() {
-		_ = appRestoreBinary("bin/"+binName, filepath.Join(binDir, binName))
+		if err := appRestoreBinary("bin/"+binName, filepath.Join(binDir, binName)); err != nil {
+			a.installChan <- InstallProgress{Step: 3, TotalSteps: total, Message: "Binary extraction failed", Percent: 30, Error: fmt.Sprintf("Failed to install %s: %v", binName, err)}
+			return
+		}
 	}
 	send(4, 42, "CLI and helpers installed.")
 
@@ -1490,16 +1577,21 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 	send(7, 80, "Installing Desktop app and updating PATH...")
 	appPath := filepath.Join(targetDir, platformDesktopBinaryName())
 	if self, err := os.Executable(); err == nil && !strings.EqualFold(filepath.Clean(self), filepath.Clean(appPath)) {
-		if selfData, err := os.ReadFile(self); err == nil {
-			_ = os.WriteFile(appPath, selfData, 0755)
+		selfData, rErr := os.ReadFile(self)
+		if rErr != nil {
+			a.installChan <- InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot read installer binary: %v", rErr)}
+			return
+		}
+		if wErr := os.WriteFile(appPath, selfData, 0755); wErr != nil {
+			a.installChan <- InstallProgress{Step: 7, TotalSteps: total, Message: "Copy failed", Percent: 80, Error: fmt.Sprintf("Cannot write %s: %v", appPath, wErr)}
+			return
 		}
 	}
 	platformCreateShortcuts(appPath)
 	platformFinalizeInstall(targetDir, binDir, appPath, appVersion)
 	platformAddToPATH(binDir)
 
-	send(8, 90, "Configuring shell prompt integration...")
-	platformInstallShellPrompt(binDir)
+	send(8, 90, "Finalizing CLI PATH integration...")
 
 	send(9, 96, "Refreshing environment...")
 	platformBroadcastEnvChange()
@@ -1529,14 +1621,22 @@ func (a *App) GetUninstallSummary() UninstallSummary {
 	installDir := platformDefaultInstallDir()
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
-		if strings.EqualFold(filepath.Base(dir), "GitMultiverse") {
+		if _, mErr := os.Stat(filepath.Join(dir, ".gitmultiverse-installed")); mErr == nil {
+			installDir = dir
+		} else if _, bErr := os.Stat(filepath.Join(dir, "bin")); bErr == nil && !strings.EqualFold(filepath.Base(dir), "bin") {
+			installDir = dir
+		} else if strings.EqualFold(filepath.Base(dir), "GitMultiverse") {
 			installDir = dir
 		}
 	}
 	home, _ := os.UserHomeDir()
+	cfgDir := filepath.Join(home, ".config", "gitmultiverse")
+	if cands := services.AppConfigCandidateDirs(); len(cands) > 0 {
+		cfgDir = cands[0]
+	}
 	return UninstallSummary{
 		InstallDir: installDir,
-		ConfigDir:  filepath.Join(home, ".config", "gitmultiverse"),
+		ConfigDir:  cfgDir,
 	}
 }
 
@@ -1636,15 +1736,32 @@ func (a *App) ImportGitAccounts() (int, error) {
 }
 
 func (a *App) DiscoverSSHKeys() ([]models.SSHKeyResponse, error) {
-	keys, err := services.DiscoverSSHKeys()
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
-	responses := make([]models.SSHKeyResponse, len(keys))
-	for i, key := range keys {
-		responses[i] = key.ToResponse()
+	discovered, err := services.DiscoverSSHKeys()
+	if err != nil {
+		return nil, err
 	}
-	return responses, nil
+	sshKeyRepo := repository.NewSSHKeyRepository(a.db)
+	for _, key := range discovered {
+		if err := services.ValidateSSHKeyName(key.Name); err != nil {
+			continue
+		}
+		var existing models.SSHKey
+		if key.Fingerprint != "" && a.db.WithContext(ctx).Where("user_id = ? AND fingerprint = ?", user.ID, key.Fingerprint).First(&existing).Error == nil {
+			continue
+		}
+		if a.db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, key.Name).First(&existing).Error == nil {
+			continue
+		}
+		key.UserID = user.ID
+		key.EncryptedPrivateKey = "imported-public-only"
+		_ = sshKeyRepo.Create(ctx, &key)
+	}
+	return a.GetSSHKeys()
 }
 
 // --- Helpers ---

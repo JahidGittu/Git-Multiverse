@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"log"
 	"net/http"
 	"os"
@@ -25,14 +26,16 @@ func CORSMiddleware() Middleware {
 			allowedOrigins := getAllowedOrigins()
 			origin := r.Header.Get("Origin")
 
-			if isOriginAllowed(origin, allowedOrigins) {
+			if origin != "" && isOriginAllowed(origin, allowedOrigins) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+			} else if origin != "" && r.Method == "OPTIONS" {
+				http.Error(w, "Origin not allowed", http.StatusForbidden)
+				return
 			}
-
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Max-Age", "86400")
 
 			if r.Method == "OPTIONS" {
 				w.WriteHeader(http.StatusOK)
@@ -115,7 +118,7 @@ func AuthMiddleware(cfg *config.Config) Middleware {
 				return
 			}
 
-			if parts[1] != cfg.APIKey {
+			if subtle.ConstantTimeCompare([]byte(parts[1]), []byte(cfg.APIKey)) != 1 {
 				http.Error(w, `{"error":"invalid API key"}`, http.StatusForbidden)
 				return
 			}

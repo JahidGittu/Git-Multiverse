@@ -15,20 +15,22 @@ import (
 
 // RepoScanResult holds the result of scanning a single repository
 type RepoScanResult struct {
-	Path            string `json:"path"`
-	RemoteURL       string `json:"remoteUrl"`
-	UserName        string `json:"userName"`
-	UserEmail       string `json:"userEmail"`
-	AccountName     string `json:"accountName"`
-	ExpectedAccount string `json:"expectedAccount,omitempty"`
-	OwnerAccount    string `json:"ownerAccount,omitempty"`
-	Namespace       string `json:"namespace,omitempty"`
-	Status          string `json:"status"`
-	HasIssue        bool   `json:"hasIssue"`
-	IssueTag        string `json:"issueTag,omitempty"`
-	IssueReason     string `json:"issueReason,omitempty"`
-	FixID           string `json:"fixId,omitempty"`
-	FixLabel        string `json:"fixLabel,omitempty"`
+	Path              string `json:"path"`
+	RemoteURL         string `json:"remoteUrl"`
+	UserName          string `json:"userName"`
+	UserEmail         string `json:"userEmail"`
+	AccountName       string `json:"accountName"`
+	ExpectedAccount   string `json:"expectedAccount,omitempty"`
+	OwnerAccount      string `json:"ownerAccount,omitempty"`
+	Namespace         string `json:"namespace,omitempty"`
+	Status            string `json:"status"`
+	HasIssue          bool   `json:"hasIssue"`
+	IssueTag          string `json:"issueTag,omitempty"`
+	IssueReason       string `json:"issueReason,omitempty"`
+	FixID             string `json:"fixId,omitempty"`
+	FixLabel          string `json:"fixLabel,omitempty"`
+	SecondaryFixID    string `json:"secondaryFixId,omitempty"`
+	SecondaryFixLabel string `json:"secondaryFixLabel,omitempty"`
 }
 
 // ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files),
@@ -110,7 +112,10 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	}
 
 	var credHelpers []string
-	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.origin\.url|user\.name|user\.email|credential\.namespace|credential\.helper)$`); err == nil {
+	var sshCmd string
+	var ignoreMismatch, allowAccount, ignoreWrongFolder string
+
+	if out, err := runGitInDir(repoPath, "config", "--get-regexp", "-z", `^(remote\.[^.]+\.url|user\.name|user\.email|credential\.namespace|credential\.helper|core\.sshcommand|gitmultiverse\.ignoremismatch|gitmultiverse\.allowaccount|gitmultiverse\.ignorewrongfolder)$`); err == nil {
 		for _, rec := range strings.Split(out, "\x00") {
 			if rec == "" {
 				continue
@@ -131,17 +136,23 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			case "credential.namespace":
 				result.Namespace = val
 			case "credential.helper":
-				if val != "" {
-					credHelpers = append(credHelpers, val)
+				credHelpers = append(credHelpers, val)
+			case "core.sshcommand":
+				sshCmd = val
+			case "gitmultiverse.ignoremismatch":
+				ignoreMismatch = val
+			case "gitmultiverse.allowaccount":
+				allowAccount = val
+			case "gitmultiverse.ignorewrongfolder":
+				ignoreWrongFolder = val
+			default:
+				if result.RemoteURL == "" && strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
+					result.RemoteURL = val
 				}
 			}
 		}
 	} else {
-		if out, err := runGitInDir(repoPath, "config", "--get", "remote.origin.url"); err == nil {
-			result.RemoteURL = strings.TrimSpace(out)
-		}
-
-		// Query effective configuration without --local/--global so includeIf rules are honored.
+		result.RemoteURL = getPrimaryOrAnyRemoteURL(repoPath)
 		if out, err := runGitInDir(repoPath, "config", "--get", "user.name"); err == nil {
 			result.UserName = strings.TrimSpace(out)
 		}
@@ -152,17 +163,26 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			result.Namespace = strings.TrimSpace(out)
 		}
 		if out, err := runGitInDir(repoPath, "config", "--get-all", "credential.helper"); err == nil {
-			for _, h := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
-				if trimmed := strings.TrimSpace(h); trimmed != "" {
-					credHelpers = append(credHelpers, trimmed)
-				}
+			rawLines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+			if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
+				rawLines = rawLines[:len(rawLines)-1]
+			}
+			for _, h := range rawLines {
+				credHelpers = append(credHelpers, strings.TrimSpace(h))
 			}
 		}
+		sshCmd = readGitConfigValue(repoPath, "core.sshCommand")
+		ignoreMismatch = readGitConfigValue(repoPath, "gitmultiverse.ignoreMismatch")
+		allowAccount = readGitConfigValue(repoPath, "gitmultiverse.allowAccount")
+		ignoreWrongFolder = readGitConfigValue(repoPath, "gitmultiverse.ignoreWrongFolder")
 	}
 
-	credIsolated := strings.Contains(strings.Join(credHelpers, ","), "gitm credential")
+	credIsolated := isCredentialHelperChainIsolated(credHelpers)
 	lowerRemote := strings.ToLower(strings.TrimSpace(result.RemoteURL))
 	isHTTPSRemote := strings.HasPrefix(lowerRemote, "https://") || strings.HasPrefix(lowerRemote, "http://")
+	parsedRemote := pkgGit.ParseURL(result.RemoteURL)
+	isSSHRemote := parsedRemote.IsValid && parsedRemote.Protocol == "ssh"
+	sshIsolated := isSSHRemote && (strings.Contains(parsedRemote.Host, "-") || strings.Contains(strings.ToLower(sshCmd), "identitiesonly") || strings.Contains(sshCmd, " -i "))
 
 	var matchedAccount *models.Account
 	for i := range accounts {
@@ -199,7 +219,11 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			}
 		}
 	}
-	if patternExpected != nil {
+	if isCollabTrusted := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
+		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name)); isCollabTrusted && matchedAccount != nil {
+		result.OwnerAccount = matchedAccount.Name
+		patternExpected = nil
+	} else if patternExpected != nil {
 		result.ExpectedAccount = patternExpected.Name
 		result.OwnerAccount = patternExpected.Name
 	} else if result.AccountName != "" {
@@ -220,7 +244,12 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	isPlaceholder := strings.Contains(strings.ToLower(result.UserName), "your name") ||
 		strings.Contains(strings.ToLower(result.UserEmail), "your.email@") ||
 		strings.Contains(strings.ToLower(result.UserEmail), "example.com")
-	wrongFolder := detectWrongFolderInit(repoPath)
+	wrongFolder := WrongFolderWarning{}
+	if !strings.EqualFold(strings.TrimSpace(ignoreWrongFolder), "true") {
+		wrongFolder = detectWrongFolderInit(repoPath)
+	}
+	isMismatchIgnored := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
+		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name))
 
 	switch {
 	case result.UserEmail == "":
@@ -250,14 +279,18 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.IssueReason = "Git initialized inside asset subfolder '" + filepath.Base(repoPath) + "/' instead of project root"
 		result.FixID = "move-repo-up"
 		result.FixLabel = "Move .git Up"
-	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID:
+		result.SecondaryFixID = "ignore-wrong-folder"
+		result.SecondaryFixLabel = "Trust Folder"
+	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID && !isMismatchIgnored:
 		result.Status = "remote-mismatch"
 		result.HasIssue = true
 		result.IssueTag = "Wrong Account"
 		result.IssueReason = "Repo belongs to " + patternExpected.Name + ", but currently committing as " + matchedAccount.Name
 		result.FixID = "bind-account-https"
 		result.FixLabel = "Switch to " + patternExpected.Name
-	case len(accounts) > 0 && matchedAccount == nil:
+		result.SecondaryFixID = "allow-repo-mismatch"
+		result.SecondaryFixLabel = "Keep " + matchedAccount.Name
+	case len(accounts) > 0 && matchedAccount == nil && !isMismatchIgnored:
 		result.Status = "unknown-identity"
 		result.HasIssue = true
 		result.IssueTag = "Unlinked Email"
@@ -270,6 +303,8 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 			result.FixID = "bind-account-https"
 			result.FixLabel = "Use " + defaultAcctName
 		}
+		result.SecondaryFixID = "allow-repo-mismatch"
+		result.SecondaryFixLabel = "Keep Email"
 	case isHTTPSRemote && !credIsolated && len(accounts) > 1:
 		result.Status = "https-403-risk"
 		result.HasIssue = true
@@ -277,6 +312,14 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.IssueReason = "Shared Windows login across accounts may block pushes"
 		result.FixID = "enable-gitm-credential"
 		result.FixLabel = "Fix Push Login"
+	case isSSHRemote && !sshIsolated && len(accounts) > 1 && matchedAccount != nil && matchedAccount.SSHKeyID != nil:
+		result.Status = "ssh-403-risk"
+		result.HasIssue = true
+		result.IssueTag = "Shared SSH Key"
+		result.IssueReason = "SSH remote has no repo-specific key or IdentitiesOnly config yet"
+		result.ExpectedAccount = matchedAccount.Name
+		result.FixID = "bind-account-https"
+		result.FixLabel = "Use Repo SSH Key"
 	case len(accounts) == 0:
 		result.Status = "unlinked"
 		result.HasIssue = false
@@ -285,6 +328,29 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	}
 
 	return result
+}
+
+func isCredentialHelperChainIsolated(helpers []string) bool {
+	hasGitm := false
+	hasResetBeforeGitm := false
+	for _, h := range helpers {
+		trimmed := strings.TrimSpace(h)
+		if trimmed == "" && !hasGitm {
+			hasResetBeforeGitm = true
+		}
+		if strings.Contains(trimmed, "gitm credential") {
+			hasGitm = true
+			break
+		}
+	}
+	if !hasGitm {
+		return false
+	}
+	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
+	if strings.TrimSpace(string(sysOut)) != "" {
+		return hasResetBeforeGitm
+	}
+	return true
 }
 
 func runGitInDir(dir string, args ...string) (string, error) {

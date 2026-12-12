@@ -1,6 +1,8 @@
 package services
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
@@ -34,7 +36,7 @@ func gitExePaths() []string {
 // ImportGitAccounts discovers all non-placeholder Git accounts across:
 // 1. Active/global git configuration (`git config --list` / `~/.gitconfig`)
 // 2. Global `includeIf` profiles and `~/.gitconfig*` files
-// 3. Per-repo local `.git/config` files under the user's home directory (pure-Go read, max depth 4)
+// 3. Per-repo local `.git/config` files under the user's home directory (pure-Go read, max depth 5)
 // 4. SSH public key comments in `~/.ssh/*.pub` containing a valid email address
 func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 	home, _ := os.UserHomeDir()
@@ -80,6 +82,17 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 		}
 		usedNames[strings.ToLower(uniqueAlias)] = true
 
+		username := strings.TrimSpace(preferredAlias)
+		if username == "" || strings.ContainsAny(username, " \t") {
+			if !strings.ContainsAny(name, " \t") && name != "" {
+				username = name
+			} else if at := strings.IndexByte(email, '@'); at > 0 {
+				username = email[:at]
+			} else {
+				username = uniqueAlias
+			}
+		}
+
 		settings := models.MapJSON{}
 		if source != "" {
 			settings["source"] = source
@@ -90,7 +103,7 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 			UserID:      userID,
 			Name:        uniqueAlias,
 			DisplayName: display,
-			Username:    display,
+			Username:    username,
 			Email:       email,
 			Provider:    models.ProviderGitHub,
 			AccountType: models.AccountTypePersonal,
@@ -107,6 +120,16 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 		for _, a := range accounts {
 			if strings.EqualFold(a.Name, low) || strings.EqualFold(a.Username, low) {
 				return true
+			}
+			// Match provider noreply addresses such as `12345+username@users.noreply.github.com`
+			if at := strings.IndexByte(a.Email, '@'); at > 0 {
+				local := strings.ToLower(a.Email[:at])
+				domain := strings.ToLower(a.Email[at+1:])
+				if strings.HasPrefix(domain, "users.noreply.") {
+					if local == low || strings.HasSuffix(local, "+"+low) {
+						return true
+					}
+				}
 			}
 		}
 		return false
@@ -173,10 +196,11 @@ func ImportGitAccounts(userID uuid.UUID) ([]models.Account, error) {
 		}
 
 		// 3. Per-repository .git/config files (shallow pure-Go scan, zero subprocess spawns)
-		repoCfgPaths := findLocalRepoGitConfigs(home, 4)
+		repoCfgPaths := findLocalRepoGitConfigs(home, 5)
 		for _, p := range repoCfgPaths {
 			n, e := parseUserSectionFromFile(p)
-			addIdentity(n, e, "", "local-repo", len(accounts) == 0)
+			owner := parseOriginOwnerFromConfigFile(p)
+			addIdentity(n, e, owner, "local-repo", len(accounts) == 0)
 		}
 
 		// 4. SSH public key comments (~/.ssh/*.pub)
@@ -386,6 +410,58 @@ func parseUserSectionFromFile(path string) (string, string) {
 	return currentName, currentEmail
 }
 
+func parseOriginOwnerFromConfigFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	inOrigin := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inOrigin = strings.EqualFold(line, `[remote "origin"]`)
+			continue
+		}
+		if inOrigin {
+			if idx := strings.Index(line, "="); idx >= 0 {
+				key := strings.ToLower(strings.TrimSpace(line[:idx]))
+				if key == "url" {
+					rawURL := strings.Trim(strings.TrimSpace(line[idx+1:]), `"'`)
+					if owner := extractOwnerFromGitURL(rawURL); owner != "" {
+						return owner
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func extractOwnerFromGitURL(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if u, err := url.Parse(rawURL); err == nil {
+			parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(parts) >= 2 && parts[0] != "" {
+				return parts[0]
+			}
+		}
+		return ""
+	}
+	// SCP-style git@host:owner/repo.git
+	if colon := strings.IndexByte(rawURL, ':'); colon > 0 {
+		pathPart := strings.Trim(rawURL[colon+1:], "/")
+		parts := strings.Split(pathPart, "/")
+		if len(parts) >= 2 && parts[0] != "" {
+			return parts[0]
+		}
+	}
+	return ""
+}
+
 func deriveAliasFromSSHKeyName(fileName string) string {
 	base := strings.TrimSuffix(fileName, ".pub")
 	for _, prefix := range []string{"id_ed25519_", "id_rsa_", "id_ecdsa_", "id_"} {
@@ -571,20 +647,49 @@ func DiscoverSSHKeys() ([]models.SSHKey, error) {
 
 	var keys []models.SSHKey
 	for _, file := range files {
-		if strings.HasSuffix(file.Name(), ".pub") {
+		if !file.IsDir() && strings.HasSuffix(file.Name(), ".pub") {
 			name := strings.TrimSuffix(file.Name(), ".pub")
-			pubKey, err := os.ReadFile(filepath.Join(sshDir, file.Name()))
+			pubKeyBytes, err := os.ReadFile(filepath.Join(sshDir, file.Name()))
 			if err != nil {
 				continue
 			}
+			pubKey := strings.TrimSpace(string(pubKeyBytes))
+			keyType, fingerprint := parseSSHPublicKeyMetadata(pubKey)
 
 			keys = append(keys, models.SSHKey{
-				ID:        uuid.New(),
-				Name:      name,
-				PublicKey: string(pubKey),
+				ID:          uuid.New(),
+				Name:        name,
+				PublicKey:   pubKey,
+				Fingerprint: fingerprint,
+				KeyType:     keyType,
 			})
 		}
 	}
 
 	return keys, nil
+}
+
+func parseSSHPublicKeyMetadata(pubKey string) (keyType string, fingerprint string) {
+	fields := strings.Fields(strings.TrimSpace(pubKey))
+	if len(fields) == 0 {
+		return "", ""
+	}
+	rawType := fields[0]
+	switch {
+	case strings.Contains(rawType, "ed25519"):
+		keyType = "ed25519"
+	case strings.Contains(rawType, "rsa"):
+		keyType = "rsa"
+	case strings.Contains(rawType, "ecdsa"):
+		keyType = "ecdsa"
+	default:
+		keyType = rawType
+	}
+	if len(fields) >= 2 {
+		if decoded, err := base64.StdEncoding.DecodeString(fields[1]); err == nil && len(decoded) > 0 {
+			sum := sha256.Sum256(decoded)
+			fingerprint = "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+		}
+	}
+	return keyType, fingerprint
 }

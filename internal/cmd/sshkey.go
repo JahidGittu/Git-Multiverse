@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
@@ -93,6 +95,16 @@ Examples:
 			bits = 0
 		}
 
+		if err := services.ValidateSSHKeyName(name); err != nil {
+			return err
+		}
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			privPath := filepath.Join(home, ".ssh", name)
+			if _, statErr := os.Stat(privPath); statErr == nil {
+				return fmt.Errorf("SSH key %q already exists on disk (%s); choose a different key name", name, privPath)
+			}
+		}
+
 		// Initialize database
 		db, err := initDB()
 		if err != nil {
@@ -107,8 +119,11 @@ Examples:
 			return fmt.Errorf("failed to get user: %w", err)
 		}
 
-		// Generate encryption service with a default key (in production, use user-provided passphrase)
-		encService, err := services.NewEncryptionService(user.ID.String())
+		masterKey, err := services.GetOrCreateDeviceMasterKey()
+		if err != nil {
+			return fmt.Errorf("failed to resolve vault master key: %w", err)
+		}
+		encService, err := services.NewEncryptionService(masterKey)
 		if err != nil {
 			return fmt.Errorf("failed to initialize encryption: %w", err)
 		}
@@ -144,17 +159,17 @@ Examples:
 		}
 
 		diskPath, writeErr := services.WriteSSHKeyToDisk(name, privateKey, sshKey.PublicKey)
+		if writeErr != nil {
+			_ = sshKeyRepo.Delete(ctx, sshKey.ID)
+			return fmt.Errorf("failed to write SSH key to ~/.ssh: %w", writeErr)
+		}
 
 		fmt.Println("\n✅ SSH key generated successfully!")
 		fmt.Println("\n📋 Key Details:")
 		fmt.Printf("   Name:        %s\n", name)
 		fmt.Printf("   Type:        %s\n", keyType)
 		fmt.Printf("   Fingerprint: %s\n", fingerprint)
-		if writeErr == nil {
-			fmt.Printf("   Disk Path:   %s\n", diskPath)
-		} else {
-			fmt.Printf("   Disk Write:  ⚠️  %v\n", writeErr)
-		}
+		fmt.Printf("   Disk Path:   %s\n", diskPath)
 		fmt.Println("\n🔑 Public Key:")
 		fmt.Println(publicKey)
 		fmt.Println("\n💡 Add this public key to your Git provider:")
@@ -282,8 +297,8 @@ var sshKeyDeleteCmd = &cobra.Command{
 			}
 		}
 
-		// Delete key
-		if err := sshKeyRepo.Delete(ctx, id); err != nil {
+		// Delete key cleanly along with generated disk keypair (imported keys stay on disk)
+		if err := services.RemoveSSHKeyCompletely(db, ctx, key.UserID, id); err != nil {
 			return fmt.Errorf("failed to delete SSH key: %w", err)
 		}
 

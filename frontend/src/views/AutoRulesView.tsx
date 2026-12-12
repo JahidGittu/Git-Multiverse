@@ -269,7 +269,7 @@ export default function AutoRulesView({
               <select value={patType} onChange={(e) => setPatType(e.target.value)} className="select">
                 <option value="org">Org / Username</option>
                 <option value="domain">Website / Host</option>
-                <option value="url_regex">URL Pattern</option>
+                <option value="regex">URL Pattern</option>
                 <option value="path">Folder Path</option>
               </select>
             </div>

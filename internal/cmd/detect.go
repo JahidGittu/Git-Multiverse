@@ -13,6 +13,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 
 	"github.com/spf13/cobra"
 )
@@ -51,6 +52,7 @@ Examples:
 		}
 		verbose, _ := cmd.Flags().GetBool("verbose")
 		format, _ := cmd.Flags().GetString("format")
+		strict, _ := cmd.Flags().GetBool("strict")
 
 		// Initialize database
 		db, err := initDB()
@@ -61,12 +63,18 @@ Examples:
 		cfg := config.NewConfig()
 		interceptor := services.NewGitInterceptor(db, cfg)
 
-		// Detect account using the exported method
-		account, pattern, confidence, err := interceptor.DetectAccount(url)
+		var account *models.Account
+		var pattern *models.Pattern
+		var confidence float64
+		if strict {
+			account, pattern, confidence, err = interceptor.DetectAccountStrict(url)
+		} else {
+			account, pattern, confidence, err = interceptor.DetectAccount(url)
+		}
 		if err != nil {
 			// Check if it's just no accounts configured
 			if errors.Is(err, services.ErrNoAccountsConfigured) {
-				if format == "email" {
+				if format == "email" || format == "name" {
 					return nil // Hook: output nothing when no accounts
 				}
 				fmt.Println("⚠️  No accounts configured yet.")
@@ -74,6 +82,17 @@ Examples:
 				return nil
 			}
 			return fmt.Errorf("detection failed: %w", err)
+		}
+		if account == nil {
+			if format == "email" || format == "name" {
+				return nil
+			}
+			if format == "json" {
+				fmt.Println("null")
+				return nil
+			}
+			fmt.Println("No explicit account rule matched this repository URL (strict mode).")
+			return nil
 		}
 
 		// Machine-friendly output for hooks
@@ -170,6 +189,7 @@ Example:
 		verbose, _ := cmd.Flags().GetBool("verbose")
 		skipSelect, _ := cmd.Flags().GetBool("skip-select")
 		autoRule, _ := cmd.Flags().GetBool("auto-rule")
+		explicitAcc, _ := cmd.Flags().GetString("account")
 
 		// Initialize database
 		db, err := initDB()
@@ -208,8 +228,16 @@ Example:
 		var selectedAccount *models.Account
 		showAccountInfo := true
 
-		// CASE 1: Only one account configured - use it directly
-		if len(accounts) == 1 {
+		// CASE 0: Explicit --account override
+		if explicitAcc != "" {
+			matched, mErr := resolveAccountByArg(ctx, db, explicitAcc)
+			if mErr != nil {
+				return mErr
+			}
+			selectedAccount = matched
+			fmt.Printf("\n✅ Using specified account: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
+			showAccountInfo = false
+		} else if len(accounts) == 1 {
 			selectedAccount = &accounts[0]
 			fmt.Printf("\n✅ Using your only configured account: %s (%s)\n",
 				selectedAccount.Name, selectedAccount.Email)
@@ -284,7 +312,14 @@ Example:
 		if autoRule {
 			clonedPath := resolveClonePath(args)
 			if clonedPath != "" {
-				if err := services.AddDirectoryRule(clonedPath, selectedAccount.Name, selectedAccount.Email, selectedAccount.Username); err != nil {
+				var fullAcc *models.Account
+				var loadedAcc models.Account
+				if db.WithContext(ctx).Preload("SSHKey").First(&loadedAcc, "id = ?", selectedAccount.ID).Error == nil {
+					fullAcc = &loadedAcc
+				} else {
+					fullAcc = selectedAccount
+				}
+				if err := services.AddDirectoryRuleForAccount(clonedPath, fullAcc); err != nil {
 					fmt.Printf("\n⚠️  Clone OK, but auto-rule failed: %v\n", err)
 				} else {
 					fmt.Printf("\n✅ Directory rule added: %s → %s\n", clonedPath, selectedAccount.Name)
@@ -299,34 +334,10 @@ Example:
 
 // executeCloneWithAccount executes git clone and configures the selected account
 func executeCloneWithAccount(interceptor *services.GitInterceptor, args []string, account *models.Account) error {
-	// Parse arguments to extract URL, target path, and other args
-	var url string
-	var targetPath string
-	var otherArgs []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
-			otherArgs = append(otherArgs, arg)
-			// Handle flags with values
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				otherArgs = append(otherArgs, args[i+1])
-				i++
-			}
-		} else if url == "" {
-			url = arg
-		} else if targetPath == "" {
-			targetPath = arg
-		} else {
-			otherArgs = append(otherArgs, arg)
-		}
-	}
-
+	url, targetPath, otherArgs := services.ParseCloneArgs(args)
 	if url == "" {
 		return fmt.Errorf("url is required for git clone")
 	}
-
-	// Use CloneWithAccount to clone with the specifically selected account
 	return interceptor.CloneWithAccount(url, targetPath, otherArgs, account)
 }
 
@@ -345,22 +356,7 @@ func getGitRemoteURL(repoPath string) string {
 
 // resolveClonePath computes the absolute path of the cloned repo from clone args [url, targetPath?].
 func resolveClonePath(args []string) string {
-	var url, targetPath string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-			}
-			continue
-		}
-		if url == "" {
-			url = arg
-		} else if targetPath == "" {
-			targetPath = arg
-			break
-		}
-	}
+	url, targetPath, _ := services.ParseCloneArgs(args)
 	if url == "" {
 		return ""
 	}
@@ -371,7 +367,12 @@ func resolveClonePath(args []string) string {
 		}
 		return abs
 	}
-	repoName := strings.TrimSuffix(filepath.Base(url), ".git")
+	parsed := pkgGit.ParseURL(url)
+	repoName := parsed.Repo
+	if repoName == "" {
+		trimmed := strings.TrimSuffix(strings.TrimRight(url, "/"), ".git")
+		repoName = filepath.Base(trimmed)
+	}
 	abs, err := filepath.Abs(repoName)
 	if err != nil {
 		return ""
@@ -385,43 +386,19 @@ func init() {
 
 	detectCmd.Flags().BoolP("verbose", "v", false, "Show detailed detection information")
 	detectCmd.Flags().String("format", "", "Output format for hooks: email (output only email), name, json")
+	detectCmd.Flags().Bool("strict", false, "Only return accounts matching an explicit pattern/domain/org rule (skip fallback defaults)")
 	cloneCmd.Flags().BoolP("verbose", "v", false, "Show verbose output during clone")
 	cloneCmd.Flags().BoolP("skip-select", "y", false, "Skip account selection and use auto-detected account")
 	cloneCmd.Flags().Bool("auto-rule", false, "Add directory rule so identity auto-applies when entering the cloned folder")
+	cloneCmd.Flags().StringP("account", "a", "", "Account profile name or email to use explicitly")
 }
 
-// extractUsernameFromURL extracts the username from a git URL
-// Examples:
-//   - https://github.com/username/repo.git → username
-//   - git@github.com:username/repo.git → username
-//   - ssh://git@github.com/username/repo.git → username
+// extractUsernameFromURL extracts the username/owner from a git URL (HTTPS or SCP SSH).
 func extractUsernameFromURL(url string) string {
-	// Remove protocol prefix
-	url = strings.TrimPrefix(url, "https://")
-	url = strings.TrimPrefix(url, "http://")
-	url = strings.TrimPrefix(url, "ssh://")
-	url = strings.TrimPrefix(url, "git@")
-
-	// Split by common delimiters
-	var parts []string
-	if strings.Contains(url, ":") {
-		// SSH format: github.com:username/repo.git
-		parts = strings.SplitN(url, ":", 2)
-		if len(parts) == 2 {
-			url = parts[1]
-		}
+	parsed := pkgGit.ParseURL(url)
+	if parsed.IsValid && parsed.Owner != "" {
+		return strings.ToLower(parsed.Owner)
 	}
-
-	// Split by /
-	parts = strings.Split(url, "/")
-	if len(parts) >= 2 {
-		// Return the username part (second element after domain)
-		username := parts[1]
-		// Remove .git suffix if present
-		username = strings.TrimSuffix(username, ".git")
-		return strings.ToLower(username)
-	}
-
 	return ""
 }
 

@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"time"
 )
+
+var oauthHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // DeviceCodeResponse holds the response from GitHub's OAuth device flow initiation.
 type DeviceCodeResponse struct {
@@ -44,18 +48,18 @@ var defaultOAuthConfigs = map[string]OAuthConfig{
 		Provider: "github",
 		AuthURL:  "https://github.com/login/oauth/authorize",
 		TokenURL: "https://github.com/login/oauth/access_token",
-		Scopes:   []string{"read:user", "user:email", "read:org", "read:ssh_signing_key"},
+		Scopes:   []string{"repo", "read:user", "user:email", "read:org", "read:public_key"},
 	},
 	"gitlab": {
 		Provider: "gitlab",
 		AuthURL:  "https://gitlab.com/oauth/authorize",
 		TokenURL: "https://gitlab.com/oauth/token",
-		Scopes:   []string{"read_user", "read_api"},
+		Scopes:   []string{"read_user", "read_api", "write_repository"},
 	},
 }
 
-// StartOAuthFlow opens the browser for OAuth authorization and listens
-// for the callback on a local port. Returns the access token.
+// StartOAuthFlow opens the browser for OAuth authorization (with PKCE S256) and listens
+// for the callback on a local loopback port. Returns the access token.
 func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error) {
 	cfg, ok := defaultOAuthConfigs[provider]
 	if !ok {
@@ -73,37 +77,72 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
+		_ = listener.Close()
 		return nil, fmt.Errorf("failed to generate state: %w", err)
 	}
 	expectedState := hex.EncodeToString(stateBytes)
 
-	authURL := fmt.Sprintf("%s?client_id=%s&redirect_uri=%s&scope=%s&response_type=code&state=%s",
-		cfg.AuthURL, cfg.ClientID, url.QueryEscape(redirectURI), url.QueryEscape(strings.Join(cfg.Scopes, " ")), expectedState)
+	verifierRaw := make([]byte, 32)
+	if _, err := rand.Read(verifierRaw); err != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("failed to generate PKCE verifier: %w", err)
+	}
+	codeVerifier := base64.RawURLEncoding.EncodeToString(verifierRaw)
+	sum := sha256.Sum256([]byte(codeVerifier))
+	codeChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	authParams := url.Values{
+		"client_id":             {cfg.ClientID},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {strings.Join(cfg.Scopes, " ")},
+		"response_type":         {"code"},
+		"state":                 {expectedState},
+		"code_challenge":        {codeChallenge},
+		"code_challenge_method": {"S256"},
+	}
+	authURL := cfg.AuthURL + "?" + authParams.Encode()
 
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("state") != expectedState {
-			errCh <- fmt.Errorf("invalid OAuth state parameter")
-			http.Error(w, "Invalid state", http.StatusBadRequest)
+		q := r.URL.Query()
+		if errParam := q.Get("error"); errParam != "" {
+			desc := q.Get("error_description")
+			if desc == "" {
+				desc = errParam
+			}
+			select {
+			case errCh <- fmt.Errorf("authorization denied: %s", desc):
+			default:
+			}
+			http.Error(w, "Authorization cancelled or denied", http.StatusBadRequest)
 			return
 		}
-		code := r.URL.Query().Get("code")
+		if q.Get("state") != expectedState {
+			http.Error(w, "Invalid state parameter", http.StatusBadRequest)
+			return
+		}
+		code := q.Get("code")
 		if code == "" {
-			errCh <- fmt.Errorf("no authorization code received")
-			_, _ = fmt.Fprintf(w, "<html><body><h2>Authorization failed</h2><p>No code received. You can close this window.</p></body></html>")
+			http.Error(w, "Missing authorization code", http.StatusBadRequest)
 			return
 		}
-		codeCh <- code
-		_, _ = fmt.Fprintf(w, "<html><body><h2>Authorization successful!</h2><p>You can close this window and return to the terminal.</p></body></html>")
+		select {
+		case codeCh <- code:
+		default:
+		}
+		_, _ = fmt.Fprintf(w, "<html><body><h2>Authorization successful!</h2><p>You can close this window and return to GitMultiverse.</p></body></html>")
 	})
 
 	server := &http.Server{Handler: mux}
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errCh <- err
+			select {
+			case errCh <- err:
+			default:
+			}
 		}
 	}()
 
@@ -124,7 +163,7 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 
 	_ = server.Shutdown(context.Background())
 
-	token, err := exchangeCode(cfg, code, redirectURI)
+	token, err := exchangeCode(cfg, code, redirectURI, codeVerifier)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
 	}
@@ -132,12 +171,15 @@ func StartOAuthFlow(provider, clientID, clientSecret string) (*OAuthToken, error
 	return token, nil
 }
 
-func exchangeCode(cfg OAuthConfig, code, redirectURI string) (*OAuthToken, error) {
+func exchangeCode(cfg OAuthConfig, code, redirectURI, codeVerifier string) (*OAuthToken, error) {
 	data := url.Values{
 		"client_id":     {cfg.ClientID},
-		"client_secret": {cfg.ClientSecret},
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
+		"code_verifier": {codeVerifier},
+	}
+	if cfg.ClientSecret != "" {
+		data.Set("client_secret", cfg.ClientSecret)
 	}
 
 	if cfg.Provider == "gitlab" {
@@ -151,34 +193,41 @@ func exchangeCode(cfg OAuthConfig, code, redirectURI string) (*OAuthToken, error
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("OAuth server returned status %d", resp.StatusCode)
+	}
 
 	var token OAuthToken
 	if err := json.Unmarshal(body, &token); err != nil {
-		return nil, fmt.Errorf("failed to parse token response: %s", string(body))
+		return nil, fmt.Errorf("failed to parse token response: %w", err)
 	}
 
 	if token.AccessToken == "" {
-		return nil, fmt.Errorf("empty access token: %s", string(body))
+		return nil, fmt.Errorf("empty access token returned by provider")
 	}
 
 	return &token, nil
 }
 
-func openBrowser(url string) error {
+func openBrowser(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return fmt.Errorf("refusing to open non-HTTP(S) URL: %q", rawURL)
+	}
 	switch runtime.GOOS {
 	case "windows":
-		return HiddenCmd("rundll32", "url.dll,FileProtocolHandler", url).Start()
+		return HiddenCmd("rundll32", "url.dll,FileProtocolHandler", parsed.String()).Start()
 	case "darwin":
-		return HiddenCmd("open", url).Start()
+		return HiddenCmd("open", parsed.String()).Start()
 	default:
-		return HiddenCmd("xdg-open", url).Start()
+		return HiddenCmd("xdg-open", parsed.String()).Start()
 	}
 }
 
@@ -201,7 +250,7 @@ func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeRespons
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -217,14 +266,28 @@ func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeRespons
 	if res.Interval <= 0 {
 		res.Interval = 5
 	}
+	if res.ExpiresIn <= 0 {
+		res.ExpiresIn = 900
+	}
 	_ = openBrowser(res.VerificationURI)
 	return &res, nil
 }
 
 // PollGitHubDeviceToken polls GitHub until the user completes device code verification or it expires.
 func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *DeviceCodeResponse) (*OAuthToken, error) {
-	interval := time.Duration(deviceResp.Interval) * time.Second
-	deadline := time.Now().Add(time.Duration(deviceResp.ExpiresIn) * time.Second)
+	if deviceResp == nil || deviceResp.DeviceCode == "" {
+		return nil, fmt.Errorf("invalid device code response")
+	}
+	secInterval := deviceResp.Interval
+	if secInterval <= 0 {
+		secInterval = 5
+	}
+	exp := deviceResp.ExpiresIn
+	if exp <= 0 {
+		exp = 900
+	}
+	interval := time.Duration(secInterval) * time.Second
+	deadline := time.Now().Add(time.Duration(exp) * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -242,7 +305,7 @@ func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *Dev
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Accept", "application/json")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := oauthHTTPClient.Do(req)
 		if err != nil {
 			continue
 		}
@@ -254,6 +317,7 @@ func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *Dev
 			TokenType   string `json:"token_type"`
 			Scope       string `json:"scope"`
 			Error       string `json:"error"`
+			ErrorDesc   string `json:"error_description"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			continue
@@ -266,7 +330,12 @@ func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *Dev
 			continue
 		case "slow_down":
 			interval += 5 * time.Second
-		case "expired_token", "access_denied":
+		case "":
+			continue
+		default:
+			if parsed.ErrorDesc != "" {
+				return nil, fmt.Errorf("device authorization %s: %s", parsed.Error, parsed.ErrorDesc)
+			}
 			return nil, fmt.Errorf("device authorization %s", parsed.Error)
 		}
 	}

@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 
@@ -60,19 +61,44 @@ and passes all other commands through to the real git binary.`,
 		}
 		exeDir := filepath.Dir(exePath)
 
-		sourcePath := filepath.Join(exeDir, "git-interceptor")
+		gitIntName := "git-interceptor"
 		if runtime.GOOS == "windows" {
-			sourcePath = filepath.Join(exeDir, "git-interceptor.exe")
+			gitIntName = "git-interceptor.exe"
+		}
+		sourcePath := ""
+		candidates := []string{filepath.Join(exeDir, gitIntName)}
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			if runtime.GOOS == "windows" {
+				if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+					candidates = append(candidates, filepath.Join(localApp, "GitMultiverse", "bin", gitIntName))
+				}
+				candidates = append(candidates, filepath.Join(`C:\Program Files\GitMultiverse\bin`, gitIntName))
+			} else {
+				candidates = append(candidates, filepath.Join(home, ".local", "share", "gitmultiverse", "bin", gitIntName))
+			}
+		}
+		for _, c := range candidates {
+			if info, sErr := os.Stat(c); sErr == nil && !info.IsDir() {
+				sourcePath = c
+				break
+			}
 		}
 
-		// If not found alongside CLI, try to build it
-		if _, err := os.Stat(sourcePath); err != nil {
-			fmt.Println("📦 Building git-interceptor binary...")
-			// Build the interceptor
-			buildCmd := fmt.Sprintf("go build -o \"%s\" ./cmd/git-interceptor", sourcePath)
-			fmt.Printf("   Running: %s\n", buildCmd)
-			// In production, this would actually build
-			fmt.Println("   (Skipping build - assume binary exists)")
+		// If running inside source tree with go.mod, attempt building git-interceptor directly.
+		if sourcePath == "" {
+			fallbackTarget := filepath.Join(exeDir, gitIntName)
+			if _, modErr := os.Stat("go.mod"); modErr == nil {
+				fmt.Println("📦 Building git-interceptor binary from source...")
+				buildCmd := exec.Command("go", "build", "-o", fallbackTarget, "./cmd/git-interceptor")
+				buildCmd.Stdout = os.Stdout
+				buildCmd.Stderr = os.Stderr
+				if bErr := buildCmd.Run(); bErr != nil {
+					return fmt.Errorf("failed to build git-interceptor: %w", bErr)
+				}
+				sourcePath = fallbackTarget
+			} else {
+				return fmt.Errorf("git-interceptor binary not found beside %s; reinstall GitMultiverse or run 'gitm clone' / 'gitm init' directly", exeDir)
+			}
 		}
 
 		// Copy/rename the interceptor

@@ -41,12 +41,20 @@ func platformPerformUninstall(onProgress func(step, total, pct int, msg string))
 
 	report(2, 55, "Removing PATH entries from shell rc files...")
 	installDir := platformDefaultInstallDir()
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		if _, mErr := os.Stat(filepath.Join(exeDir, ".gitmultiverse-installed")); mErr == nil {
+			installDir = exeDir
+		} else if _, bErr := os.Stat(filepath.Join(exeDir, "bin", "gitm")); bErr == nil {
+			installDir = exeDir
+		}
+	}
 	binDir := filepath.Join(installDir, "bin")
 	if home, err := os.UserHomeDir(); err == nil {
-		for _, rc := range []string{".bashrc", ".zshrc", ".profile"} {
+		for _, rc := range []string{".bashrc", ".zshrc", ".profile", ".bash_profile"} {
 			rcPath := filepath.Join(home, rc)
 			data, rErr := os.ReadFile(rcPath)
-			if rErr != nil || !strings.Contains(string(data), "# GitMultiverse") {
+			if rErr != nil || !strings.Contains(string(data), binDir) {
 				continue
 			}
 			var kept []string
@@ -98,6 +106,15 @@ func platformDefaultInstallDir() string {
 }
 
 func platformIsAlreadyInstalled() bool {
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if _, mErr := os.Stat(filepath.Join(dir, ".gitmultiverse-installed")); mErr == nil {
+			return true
+		}
+		if _, bErr := os.Stat(filepath.Join(dir, "bin", "gitm")); bErr == nil {
+			return true
+		}
+	}
 	base := platformDefaultInstallDir()
 	if _, err := os.Stat(filepath.Join(base, "bin", "gitm")); err == nil {
 		return true
@@ -163,13 +180,16 @@ Categories=Development;RevisionControl;
 	_ = os.WriteFile(filepath.Join(appsDir, "gitmultiverse.desktop"), []byte(desktopEntry), 0644)
 }
 
-func platformInstallShellPrompt(_ string) {
-	// Prompt hook snippet can be added cleanly via `gitm prompt --install bash|zsh`
-}
-
 func platformBroadcastEnvChange() {}
 
-func platformFinalizeInstall(_, _, _, _ string) {}
+func platformFinalizeInstall(targetDir, _, _, version string) {
+	if targetDir != "" {
+		if version == "" {
+			version = "2.0.0"
+		}
+		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
+	}
+}
 
 func platformShowFatalError(msg string) {
 	log.Print(msg)

@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+var providerHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type GitHubUser struct {
 	Login string `json:"login"`
@@ -125,7 +128,9 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 
 	// Persist encrypted credential for gitm credential helper if token provided
 	if existing.ID != uuid.Nil && token != "" {
-		_ = StorePAT(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth")
+		if err := StorePAT(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth"); err != nil {
+			return nil, fmt.Errorf("save GitHub token for %s: %w", existing.Name, err)
+		}
 	}
 
 	orgs, _ := githubGetList[GitHubOrg](token, "https://api.github.com/user/orgs?per_page=100")
@@ -152,9 +157,7 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 			}
 			if err := db.Create(&orgAcc).Error; err == nil {
 				result.AccountsCreated++
-				if token != "" {
-					_ = StorePAT(db, ctx, userID, orgAcc.ID, "github", user.Login, token, "oauth")
-				}
+				orgAccount = orgAcc
 
 				orgPattern := models.Pattern{
 					ID:          uuid.New(),
@@ -167,6 +170,11 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 				if err := db.Create(&orgPattern).Error; err == nil {
 					result.PatternsCreated++
 				}
+			}
+		}
+		if orgAccount.ID != uuid.Nil && token != "" {
+			if err := StorePAT(db, ctx, userID, orgAccount.ID, "github", user.Login, token, "oauth"); err != nil {
+				return nil, fmt.Errorf("save GitHub org token for %s: %w", orgAccount.Name, err)
 			}
 		}
 	}
@@ -230,7 +238,9 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		}
 	}
 	if existing.ID != uuid.Nil && token != "" {
-		_ = StorePAT(db, ctx, userID, existing.ID, "gitlab", user.Username, token, "oauth")
+		if err := StorePAT(db, ctx, userID, existing.ID, "gitlab", user.Username, token, "oauth"); err != nil {
+			return nil, fmt.Errorf("save GitLab token for %s: %w", existing.Name, err)
+		}
 	}
 
 	return result, nil
@@ -244,7 +254,7 @@ func githubGet[T any](token, url string) (*T, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +280,7 @@ func githubGetList[T any](token, url string) ([]T, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +304,7 @@ func gitlabGet[T any](token, url string) (*T, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

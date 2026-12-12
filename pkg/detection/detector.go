@@ -136,7 +136,7 @@ func (d *Detector) matchPattern(pattern *models.Pattern, parsed *git.GitURL) (fl
 			matched = append(matched, "domain:"+pattern.Pattern)
 		}
 		
-	case models.PatternTypeRegex:
+	case models.PatternTypeRegex, "url_regex":
 		if d.matchRegex(pattern.Pattern, parsed) {
 			score = 0.95
 			matched = append(matched, "regex:"+pattern.Pattern)
@@ -164,21 +164,29 @@ func (d *Detector) matchPattern(pattern *models.Pattern, parsed *git.GitURL) (fl
 	return score, matched
 }
 
-// matchDomain checks if the domain matches
+// matchDomain checks if the domain matches (including GitMultiverse SSH host aliases like github.com-work)
 func (d *Detector) matchDomain(pattern string, parsed *git.GitURL) bool {
 	host := strings.ToLower(parsed.Host)
 	pattern = strings.ToLower(pattern)
-	
+	if pattern == "" || host == "" {
+		return false
+	}
+
 	// Exact match
 	if host == pattern {
 		return true
 	}
-	
+
 	// Subdomain match
 	if strings.HasSuffix(host, "."+pattern) {
 		return true
 	}
-	
+
+	// Isolated SSH host alias match (e.g. github.com-work -> github.com)
+	if strings.HasPrefix(host, pattern+"-") {
+		return true
+	}
+
 	return false
 }
 
@@ -213,24 +221,42 @@ func (d *Detector) matchRegex(pattern string, parsed *git.GitURL) bool {
 	return false
 }
 
-// matchOrg checks if the organization matches
+// matchOrg checks if the organization (or GitLab subgroup) matches
 func (d *Detector) matchOrg(pattern string, parsed *git.GitURL) bool {
 	owner := strings.ToLower(parsed.Owner)
 	pattern = strings.ToLower(pattern)
-	
-	// Exact match
-	if owner == pattern {
+
+	// Candidate namespace segments (supports GitLab group/subgroup/repo)
+	candidates := []string{owner}
+	segments := strings.Split(strings.Trim(strings.ToLower(parsed.Path), "/"), "/")
+	if len(segments) >= 2 {
+		candidates = append(candidates, segments[:len(segments)-1]...)
+		candidates = append(candidates, strings.Join(segments[:len(segments)-1], "/"))
+	}
+
+	matchesCandidate := func(target string) bool {
+		if target == "" {
+			return false
+		}
+		for _, c := range candidates {
+			if c != "" && c == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	if matchesCandidate(pattern) {
 		return true
 	}
-	
-	// Pattern match for multiple orgs (comma-separated)
+
 	patterns := strings.Split(pattern, ",")
 	for _, p := range patterns {
-		if strings.TrimSpace(p) == owner {
+		if matchesCandidate(strings.TrimSpace(p)) {
 			return true
 		}
 	}
-	
+
 	return false
 }
 

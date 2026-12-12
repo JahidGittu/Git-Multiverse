@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/spf13/cobra"
@@ -44,16 +45,28 @@ Examples:
 			return fmt.Errorf("no accounts configured. use 'gitm account add' first")
 		}
 
+		accountArg, _ := cmd.Flags().GetString("account")
+		yesFlag, _ := cmd.Flags().GetBool("yes")
+
 		targetPath := "."
 		if len(args) >= 1 && strings.TrimSpace(args[0]) != "" {
 			targetPath = args[0]
 		}
 		absTarget, _ := filepath.Abs(targetPath)
+		cleanTarget := filepath.Clean(absTarget)
+		if vol := filepath.VolumeName(cleanTarget); cleanTarget == vol+string(filepath.Separator) || cleanTarget == string(filepath.Separator) {
+			return fmt.Errorf("refusing to run git init on drive/filesystem root %q", cleanTarget)
+		}
+		if home, hErr := os.UserHomeDir(); hErr == nil && strings.EqualFold(cleanTarget, filepath.Clean(home)) {
+			return fmt.Errorf("refusing to run git init directly in your home folder %q; choose a project folder instead", cleanTarget)
+		}
+
 		base := strings.ToLower(filepath.Base(absTarget))
-		if base == "images" || base == "img" || base == "assets" || base == "css" || base == "js" || base == "static" {
+		switch base {
+		case "images", "img", "assets", "css", "js", "styles", "fonts", "media", "public", "static", "icons", "node_modules":
 			parent := filepath.Dir(absTarget)
-			if _, statErr := os.Stat(filepath.Join(parent, ".git")); os.IsNotExist(statErr) {
-				fmt.Printf("\n  ⚠️  Notice: '%s' looks like an asset subfolder of '%s'.\n", absTarget, parent)
+			if _, statErr := os.Stat(filepath.Join(parent, ".git")); os.IsNotExist(statErr) && !yesFlag {
+				fmt.Printf("\n  ⚠️  Notice: '%s' looks like an asset/resource subfolder of '%s'.\n", absTarget, parent)
 				ok, cErr := Confirm(fmt.Sprintf("Initialize Git in parent folder '%s' instead?", parent), true)
 				if cErr == nil && ok {
 					targetPath = parent
@@ -61,20 +74,39 @@ Examples:
 			}
 		}
 
-		defaultIdx := 0
-		for i, acc := range accounts {
-			if acc.IsDefault {
-				defaultIdx = i
-				break
+		var selectedAcc *models.Account
+		if accountArg != "" {
+			var rErr error
+			selectedAcc, rErr = resolveAccountByArg(context.Background(), db, accountArg)
+			if rErr != nil {
+				return rErr
 			}
-		}
-		selectedAcc, err := SelectAccount(accounts, "Select account for this repository:", defaultIdx)
-		if err != nil {
-			if IsInterrupt(err) {
-				fmt.Println("\n  Cancelled.")
-				return nil
+		} else if yesFlag {
+			for i := range accounts {
+				if accounts[i].IsDefault {
+					selectedAcc = &accounts[i]
+					break
+				}
 			}
-			return err
+			if selectedAcc == nil {
+				selectedAcc = &accounts[0]
+			}
+		} else {
+			defaultIdx := 0
+			for i, acc := range accounts {
+				if acc.IsDefault {
+					defaultIdx = i
+					break
+				}
+			}
+			selectedAcc, err = SelectAccount(accounts, "Select account for this repository:", defaultIdx)
+			if err != nil {
+				if IsInterrupt(err) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return err
+			}
 		}
 
 		fmt.Printf("\n  Initializing '%s' with %s (%s)...\n", targetPath, selectedAcc.Name, selectedAcc.AuthorName())
@@ -101,5 +133,7 @@ Examples:
 }
 
 func init() {
+	initCmd.Flags().StringP("account", "a", "", "Account profile name or email to bind")
+	initCmd.Flags().BoolP("yes", "y", false, "Skip prompts and use default account / given folder")
 	RootCmd.AddCommand(initCmd)
 }

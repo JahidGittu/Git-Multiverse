@@ -575,6 +575,12 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       const acc = previewState.accounts.find((a) => a.id === id);
       return { accountId: id, hasToken: Boolean(acc?.has_token), masked: acc?.has_token ? 'ghp_••••9x2z' : '' } as T;
     }
+    case 'ImportGHTokenForAccount': {
+      const id = String(args[0]);
+      const acc = previewState.accounts.find((a) => a.id === id);
+      if (acc) acc.has_token = true;
+      return { accountId: id, hasToken: true, masked: 'gho_••••ghcli' } as T;
+    }
     case 'DeleteAccount':
     case 'RemoveAccountCompletely': {
       const id = String(args[0]);
@@ -603,6 +609,12 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       };
       previewState.sshKeys.push(k);
       return k as T;
+    }
+    case 'DeleteSSHKey': {
+      const id = String(args[0]);
+      const idx = previewState.sshKeys.findIndex((k) => k.id === id);
+      if (idx >= 0) previewState.sshKeys.splice(idx, 1);
+      return undefined as T;
     }
     case 'GetPatterns':
       return [...previewState.patterns] as T;
@@ -820,6 +832,8 @@ export const deleteAccount = (id: string) => callGo<void>('DeleteAccount', id);
 export const setDefaultAccount = (id: string) => callGo<void>('SetDefaultAccount', id);
 export const storeAccountCredential = (accountID: string, token: string, tokenType = 'pat') =>
   callGo<string>('StoreAccountCredential', accountID, token, tokenType);
+export const importGHTokenForAccount = (accountID: string) =>
+  callGo<CredentialStatusInfo>('ImportGHTokenForAccount', accountID);
 export const deleteAccountCredential = (accountID: string) => callGo<void>('DeleteAccountCredential', accountID);
 export const getAccountCredentialStatus = (accountID: string) =>
   callGo<CredentialStatusInfo>('GetAccountCredentialStatus', accountID);

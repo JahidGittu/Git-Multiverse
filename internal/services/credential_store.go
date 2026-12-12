@@ -14,10 +14,40 @@ import (
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// GetOrCreateDeviceMasterKey loads or provisions a 256-bit local master key in
+// ~/.config/gitmultiverse/.master_key (or GITMULTIVERSE_MASTER_KEY if set).
+func GetOrCreateDeviceMasterKey() (string, error) {
+	return getOrCreateDeviceMasterKey()
+}
+
+// DecryptSSHPrivateKey decrypts a stored SSH private key using the device master key first,
+// falling back cleanly to legacy user-ID-derived encryption if needed.
+func DecryptSSHPrivateKey(encrypted, legacyUserID string) (string, error) {
+	if encrypted == "" || encrypted == "imported-public-only" {
+		return "", nil
+	}
+	if mk, err := getOrCreateDeviceMasterKey(); err == nil {
+		if enc, eErr := NewEncryptionService(mk); eErr == nil {
+			if plain, dErr := enc.Decrypt(encrypted); dErr == nil {
+				return plain, nil
+			}
+		}
+	}
+	if legacyUserID != "" {
+		if enc, eErr := NewEncryptionService(legacyUserID); eErr == nil {
+			if plain, dErr := enc.Decrypt(encrypted); dErr == nil {
+				return plain, nil
+			}
+		}
+	}
+	return "", errors.New("failed to decrypt SSH private key with device master key")
+}
 
 // getOrCreateDeviceMasterKey loads or provisions a 256-bit local master key in
 // ~/.config/gitmultiverse/.master_key (or GITMULTIVERSE_MASTER_KEY if set).
@@ -39,6 +69,9 @@ func getOrCreateDeviceMasterKey() (string, error) {
 		if len(key) >= 32 {
 			return key, nil
 		}
+		return "", fmt.Errorf("device master key at %s appears corrupted; refusing to overwrite existing vault key", keyPath)
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("read device master key: %w", err)
 	}
 
 	raw := make([]byte, 32)
@@ -197,9 +230,64 @@ func hostToProvider(host string) string {
 		return models.ProviderGitLab
 	case h == "bitbucket.org" || strings.Contains(h, "bitbucket"):
 		return models.ProviderBitbucket
+	case strings.Contains(h, "gitea") || strings.Contains(h, "gogs"):
+		return models.ProviderGitea
 	default:
 		return h
 	}
+}
+
+func accountMatchesHostProvider(accProvider, hostProvider string) bool {
+	if hostProvider == "" || accProvider == "" {
+		return true
+	}
+	if strings.EqualFold(accProvider, hostProvider) || strings.EqualFold(accProvider, models.ProviderCustom) {
+		return true
+	}
+	return strings.EqualFold(hostToProvider(accProvider), hostProvider)
+}
+
+// ImportGHTokenForAccount fetches an active HTTPS token from GitHub CLI (`gh`) for a user if signed in.
+func ImportGHTokenForAccount(username string) (string, error) {
+	args := []string{"auth", "token"}
+	if strings.TrimSpace(username) != "" {
+		args = append(args, "--user", strings.TrimSpace(username))
+	}
+	out, err := HiddenCmd("gh", args...).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("GitHub CLI token unavailable: %s", msg)
+	}
+	tok := strings.TrimSpace(string(out))
+	if tok == "" {
+		return "", errors.New("GitHub CLI returned an empty token")
+	}
+	return tok, nil
+}
+
+func getPrimaryOrAnyRemoteURL(dir string) string {
+	if u := readGitConfigValue(dir, "remote.origin.url"); u != "" {
+		return u
+	}
+	args := []string{}
+	if dir != "" {
+		args = append(args, "-C", dir)
+	}
+	args = append(args, "config", "--get-regexp", `^remote\.[^.]+\.url$`)
+	out, err := HiddenCmd("git", args...).Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] != "" {
+			return fields[1]
+		}
+	}
+	return ""
 }
 
 func readGitConfigValue(dir, key string) string {
@@ -262,7 +350,7 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		return uname, secret, acc, true, nil
 	}
 
-	// 1. Explicit repo binding via credential.namespace or gitmultiverse.account
+	// 1. Explicit repo binding via credential.namespace or gitmultiverse.account (fail closed — never fall back to another account!)
 	namespace := readGitConfigValue(repoDir, "credential.namespace")
 	if namespace == "" {
 		namespace = readGitConfigValue(repoDir, "gitmultiverse.account")
@@ -275,9 +363,12 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 				strings.EqualFold(a.Username, nsLower) ||
 				strings.EqualFold(a.Email, nsLower) ||
 				strings.EqualFold(a.ID.String(), nsLower) {
-				if u, s, acc, ok, _ := tryReturn(a); ok {
+				if u, s, acc, ok, err := tryReturn(a); ok {
 					return u, s, acc, nil
+				} else if err != nil {
+					return "", "", a, fmt.Errorf("failed to decrypt saved token for bound account '%s': %w", a.Name, err)
 				}
+				return "", "", a, fmt.Errorf("repo is bound to '%s', which has no saved token yet (add PAT or switch remote to SSH)", a.Name)
 			}
 		}
 	}
@@ -289,22 +380,23 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		for i := range accounts {
 			a := &accounts[i]
 			if (strings.EqualFold(a.Username, cfgUser) || strings.EqualFold(a.Name, cfgUser) || strings.EqualFold(a.Email, cfgUser)) &&
-				(provider == "" || strings.EqualFold(a.Provider, provider)) {
+				accountMatchesHostProvider(a.Provider, provider) {
 				if u, s, acc, ok, _ := tryReturn(a); ok {
 					return u, s, acc, nil
 				}
+				return "", "", a, fmt.Errorf("configured credential.username '%s' matched account '%s' with no saved token", cfgUser, a.Name)
 			}
 		}
 	}
 
-	// 3. Pattern detection from URL (and remote.origin.url if urlPath is empty)
+	// 3. Pattern detection from URL (and remote URL if urlPath is empty)
 	targetURL := ""
 	if host != "" {
 		trimmedPath := strings.TrimPrefix(urlPath, "/")
 		if trimmedPath != "" {
 			targetURL = fmt.Sprintf("https://%s/%s", host, trimmedPath)
 		} else {
-			targetURL = readGitConfigValue(repoDir, "remote.origin.url")
+			targetURL = getPrimaryOrAnyRemoteURL(repoDir)
 		}
 	}
 	if targetURL != "" {
@@ -317,6 +409,19 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 			if u, s, acc, ok, _ := tryReturn(res.Account); ok {
 				return u, s, acc, nil
 			}
+			// Also check direct owner match against account username/name
+			parsed := pkgGit.ParseURL(targetURL)
+			if parsed.Owner != "" {
+				for i := range accounts {
+					a := &accounts[i]
+					if (strings.EqualFold(a.Username, parsed.Owner) || strings.EqualFold(a.Name, parsed.Owner)) &&
+						accountMatchesHostProvider(a.Provider, provider) {
+						if u, s, acc, ok, _ := tryReturn(a); ok {
+							return u, s, acc, nil
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -325,7 +430,7 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 	if cfgEmail != "" {
 		for i := range accounts {
 			a := &accounts[i]
-			if strings.EqualFold(a.Email, cfgEmail) && (provider == "" || strings.EqualFold(a.Provider, provider)) {
+			if strings.EqualFold(a.Email, cfgEmail) && accountMatchesHostProvider(a.Provider, provider) {
 				if u, s, acc, ok, _ := tryReturn(a); ok {
 					return u, s, acc, nil
 				}
@@ -337,7 +442,7 @@ func ResolveCredentialForURL(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 	var tokenCandidates []*models.Account
 	for i := range accounts {
 		a := &accounts[i]
-		if (provider == "" || strings.EqualFold(a.Provider, provider)) && hasToken[a.ID] {
+		if accountMatchesHostProvider(a.Provider, provider) && hasToken[a.ID] {
 			tokenCandidates = append(tokenCandidates, a)
 		}
 	}
@@ -378,26 +483,39 @@ func ParseGitCredentialStream(r io.Reader) (map[string]string, error) {
 	return attrs, nil
 }
 
-// FormatGitCredentialStream serializes key=value pairs in Git credential helper wire format.
+// FormatGitCredentialStream serializes key=value pairs in Git credential helper wire format,
+// sanitizing CR/LF/NUL characters to prevent credential directive injection.
 func FormatGitCredentialStream(attrs map[string]string) string {
+	sanitize := func(s string) string {
+		s = strings.ReplaceAll(s, "\r", "")
+		s = strings.ReplaceAll(s, "\n", "")
+		s = strings.ReplaceAll(s, "\x00", "")
+		return s
+	}
 	order := []string{"protocol", "host", "path", "username", "password"}
 	var b strings.Builder
 	seen := make(map[string]bool)
 	for _, k := range order {
-		if v, ok := attrs[k]; ok && v != "" {
-			b.WriteString(k)
-			b.WriteByte('=')
-			b.WriteString(v)
-			b.WriteByte('\n')
-			seen[k] = true
+		if v, ok := attrs[k]; ok {
+			sv := sanitize(v)
+			if sv != "" {
+				b.WriteString(sanitize(k))
+				b.WriteByte('=')
+				b.WriteString(sv)
+				b.WriteByte('\n')
+				seen[k] = true
+			}
 		}
 	}
 	for k, v := range attrs {
-		if !seen[k] && v != "" {
-			b.WriteString(k)
-			b.WriteByte('=')
-			b.WriteString(v)
-			b.WriteByte('\n')
+		if !seen[k] {
+			sv := sanitize(v)
+			if sv != "" {
+				b.WriteString(sanitize(k))
+				b.WriteByte('=')
+				b.WriteString(sv)
+				b.WriteByte('\n')
+			}
 		}
 	}
 	return b.String()

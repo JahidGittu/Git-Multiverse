@@ -257,9 +257,33 @@ func checkSSHKeyPermissions() Diagnostic {
 func checkGitCredentialHelper() Diagnostic {
 	d := Diagnostic{Name: "git-credential-helper", Severity: "warning", CanAutoFix: true}
 	out, err := HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output()
-	helperVal := strings.TrimSpace(string(out))
+	rawLines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
 
-	if strings.Contains(helperVal, "gitm credential") {
+	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
+	hasSystemHelper := strings.TrimSpace(string(sysOut)) != ""
+
+	hasGitm := false
+	hasResetBeforeGitm := false
+	for _, h := range rawLines {
+		trimmed := strings.TrimSpace(h)
+		if trimmed == "" && !hasGitm {
+			hasResetBeforeGitm = true
+		}
+		if strings.Contains(trimmed, "gitm credential") {
+			hasGitm = true
+			break
+		}
+	}
+
+	if hasGitm {
+		if hasSystemHelper && !hasResetBeforeGitm {
+			d.Status = "warn"
+			d.Message = "System Git Credential Manager runs before gitm unless empty helper reset is set (click Auto-Fix)"
+			return d
+		}
 		httpPathOut, _ := HiddenCmd("git", "config", "--global", "credential.useHttpPath").Output()
 		if strings.TrimSpace(string(httpPathOut)) != "true" {
 			d.Status = "warn"
@@ -271,6 +295,7 @@ func checkGitCredentialHelper() Diagnostic {
 		return d
 	}
 
+	helperVal := strings.TrimSpace(string(out))
 	if err != nil || helperVal == "" {
 		d.Status = "warn"
 		d.Message = "Separate push logins are not turned on yet (HTTPS pushes across multiple accounts may be blocked)"
@@ -329,12 +354,13 @@ func fixCLIInPath() error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("add %s to your shell PATH (e.g. ~/.bashrc or ~/.zshrc)", binDir)
 	}
-	script := `$target = $env:GITM_ADD_PATH; $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); if ([string]::IsNullOrEmpty($cur)) { [Environment]::SetEnvironmentVariable('Path', $target, 'User') } elseif ($cur -split ';' -notcontains $target) { [Environment]::SetEnvironmentVariable('Path', "$target;$cur", 'User') }`
+	script := `$target = $env:GITM_ADD_PATH; $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); if ([string]::IsNullOrEmpty($cur)) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', $target, [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($cur -split ';' -notcontains $target) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', "$target;$cur", [Microsoft.Win32.RegistryValueKind]::ExpandString) }`
 	cmd := HiddenCmd("powershell", "-NoProfile", "-Command", script)
 	cmd.Env = append(os.Environ(), "GITM_ADD_PATH="+binDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to update User PATH: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
+	_ = os.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return nil
 }
 
@@ -384,9 +410,13 @@ func fixSSHKeyPermissions() error {
 }
 
 func fixGitCredentialHelper() error {
-	// Reset global helper list cleanly to fallback-empty then gitm credential, keeping GCM only if explicitly desired?
-	// Using `--replace-all` or adding `!gitm credential` at highest precedence so GitMultiverse resolves scoped accounts first.
-	if out, err := HiddenCmd("git", "config", "--global", "--replace-all", "credential.helper", "!gitm credential").CombinedOutput(); err != nil {
+	// Reset system credential.helper chain first with empty string ("") so system GCM (e.g. C:\Program Files\Git\etc\gitconfig manager)
+	// never preempts !gitm credential on Windows, then attach !gitm credential and enable per-repo useHttpPath.
+	_ = HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper").Run()
+	if out, err := HiddenCmd("git", "config", "--global", "--add", "credential.helper", "").CombinedOutput(); err != nil {
+		return fmt.Errorf("reset credential.helper: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	if out, err := HiddenCmd("git", "config", "--global", "--add", "credential.helper", "!gitm credential").CombinedOutput(); err != nil {
 		return fmt.Errorf("set credential.helper: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	if out, err := HiddenCmd("git", "config", "--global", "credential.useHttpPath", "true").CombinedOutput(); err != nil {
