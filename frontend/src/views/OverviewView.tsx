@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CheckCircle2,
   FolderGit2,
+  FolderOpen,
   FolderPlus,
   GitCommitHorizontal,
   GitFork,
@@ -24,6 +25,7 @@ import {
   analyzeError,
   applyRescueFix,
   installHook,
+  openInFileExplorer,
   removeHook,
 } from '../api';
 import type {
@@ -699,6 +701,17 @@ export default function OverviewView({
                         {isFixing ? 'Fixing...' : repo.fixLabel || 'Fix Issue'}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openInFileExplorer(repo.path).catch((err) => toast(String(err), 'error'))
+                      }
+                      className="btn-secondary py-1 px-2 text-[11px]"
+                      title={`Open ${name} in File Explorer`}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">Explorer</span>
+                    </button>
                     <button
                       onClick={() => onInspectRepo(repo.path)}
                       className="btn-secondary py-1 text-[11px]"

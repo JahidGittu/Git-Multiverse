@@ -25,6 +25,7 @@ import {
   fixMismatchedCommits,
   installHook,
   listCommits,
+  openInFileExplorer,
   reauthorCommit,
   removeHook,
   rewordCommit,
@@ -305,9 +306,22 @@ export default function WorkspaceView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {effectiveRepo && (
+            <button
+              type="button"
+              onClick={() =>
+                openInFileExplorer(effectiveRepo).catch((err) => toast(String(err), 'error'))
+              }
+              className="btn-secondary"
+              title="Open folder in File Explorer"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              File Explorer
+            </button>
+          )}
           <button onClick={onBrowseRepo} className="btn-secondary">
             <FolderOpen className="w-3.5 h-3.5" />
-            Open Project
+            Switch Folder
           </button>
           <button onClick={onRefresh} disabled={loading} className="btn-secondary px-2.5" title="Re-inspect repository">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

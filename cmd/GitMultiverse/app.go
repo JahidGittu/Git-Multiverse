@@ -167,6 +167,34 @@ func (a *App) OpenExternalURL(url string) {
 	}
 }
 
+// OpenInFileExplorer opens the specified directory in the OS native file manager
+// (Windows Explorer, macOS Finder, or Linux xdg-open).
+func (a *App) OpenInFileExplorer(folderPath string) error {
+	trimmed := strings.TrimSpace(folderPath)
+	if trimmed == "" {
+		return fmt.Errorf("folder path is empty")
+	}
+	clean := filepath.Clean(trimmed)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return fmt.Errorf("folder does not exist: %w", err)
+	}
+	if !info.IsDir() {
+		clean = filepath.Dir(clean)
+	}
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer.exe", clean)
+	case "darwin":
+		cmd = exec.Command("open", clean)
+	default:
+		cmd = exec.Command("xdg-open", clean)
+	}
+	return cmd.Start()
+}
+
 // --- Shared Response Types ---
 
 type DashboardStats struct {

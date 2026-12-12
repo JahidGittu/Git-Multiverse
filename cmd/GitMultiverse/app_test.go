@@ -193,3 +193,16 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 		t.Fatalf("expected persisted layout/tab/subtab, got %+v", loaded)
 	}
 }
+
+func TestOpenInFileExplorer_Validation(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "workbench")
+
+	if err := app.OpenInFileExplorer("   "); err == nil {
+		t.Fatalf("expected error for empty path")
+	}
+
+	missing := filepath.Join(tmpHome, "does-not-exist")
+	if err := app.OpenInFileExplorer(missing); err == nil {
+		t.Fatalf("expected error for missing path %s", missing)
+	}
+}

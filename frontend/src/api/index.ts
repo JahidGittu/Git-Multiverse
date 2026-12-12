@@ -325,6 +325,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'OpenExternalURL':
       window.open(String(args[0] || 'https://github.com'), '_blank', 'noopener');
       return undefined as T;
+    case 'OpenInFileExplorer':
+      return undefined as T;
     case 'ShouldShowInstaller':
       return false as T;
     case 'GetBootMode': {
@@ -772,6 +774,8 @@ export const selectFile = (title = 'Select File', pattern = '') => callGo<string
 export const saveFileDialog = (title = 'Save File', defaultFilename = 'gitmultiverse-backup.json') =>
   callGo<string>('SaveFileDialog', title, defaultFilename);
 export const openExternalURL = (url: string) => callGo<void>('OpenExternalURL', url);
+export const openInFileExplorer = (folderPath: string) =>
+  callGo<void>('OpenInFileExplorer', folderPath);
 
 // Dashboard & Installer
 export const getDashboardStats = () => callGo<DashboardStats>('GetDashboardStats');
