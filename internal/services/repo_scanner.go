@@ -131,10 +131,6 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 	return results, nil
 }
 
-func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
-	return scanSingleRepoWithSystem(repoPath, accounts, hasSystemCredentialHelper())
-}
-
 func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHasHelper bool) RepoScanResult {
 	result := RepoScanResult{
 		Path:   repoPath,
