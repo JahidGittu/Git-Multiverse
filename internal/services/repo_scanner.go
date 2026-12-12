@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
@@ -44,7 +45,7 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		rootPath = home
 	}
 
-	results := []RepoScanResult{}
+	var repoPaths []string
 	maxDepth := 4
 
 	var accounts []models.Account
@@ -91,9 +92,7 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		}
 
 		if d.Name() == ".git" {
-			repoPath := filepath.Dir(path)
-			result := scanSingleRepo(repoPath, accounts)
-			results = append(results, result)
+			repoPaths = append(repoPaths, filepath.Dir(path))
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -102,10 +101,41 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 		return nil
 	})
 
+	if len(repoPaths) == 0 {
+		return []RepoScanResult{}, nil
+	}
+
+	sysHasHelper := hasSystemCredentialHelper()
+	results := make([]RepoScanResult, len(repoPaths))
+	workers := 8
+	if len(repoPaths) < workers {
+		workers = len(repoPaths)
+	}
+	jobs := make(chan int, len(repoPaths))
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				results[idx] = scanSingleRepoWithSystem(repoPaths[idx], accounts, sysHasHelper)
+			}
+		}()
+	}
+	for i := range repoPaths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
 	return results, nil
 }
 
 func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
+	return scanSingleRepoWithSystem(repoPath, accounts, hasSystemCredentialHelper())
+}
+
+func scanSingleRepoWithSystem(repoPath string, accounts []models.Account, sysHasHelper bool) RepoScanResult {
 	result := RepoScanResult{
 		Path:   repoPath,
 		Status: "ok",
@@ -177,7 +207,7 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		ignoreWrongFolder = readGitConfigValue(repoPath, "gitmultiverse.ignoreWrongFolder")
 	}
 
-	credIsolated := isCredentialHelperChainIsolated(credHelpers)
+	credIsolated := isCredentialHelperChainIsolatedWithSystem(credHelpers, sysHasHelper)
 	lowerRemote := strings.ToLower(strings.TrimSpace(result.RemoteURL))
 	isHTTPSRemote := strings.HasPrefix(lowerRemote, "https://") || strings.HasPrefix(lowerRemote, "http://")
 	parsedRemote := pkgGit.ParseURL(result.RemoteURL)
@@ -309,9 +339,9 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 		result.Status = "https-403-risk"
 		result.HasIssue = true
 		result.IssueTag = "Shared Login"
-		result.IssueReason = "Shared Windows login across accounts may block pushes"
+		result.IssueReason = "Shared Windows login across accounts may block pushes (enables separate logins PC-wide)"
 		result.FixID = "enable-gitm-credential"
-		result.FixLabel = "Fix Push Login"
+		result.FixLabel = "Turn On Separate Logins"
 	case isSSHRemote && !sshIsolated && len(accounts) > 1 && matchedAccount != nil && matchedAccount.SSHKeyID != nil:
 		result.Status = "ssh-403-risk"
 		result.HasIssue = true
@@ -330,7 +360,16 @@ func scanSingleRepo(repoPath string, accounts []models.Account) RepoScanResult {
 	return result
 }
 
+func hasSystemCredentialHelper() bool {
+	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
+	return strings.TrimSpace(string(sysOut)) != ""
+}
+
 func isCredentialHelperChainIsolated(helpers []string) bool {
+	return isCredentialHelperChainIsolatedWithSystem(helpers, hasSystemCredentialHelper())
+}
+
+func isCredentialHelperChainIsolatedWithSystem(helpers []string, sysHasHelper bool) bool {
 	hasGitm := false
 	hasResetBeforeGitm := false
 	for _, h := range helpers {
@@ -346,8 +385,7 @@ func isCredentialHelperChainIsolated(helpers []string) bool {
 	if !hasGitm {
 		return false
 	}
-	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
-	if strings.TrimSpace(string(sysOut)) != "" {
+	if sysHasHelper {
 		return hasResetBeforeGitm
 	}
 	return true

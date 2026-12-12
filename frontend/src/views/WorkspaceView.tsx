@@ -225,20 +225,25 @@ export default function WorkspaceView({
   const handleToggleRepoOrGlobalHook = async () => {
     setHookBusy(true);
     try {
+      let msg = '';
+      let kind: 'success' | 'info' = 'success';
       if (repoHookOn) {
         await removeHook('local', effectiveRepo);
-        toast('Removed repo pre-commit hook', 'info');
+        msg = 'Removed repo pre-commit hook';
+        kind = 'info';
       } else if (effectiveRepo && inspection?.isGitRepo) {
         await installHook('local', effectiveRepo);
-        toast('Installed repo Pre-Commit Identity Guard', 'success');
+        msg = 'Installed repo Pre-Commit Identity Guard';
       } else if (globalHookOn) {
         await removeHook('global', '');
-        toast('Disabled global pre-commit hook', 'info');
+        msg = 'Disabled global pre-commit hook';
+        kind = 'info';
       } else {
         await installHook('global', '');
-        toast('Enabled Global Pre-Commit Identity Guard', 'success');
+        msg = 'Enabled Global Pre-Commit Identity Guard';
       }
-      onRefresh();
+      await Promise.resolve(onRefresh());
+      toast(msg, kind);
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -261,8 +266,8 @@ export default function WorkspaceView({
         targetFixEmail,
         25
       );
-      toast(`Fixed author on ${n} unpushed commit(s)`, 'success');
       await loadCommits(effectiveRepo);
+      toast(`Fixed author on ${n} unpushed commit(s)`, 'success');
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -524,10 +529,11 @@ export default function WorkspaceView({
                       forceHelper: 'true',
                     });
                   }}
+                  title="Turns on Separate Push Logins globally in Git so every HTTPS project uses its own account login"
                   className="btn-primary"
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                  Fix Push Login
+                  Turn On Separate Logins
                 </button>
               )}
               <button

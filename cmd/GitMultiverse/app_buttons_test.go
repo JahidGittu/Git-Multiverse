@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -330,5 +331,59 @@ func TestAppAllButtonRPCs_EndToEnd(t *testing.T) {
 	}
 	if err := app.RemoveHook("global", ""); err != nil {
 		t.Fatalf("RemoveHook global cleanup failed: %v", err)
+	}
+}
+
+func TestScanRepositories_ConcurrentOrderAndLabel(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "workbench")
+	if err := os.WriteFile(filepath.Join(tmpHome, ".gitconfig"), []byte("[user]\n\tname = JahidGittu\n\temail = jahid.hossen.me@gmail.com\n"), 0644); err != nil {
+		t.Fatalf("write .gitconfig: %v", err)
+	}
+	if _, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "JahidGittu",
+		Email:       "jahid.hossen.me@gmail.com",
+		Username:    "JahidGittu",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypePersonal,
+		IsDefault:   true,
+	}); err != nil {
+		t.Fatalf("CreateAccount 1: %v", err)
+	}
+	if _, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "PTTABD",
+		Email:       "pttabd@example.com",
+		Username:    "PTTABD",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypeWork,
+	}); err != nil {
+		t.Fatalf("CreateAccount 2: %v", err)
+	}
+
+	scanRoot := filepath.Join(tmpHome, "Workspace10")
+	for i := 0; i < 10; i++ {
+		dir := filepath.Join(scanRoot, fmt.Sprintf("repo-%02d", i))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		runGitTest(t, dir, "init")
+		runGitTest(t, dir, "config", "user.email", "jahid.hossen.me@gmail.com")
+		runGitTest(t, dir, "remote", "add", "origin", fmt.Sprintf("https://github.com/JahidGittu/proj-%02d.git", i))
+	}
+
+	scanned, err := app.ScanRepositories(scanRoot)
+	if err != nil {
+		t.Fatalf("ScanRepositories failed: %v", err)
+	}
+	if len(scanned) != 10 {
+		t.Fatalf("expected 10 repos, got %d", len(scanned))
+	}
+	for i, r := range scanned {
+		wantSuffix := fmt.Sprintf("repo-%02d", i)
+		if filepath.Base(r.Path) != wantSuffix {
+			t.Fatalf("index %d order mismatch: expected %s, got %s", i, wantSuffix, r.Path)
+		}
+		if r.Status == "https-403-risk" && r.FixLabel != "Turn On Separate Logins" {
+			t.Fatalf("expected updated FixLabel 'Turn On Separate Logins', got %q", r.FixLabel)
+		}
 	}
 }

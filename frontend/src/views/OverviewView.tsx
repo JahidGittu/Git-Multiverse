@@ -139,9 +139,8 @@ export default function OverviewView({
     try {
       const target = activeRepoPath || repos[0]?.path || '';
       const res = await applyRescueFix(target, 'enable-gitm-credential', { clearCached: 'true' });
+      await Promise.all([onRefreshAll(), onScanRepos()]);
       toast(res.summary || 'Enabled isolated push authentication (!gitm credential)', 'success');
-      await onRefreshAll();
-      await onScanRepos();
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -152,14 +151,17 @@ export default function OverviewView({
   const handleToggleGlobalHook = async () => {
     setBusyAction('toggle-hook');
     try {
-      if (globalHookOn) {
+      const turningOff = globalHookOn;
+      if (turningOff) {
         await removeHook('global', '');
-        toast('Disabled global pre-commit identity guard', 'info');
       } else {
         await installHook('global', '');
-        toast('Enabled global pre-commit identity guard', 'success');
       }
       await onRefreshAll();
+      toast(
+        turningOff ? 'Disabled global pre-commit identity guard' : 'Enabled global pre-commit identity guard',
+        turningOff ? 'info' : 'success'
+      );
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -185,9 +187,8 @@ export default function OverviewView({
         params.clearCached = 'true';
       }
       const res = await applyRescueFix(repo.path, fixId, params);
+      await Promise.all([onRefreshAll(), onScanRepos()]);
       toast(res.summary || `Updated ${repo.path.split(/[\\/]/).pop()}`, 'success');
-      await onRefreshAll();
-      await onScanRepos();
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -212,6 +213,7 @@ export default function OverviewView({
           if (!firstErr) firstErr = String(err);
         }
       }
+      await Promise.all([onRefreshAll(), onScanRepos()]);
       if (fixed > 0 && !firstErr) {
         toast(`Bound ${fixed} repository(s) to ${selectedAccountObj.name} <${selectedAccountObj.email}>`, 'success');
       } else if (fixed > 0) {
@@ -219,8 +221,6 @@ export default function OverviewView({
       } else if (firstErr) {
         toast(firstErr, 'error');
       }
-      await onRefreshAll();
-      await onScanRepos();
     } finally {
       setBusyAction(null);
     }
@@ -248,12 +248,11 @@ export default function OverviewView({
     try {
       const target = diagnosis?.repoPath || rescueRepo || activeRepoPath || '';
       const res = await applyRescueFix(target, fixId, params);
-      toast(res.summary || `Applied ${fixId}`, 'success');
       if (res.updatedInspection) {
         setDiagnosis(res.updatedInspection);
       }
-      await onRefreshAll();
-      await onScanRepos();
+      await Promise.all([onRefreshAll(), onScanRepos()]);
+      toast(res.summary || `Applied ${fixId}`, 'success');
     } catch (err) {
       toast(String(err), 'error');
     } finally {

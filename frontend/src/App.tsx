@@ -449,16 +449,18 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     setImportingFromPC(true);
     try {
       const n = await importGitAccounts();
+      addLog('import', `Auto-import scanned PC: ${n} new profile(s)`, n > 0 ? 'ok' : 'info');
+      await Promise.all([
+        refreshAll(),
+        activeRepoPath ? inspectRepo(activeRepoPath) : Promise.resolve(),
+        scanRepos(),
+      ]);
       toast(
         n > 0
           ? `Imported ${n} Git identity(s) from your PC.`
           : 'All discovered Git identities are already in your vault.',
         n > 0 ? 'success' : 'info'
       );
-      addLog('import', `Auto-import scanned PC: ${n} new profile(s)`, n > 0 ? 'ok' : 'info');
-      await refreshAll();
-      if (activeRepoPath) await inspectRepo(activeRepoPath);
-      await scanRepos();
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -470,11 +472,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     const resolvedScope = scope === 'local' && !activeRepoPath ? 'global' : scope;
     try {
       const res = await switchProfile(accountName, resolvedScope, activeRepoPath);
-      toast(`Switched (${res.scope}) to ${res.account} <${res.email}>`, 'success');
       addLog('switch', `Switched ${res.scope} -> ${res.account} <${res.email}>`, 'ok');
-      await refreshAll();
-      if (activeRepoPath) await inspectRepo(activeRepoPath);
-      await scanRepos();
+      await Promise.all([
+        refreshAll(),
+        activeRepoPath ? inspectRepo(activeRepoPath) : Promise.resolve(),
+        scanRepos(),
+      ]);
+      toast(`Switched (${res.scope}) to ${res.account} <${res.email}>`, 'success');
     } catch (err) {
       toast(String(err), 'error');
     }
@@ -493,14 +497,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const handleApplyFix = async (fixID: string, params: Record<string, string> = {}) => {
     try {
       const res = await applyRescueFix(activeRepoPath, fixID, params);
-      toast(res.summary || `Applied ${fixID}`, 'success');
       (res.actionsTaken || []).forEach((a) => addLog('rescue', a, 'ok'));
       if (res.updatedInspection) {
         setInspection(res.updatedInspection);
         if (res.updatedInspection.repoPath) setActiveRepoPath(res.updatedInspection.repoPath);
       }
-      await refreshAll();
-      await scanRepos();
+      await Promise.all([refreshAll(), scanRepos()]);
+      toast(res.summary || `Applied ${fixID}`, 'success');
     } catch (err) {
       toast(String(err), 'error');
       addLog('rescue', String(err), 'err');
@@ -511,9 +514,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     try {
       const updated = await unsetRepoConfig(activeRepoPath, scope, key);
       setInspection(updated);
+      await Promise.all([refreshAll(), scanRepos()]);
       toast(`Unset ${scope} ${key}`, 'success');
-      await refreshAll();
-      await scanRepos();
     } catch (err) {
       toast(String(err), 'error');
     }
@@ -976,7 +978,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   showInstaller={showInstaller}
                   onNavigate={setPage}
                   onBrowseRepo={handleBrowseRepo}
-                  onRefresh={() => inspectRepo(activeRepoPath)}
+                  onRefresh={async () => {
+                    await Promise.all([
+                      inspectRepo(activeRepoPath),
+                      refreshAll(),
+                      scanRepos(),
+                    ]);
+                  }}
                   onSwitchProfile={handleSwitchProfile}
                   onAnalyzeError={handleAnalyzeError}
                   onApplyFix={handleApplyFix}
