@@ -161,7 +161,6 @@ export default function WorkspaceView({
       credHelpers.some((h) => h.includes('gitm credential')) ||
       remotes.some((r) => r.authMechanism === 'ssh-identities-only')
   );
-  const hasAnyToken = accounts.some((a) => a.has_token);
 
   const globalHookOn = Boolean(inspection?.globalHookInstalled || stats?.globalHookInstalled);
   const repoHookOn = Boolean(inspection?.hooksInstalled);
@@ -519,14 +518,10 @@ export default function WorkspaceView({
               {!credIsolated && accounts.length > 0 && activeAcctChoice && (
                 <button
                   onClick={() => {
-                    if (!hasAnyToken) {
-                      toast('Save an access token for your account first in Accounts -> Add Token / Import gh token.', 'warning');
-                      onNavigate('accounts');
-                      return;
-                    }
                     onApplyFix('bind-account-https', {
                       account: activeAcctChoice,
                       clearCached: 'true',
+                      forceHelper: 'true',
                     });
                   }}
                   className="btn-primary"

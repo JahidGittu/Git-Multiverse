@@ -70,15 +70,24 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
     setFixingAll(true);
     try {
       let fixed = 0;
+      const errors: string[] = [];
       for (const item of fixable) {
-        await fixDiagnostic(item.name);
-        fixed += 1;
+        try {
+          await fixDiagnostic(item.name);
+          fixed += 1;
+        } catch (err) {
+          errors.push(`${item.name}: ${String(err)}`);
+        }
       }
-      toast(`Fixed ${fixed} environment item(s)`, 'success');
+      if (errors.length === 0) {
+        toast(`Fixed ${fixed} environment item(s)`, 'success');
+      } else if (fixed > 0) {
+        toast(`Fixed ${fixed} item(s); skipped: ${errors[0]}`, 'warning');
+      } else {
+        toast(errors[0], 'error');
+      }
       await loadAll();
       await onRefresh();
-    } catch (err) {
-      toast(String(err), 'error');
     } finally {
       setFixingAll(false);
     }
@@ -288,8 +297,14 @@ export default function GuardHealthView({ activeRepoPath, onRefresh }: GuardHeal
               try {
                 const out = await saveFileDialog('Save Vault Backup', 'gitmultiverse-backup.gmv2');
                 if (!out) return;
-                const res = await createBackup(out, backupPass, true);
-                toast(`Exported ${res.accountsCount} account(s) -> ${res.path}`, 'success');
+                const includeSecrets = Boolean(backupPass.trim());
+                const res = await createBackup(out, backupPass.trim(), includeSecrets);
+                toast(
+                  includeSecrets
+                    ? `Exported encrypted backup (${res.accountsCount} account(s)) -> ${res.path}`
+                    : `Exported ${res.accountsCount} profile(s) & rules (add a password to also include tokens/SSH keys) -> ${res.path}`,
+                  'success'
+                );
               } catch (e) {
                 toast(String(e), 'error');
               } finally {

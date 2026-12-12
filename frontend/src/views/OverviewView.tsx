@@ -127,17 +127,11 @@ export default function OverviewView({
 
   const credIsolated = Boolean(stats?.credentialHelperActive);
   const globalHookOn = Boolean(stats?.globalHookInstalled);
-  const hasAnyToken = accounts.some((a) => a.has_token);
   const defaultAccount = accounts.find((a) => a.is_default) || accounts[0];
 
   const handleGlobalIsolate = async () => {
     if (accounts.length === 0) {
       toast('Import or add an account first before enabling Separate Push Logins.', 'warning');
-      onNavigate('accounts');
-      return;
-    }
-    if (!hasAnyToken) {
-      toast('Save an access token for at least one account first (Accounts -> Add Token / Import gh token) before enabling Separate Push Logins.', 'warning');
       onNavigate('accounts');
       return;
     }
@@ -175,11 +169,6 @@ export default function OverviewView({
 
   const handleQuickFixRepo = async (repo: RepoScanResult, explicitFixId?: string, explicitAccount?: string) => {
     const fixId = explicitFixId || repo.fixId || 'bind-account-https';
-    if ((fixId === 'enable-gitm-credential' || fixId === 'bind-account-https') && !hasAnyToken) {
-      toast('Save an access token for your account first (Accounts -> Add Token / Import gh token) before enabling Separate Push Logins.', 'warning');
-      onNavigate('accounts');
-      return;
-    }
     setBusyAction(`${repo.path}:${fixId}`);
     try {
       const params: Record<string, string> = {};
@@ -210,19 +199,28 @@ export default function OverviewView({
     if (!selectedAccountObj || accountMismatchRepos.length === 0) return;
     setBusyAction('batch-account');
     let fixed = 0;
+    let firstErr = '';
     try {
       for (const r of accountMismatchRepos) {
-        await applyRescueFix(r.path, 'bind-account-https', {
-          account: selectedAccountObj.name,
-          clearCached: 'true',
-        });
-        fixed++;
+        try {
+          await applyRescueFix(r.path, 'bind-account-https', {
+            account: selectedAccountObj.name,
+            clearCached: 'true',
+          });
+          fixed++;
+        } catch (err) {
+          if (!firstErr) firstErr = String(err);
+        }
       }
-      toast(`Bound ${fixed} repository(s) to ${selectedAccountObj.name} <${selectedAccountObj.email}>`, 'success');
+      if (fixed > 0 && !firstErr) {
+        toast(`Bound ${fixed} repository(s) to ${selectedAccountObj.name} <${selectedAccountObj.email}>`, 'success');
+      } else if (fixed > 0) {
+        toast(`Updated ${fixed}/${accountMismatchRepos.length} repo(s); remaining failed: ${firstErr}`, 'warning');
+      } else if (firstErr) {
+        toast(firstErr, 'error');
+      }
       await onRefreshAll();
       await onScanRepos();
-    } catch (err) {
-      toast(String(err), 'error');
     } finally {
       setBusyAction(null);
     }

@@ -1,0 +1,334 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
+)
+
+func runGitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := services.HiddenCmd("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func TestAppAllButtonRPCs_EndToEnd(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "workbench")
+	t.Setenv("LOCALAPPDATA", tmpHome)
+	t.Setenv("GITM_UI_STATE_FILE", filepath.Join(tmpHome, "ui-state.json"))
+
+	// Write a minimal global gitconfig first
+	if err := os.WriteFile(filepath.Join(tmpHome, ".gitconfig"), []byte("[user]\n\tname = Init User\n\temail = init@example.com\n"), 0644); err != nil {
+		t.Fatalf("write .gitconfig: %v", err)
+	}
+
+	// 1. Accounts CRUD + Single Default Invariant + Duplicate Name Guard (0 PATs initially)
+	jahid, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "JahidGittu",
+		DisplayName: "Jahid Hossen",
+		Email:       "jahid.hossen.me@gmail.com",
+		Username:    "JahidGittu",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypePersonal,
+		IsDefault:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount JahidGittu: %v", err)
+	}
+	if _, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "JahidGittu",
+		Email:       "dup@example.com",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypePersonal,
+	}); err == nil {
+		t.Fatalf("expected duplicate account name error")
+	}
+
+	pttabd, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "PTTABD",
+		DisplayName: "PTTABD Work",
+		Email:       "pttabd@example.com",
+		Username:    "PTTABD",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypeWork,
+		IsDefault:   true, // should atomically replace JahidGittu as single default
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount PTTABD: %v", err)
+	}
+	accs, err := app.GetAccounts()
+	if err != nil || len(accs) != 2 {
+		t.Fatalf("GetAccounts expected 2 accounts, got %d (err=%v)", len(accs), err)
+	}
+	defaultCount := 0
+	for _, a := range accs {
+		if a.IsDefault {
+			defaultCount++
+		}
+	}
+	if defaultCount != 1 {
+		t.Fatalf("expected strictly 1 default account after CreateAccount(IsDefault:true), got %d", defaultCount)
+	}
+
+	// UpdateAccount switching IsDefault back to JahidGittu must unset PTTABD
+	if _, err := app.UpdateAccount(jahid.ID.String(), models.UpdateAccountInput{IsDefault: boolPtr(true)}); err != nil {
+		t.Fatalf("UpdateAccount IsDefault: %v", err)
+	}
+	accs, _ = app.GetAccounts()
+	for _, a := range accs {
+		if a.ID == pttabd.ID && a.IsDefault {
+			t.Fatalf("expected PTTABD.IsDefault=false after UpdateAccount set JahidGittu default")
+		}
+	}
+
+	msjanata, err := app.CreateAccount(models.CreateAccountInput{
+		Name:        "msjanata",
+		DisplayName: "MS Janata",
+		Email:       "janata.ceo@gmail.com",
+		Username:    "msjanata",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypeWork,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount msjanata: %v", err)
+	}
+
+	// 2. Create real git repositories in tmpHome
+	repoRoot := filepath.Join(tmpHome, "Projects", "demo-app")
+	if err := os.MkdirAll(repoRoot, 0755); err != nil {
+		t.Fatalf("mkdir repoRoot: %v", err)
+	}
+	runGitTest(t, repoRoot, "init")
+	runGitTest(t, repoRoot, "config", "user.name", "Your Name")
+	runGitTest(t, repoRoot, "config", "user.email", "your.email@example.com")
+	runGitTest(t, repoRoot, "remote", "add", "origin", "https://github.com/PTTABD/demo-app.git")
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("# Demo\n"), 0644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGitTest(t, repoRoot, "add", "README.md")
+	runGitTest(t, repoRoot, "commit", "-m", "initial commit")
+	runGitTest(t, repoRoot, "commit", "--allow-empty", "-m", "second wrong commit")
+
+	// Subfolder wrong git-init test repo
+	parentProj := filepath.Join(tmpHome, "Practice", "Responsive")
+	subImg := filepath.Join(parentProj, "images")
+	if err := os.MkdirAll(subImg, 0755); err != nil {
+		t.Fatalf("mkdir subImg: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parentProj, "index.html"), []byte("<h1>Hi</h1>\n"), 0644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	runGitTest(t, subImg, "init")
+
+	// 3. Control Center & Rescue buttons WITH ZERO SAVED PATs (critical regression test!)
+	if res, err := app.ApplyRescueFix(repoRoot, "bind-account-https", map[string]string{
+		"account":     "PTTABD",
+		"clearCached": "true",
+	}); err != nil || !res.Success {
+		t.Fatalf("ApplyRescueFix(bind-account-https) with 0 PATs failed: res=%+v err=%v", res, err)
+	}
+	insp, err := app.InspectRepoConfig(repoRoot)
+	if err != nil || insp.ActiveAccount != "PTTABD" {
+		t.Fatalf("expected active account PTTABD after Switch fix, got %q (err=%v)", insp.ActiveAccount, err)
+	}
+
+	if res, err := app.ApplyRescueFix("", "enable-gitm-credential", map[string]string{"clearCached": "true"}); err != nil || !res.Success {
+		t.Fatalf("ApplyRescueFix(enable-gitm-credential) with 0 PATs failed: res=%+v err=%v", res, err)
+	}
+	if _, err := app.ApplyRescueFix(repoRoot, "clear-os-credential", map[string]string{"target": "git:https://nonexistent.invalid"}); err != nil {
+		t.Fatalf("idempotent clear-os-credential should not fail: %v", err)
+	}
+	if res, err := app.ApplyRescueFix(subImg, "move-repo-up", nil); err != nil || !res.Success {
+		t.Fatalf("move-repo-up failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parentProj, ".git")); err != nil {
+		t.Fatalf("expected .git moved up to parentProj: %v", err)
+	}
+	if _, err := app.ApplyRescueFix(repoRoot, "allow-repo-mismatch", map[string]string{"account": "PTTABD"}); err != nil {
+		t.Fatalf("allow-repo-mismatch failed: %v", err)
+	}
+	if _, err := app.AnalyzeError(repoRoot, "remote: Permission to PTTABD/demo-app.git denied to JahidGittu. fatal: unable to access 'https://github.com/PTTABD/demo-app.git/': The requested URL returned error: 403"); err != nil {
+		t.Fatalf("AnalyzeError 403 failed: %v", err)
+	}
+
+	// 4. WorkspaceView buttons: switch local/global/dir, unset, hooks, commit reword/reauthor/bulk
+	if _, err := app.SwitchProfile(msjanata.Name, "local", repoRoot); err != nil {
+		t.Fatalf("SwitchProfile local failed: %v", err)
+	}
+	if _, err := app.SwitchProfile(jahid.Name, "global", ""); err != nil {
+		t.Fatalf("SwitchProfile global failed: %v", err)
+	}
+	if _, err := app.GetStatus(repoRoot); err != nil {
+		t.Fatalf("GetStatus failed: %v", err)
+	}
+	if _, err := app.UnsetRepoConfig(repoRoot, "local", "user.email"); err != nil {
+		t.Fatalf("UnsetRepoConfig failed: %v", err)
+	}
+	if err := app.InstallHook("local", repoRoot); err != nil {
+		t.Fatalf("InstallHook local failed: %v", err)
+	}
+	if hs, err := app.GetHookStatus(repoRoot); err != nil || !hs.RepoInstalled {
+		t.Fatalf("expected local hook installed, got %+v err=%v", hs, err)
+	}
+	if err := app.RemoveHook("local", repoRoot); err != nil {
+		t.Fatalf("RemoveHook local failed: %v", err)
+	}
+	if err := app.InstallHook("global", ""); err != nil {
+		t.Fatalf("InstallHook global failed: %v", err)
+	}
+
+	commits, err := app.ListCommits(repoRoot, 20)
+	if err != nil || len(commits) < 2 {
+		t.Fatalf("ListCommits failed: %d err=%v", len(commits), err)
+	}
+	if err := app.RewordCommit(repoRoot, commits[0].Hash, "updated head message"); err != nil {
+		t.Fatalf("RewordCommit failed: %v", err)
+	}
+	if err := app.ReauthorCommit(repoRoot, commits[0].Hash, "Jahid Hossen", "jahid.hossen.me@gmail.com"); err != nil {
+		t.Fatalf("ReauthorCommit failed: %v", err)
+	}
+	if _, err := app.BulkReauthor(repoRoot, "your.email@example.com", "PTTABD Work", "pttabd@example.com", true); err != nil {
+		t.Fatalf("BulkReauthor failed: %v", err)
+	}
+
+	// 5. Credential Vault & SSH Keys
+	masked, err := app.StoreAccountCredential(jahid.ID.String(), "ghp_ExampleTestToken1234567890abcd", "pat")
+	if err != nil || masked == "" {
+		t.Fatalf("StoreAccountCredential failed: %v", err)
+	}
+	if st, err := app.GetAccountCredentialStatus(jahid.ID.String()); err != nil || !st.HasToken {
+		t.Fatalf("GetAccountCredentialStatus failed: %+v err=%v", st, err)
+	}
+	sshKey, err := app.GenerateSSHKey("id_ed25519_btn_test", "ed25519")
+	if err != nil {
+		t.Fatalf("GenerateSSHKey failed: %v", err)
+	}
+	if keys, err := app.GetSSHKeys(); err != nil || len(keys) == 0 {
+		t.Fatalf("GetSSHKeys failed: %v", err)
+	}
+
+	// 6. Auto-Switch Rules & Patterns
+	pat, err := app.CreatePattern(models.CreatePatternInput{
+		AccountID:   pttabd.ID.String(),
+		PatternType: "org",
+		Pattern:     "pttabd",
+		Priority:    9,
+		IsEnabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePattern failed: %v", err)
+	}
+	if det, err := app.DetectAccount("https://github.com/PTTABD/website.git"); err != nil || det.Account.Name != "PTTABD" {
+		t.Fatalf("DetectAccount failed: %+v err=%v", det, err)
+	}
+	ruleFolder := filepath.Join(tmpHome, "WorkRepos")
+	if err := os.MkdirAll(ruleFolder, 0755); err != nil {
+		t.Fatalf("mkdir ruleFolder: %v", err)
+	}
+	if err := app.AddDirectoryRule(ruleFolder, "PTTABD"); err != nil {
+		t.Fatalf("AddDirectoryRule failed: %v", err)
+	}
+	if rules, err := app.GetDirectoryRules(); err != nil || len(rules) == 0 {
+		t.Fatalf("GetDirectoryRules failed: %v", err)
+	}
+	if err := app.RemoveDirectoryRule(ruleFolder); err != nil {
+		t.Fatalf("RemoveDirectoryRule failed: %v", err)
+	}
+	if err := app.DeletePattern(pat.ID.String()); err != nil {
+		t.Fatalf("DeletePattern failed: %v", err)
+	}
+
+	// 7. Clone & Init Repository (including cloning when Destination Folder is an existing non-empty parent!)
+	bareRemote := filepath.Join(tmpHome, "bare-origin", "myrepo.git")
+	if err := os.MkdirAll(filepath.Dir(bareRemote), 0755); err != nil {
+		t.Fatalf("mkdir bare: %v", err)
+	}
+	runGitTest(t, tmpHome, "init", "--bare", bareRemote)
+	parentCloneContainer := filepath.Join(tmpHome, "ExistingParent")
+	if err := os.MkdirAll(parentCloneContainer, 0755); err != nil {
+		t.Fatalf("mkdir parentCloneContainer: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(parentCloneContainer, "existing-file.txt"), []byte("keep"), 0644)
+	cloneMsg, err := app.CloneRepository("file://"+filepath.ToSlash(bareRemote), parentCloneContainer, "JahidGittu")
+	if err != nil {
+		t.Fatalf("CloneRepository into existing parent failed: %v", err)
+	}
+	if !strings.Contains(cloneMsg, "myrepo") {
+		t.Fatalf("expected clone into parent/myrepo, got %q", cloneMsg)
+	}
+	if _, err := app.GetCloneHistory(); err != nil {
+		t.Fatalf("GetCloneHistory failed: %v", err)
+	}
+	newInitDir := filepath.Join(tmpHome, "Projects", "brand-new-repo")
+	if st, err := app.InitRepository(newInitDir, "JahidGittu"); err != nil || st.Inspection == nil || !st.Inspection.IsGitRepo {
+		t.Fatalf("InitRepository failed: %+v err=%v", st, err)
+	}
+	if _, err := app.InitRepository(tmpHome, "JahidGittu"); err == nil {
+		t.Fatalf("expected InitRepository on $HOME to be rejected")
+	}
+
+	// 8. GuardHealth: Diagnostics + Backup (unencrypted metadata & encrypted secrets) + Restore + Clear App Data
+	if _, err := app.RunDiagnostics(); err != nil {
+		t.Fatalf("RunDiagnostics failed: %v", err)
+	}
+	if err := app.FixDiagnostic("global-git-config"); err != nil {
+		t.Fatalf("FixDiagnostic(global-git-config) failed: %v", err)
+	}
+	backupNoSecrets := filepath.Join(tmpHome, "backup-meta.json")
+	if _, err := app.CreateBackup(backupNoSecrets, "", false); err != nil {
+		t.Fatalf("CreateBackup metadata-only without password failed: %v", err)
+	}
+	backupEncrypted := filepath.Join(tmpHome, "backup-full.gmv2")
+	if _, err := app.CreateBackup(backupEncrypted, "S3cr3tPass!", true); err != nil {
+		t.Fatalf("CreateBackup encrypted failed: %v", err)
+	}
+
+	// Stats, ScanRepositories, SystemInfo, AuditLogs
+	if st, err := app.GetDashboardStats(); err != nil || st.TotalAccounts < 3 {
+		t.Fatalf("GetDashboardStats failed: %+v err=%v", st, err)
+	}
+	if scanned, err := app.ScanRepositories(filepath.Join(tmpHome, "Projects")); err != nil || len(scanned) == 0 {
+		t.Fatalf("ScanRepositories failed: len=%d err=%v", len(scanned), err)
+	}
+	if _, err := app.GetSystemInfo(); err != nil {
+		t.Fatalf("GetSystemInfo failed: %v", err)
+	}
+	if _, err := app.GetAuditLogs(); err != nil {
+		t.Fatalf("GetAuditLogs failed: %v", err)
+	}
+
+	// Cleanup credential/SSH key & RemoveUserCompletely (Clear App Data) without corrupting open DB
+	if err := app.DeleteAccountCredential(jahid.ID.String()); err != nil {
+		t.Fatalf("DeleteAccountCredential failed: %v", err)
+	}
+	if err := app.DeleteSSHKey(sshKey.ID.String()); err != nil {
+		t.Fatalf("DeleteSSHKey failed: %v", err)
+	}
+	if err := app.RemoveUserCompletely(); err != nil {
+		t.Fatalf("RemoveUserCompletely (Clear App Data in-process) failed: %v", err)
+	}
+	// Verify DB connection remains healthy immediately after Clear App Data and RestoreBackup restores state!
+	afterWipeAccs, err := app.GetAccounts()
+	if err != nil || len(afterWipeAccs) != 0 {
+		t.Fatalf("expected 0 accounts and healthy DB after Clear App Data, got %d err=%v", len(afterWipeAccs), err)
+	}
+	if restRes, err := app.RestoreBackup(backupEncrypted, "S3cr3tPass!"); err != nil || restRes.AccountsCount != 3 {
+		t.Fatalf("RestoreBackup after Clear App Data failed: %+v err=%v", restRes, err)
+	}
+	if err := app.RemoveHook("global", ""); err != nil {
+		t.Fatalf("RemoveHook global cleanup failed: %v", err)
+	}
+}

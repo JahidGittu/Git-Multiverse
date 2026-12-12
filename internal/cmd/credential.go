@@ -47,9 +47,19 @@ Configure Git to use it:
 				return nil // fail open so Git can prompt/fall back gracefully
 			}
 			cwd, _ := os.Getwd()
-			username, secret, _, err := services.ResolveCredentialForURL(
+			username, secret, acc, err := services.ResolveCredentialForURL(
 				db, context.Background(), uuid.Nil, attrs["host"], attrs["path"], cwd,
 			)
+			// Seamless isolated fallback: if bound/matched GitHub account is signed into `gh` CLI
+			// as that exact username, resolve its token via `gh auth token --user <username>` and cache it.
+			if (err != nil || secret == "") && acc != nil && strings.EqualFold(acc.Provider, "github") && acc.Username != "" {
+				if ghTok, ghErr := services.ImportGHTokenForAccount(acc.Username); ghErr == nil && ghTok != "" {
+					_ = services.StorePAT(db, context.Background(), acc.UserID, acc.ID, acc.Provider, acc.Username, ghTok, "gh-cli")
+					username = acc.Username
+					secret = ghTok
+					err = nil
+				}
+			}
 			if err != nil || secret == "" {
 				return nil
 			}

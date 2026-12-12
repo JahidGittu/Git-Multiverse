@@ -218,6 +218,71 @@ func RemoveUserCompletely(db *gorm.DB, ctx context.Context, userID uuid.UUID) er
 	}
 
 	performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
+	removeAppConfigDirectory()
+	return nil
+}
+
+// RemoveUserDataInProcess clears all saved accounts, credentials, SSH keys, profiles, and
+// OS credential targets while leaving the active SQLite file open so a running desktop UI stays functional.
+func RemoveUserDataInProcess(db *gorm.DB, ctx context.Context, userID uuid.UUID) error {
+	var user models.User
+	if err := db.WithContext(ctx).Preload("Accounts.Patterns").Preload("SSHKeys").First(&user, "id = ?", userID).Error; err != nil {
+		return fmt.Errorf("user not found: %w", err)
+	}
+
+	var sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders []string
+	for _, key := range user.SSHKeys {
+		if key.EncryptedPrivateKey != "imported-public-only" {
+			sshKeyNames = append(sshKeyNames, key.Name)
+		}
+	}
+	for _, acc := range user.Accounts {
+		accountEmails = append(accountEmails, acc.Email)
+		accountNames = append(accountNames, acc.AuthorName(), acc.Name)
+		accountUsernames = append(accountUsernames, acc.Username)
+		accountProviders = append(accountProviders, acc.Provider)
+	}
+
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, acc := range user.Accounts {
+			if err := tx.Where("account_id = ?", acc.ID).Delete(&models.Pattern{}).Error; err != nil {
+				return fmt.Errorf("failed to delete patterns for account %s: %w", acc.Name, err)
+			}
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.AccountCredential{}).Error; err != nil {
+			return fmt.Errorf("failed to delete credentials: %w", err)
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.CloneHistory{}).Error; err != nil {
+			return fmt.Errorf("failed to delete clone history: %w", err)
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.AuditLog{}).Error; err != nil {
+			return fmt.Errorf("failed to delete audit logs: %w", err)
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.Session{}).Error; err != nil {
+			return fmt.Errorf("failed to delete sessions: %w", err)
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.Account{}).Error; err != nil {
+			return fmt.Errorf("failed to delete accounts: %w", err)
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&models.SSHKey{}).Error; err != nil {
+			return fmt.Errorf("failed to delete SSH keys: %w", err)
+		}
+		_ = tx.Where("user_id = ?", userID).Delete(&models.OrganizationMember{}).Error
+		if err := tx.Where("user_id = ?", userID).Delete(&models.TeamMember{}).Error; err != nil {
+			return fmt.Errorf("failed to delete team memberships: %w", err)
+		}
+		return tx.Delete(&models.User{}, "id = ?", userID).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	performFilesystemCleanup(sshKeyNames, accountEmails, accountNames, accountUsernames, accountProviders)
+	for _, dir := range AppConfigCandidateDirs() {
+		_ = os.RemoveAll(filepath.Join(dir, "profiles"))
+		_ = os.Remove(filepath.Join(dir, ".master_key"))
+		_ = os.Remove(filepath.Join(dir, "ui-state.json"))
+	}
 	return nil
 }
 
@@ -240,8 +305,6 @@ func performFilesystemCleanup(sshKeyNames, emails, names, usernames, providers [
 		}
 		clearGitCredentialsForAccount(emails[i], username, provider)
 	}
-
-	removeAppConfigDirectory()
 }
 
 func removeSSHKeyFiles(keyName string) {

@@ -84,7 +84,7 @@ func RewordCommit(repoPath, hash, newMessage string) error {
 
 	headHash, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
 	if strings.TrimSpace(string(headHash)) == hash {
-		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "-m", newMessage)
+		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "-m", newMessage)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))
 		}
@@ -133,7 +133,7 @@ func ReauthorCommit(repoPath, hash, newName, newEmail string) error {
 
 	headHash, _ := HiddenCmd("git", "-C", repoPath, "rev-parse", "HEAD").Output()
 	if strings.TrimSpace(string(headHash)) == hash {
-		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--no-edit",
+		cmd := HiddenCmd("git", "-C", repoPath, "commit", "--amend", "--allow-empty", "--no-edit",
 			"--author", fmt.Sprintf("%s <%s>", newName, newEmail))
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("amend failed: %s", strings.TrimSpace(string(output)))

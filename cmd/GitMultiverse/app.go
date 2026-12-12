@@ -600,8 +600,16 @@ func (a *App) CreateAccount(input models.CreateAccountInput) (*models.AccountRes
 			account.SSHKeyID = &id
 		}
 	}
-	if err := repository.NewAccountRepository(a.db).Create(ctx, account); err != nil {
+	accountRepo := repository.NewAccountRepository(a.db)
+	var dup models.Account
+	if a.db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", user.ID, strings.TrimSpace(input.Name)).First(&dup).Error == nil {
+		return nil, fmt.Errorf("an account named %q already exists — choose a unique name", input.Name)
+	}
+	if err := accountRepo.Create(ctx, account); err != nil {
 		return nil, err
+	}
+	if input.IsDefault {
+		_ = accountRepo.SetDefault(ctx, account.ID, user.ID)
 	}
 	if input.Username != "" {
 		_ = repository.NewPatternRepository(a.db).Create(ctx, &models.Pattern{
@@ -664,6 +672,9 @@ func (a *App) UpdateAccount(id string, input models.UpdateAccountInput) (*models
 	}
 	if err := accountRepo.Update(ctx, account); err != nil {
 		return nil, err
+	}
+	if input.IsDefault != nil && *input.IsDefault {
+		_ = accountRepo.SetDefault(ctx, account.ID, account.UserID)
 	}
 	resp := account.ToResponse()
 	resp.HasToken = services.HasPAT(a.db, ctx, account.ID)
@@ -769,7 +780,7 @@ func (a *App) RemoveUserCompletely() error {
 	if err != nil {
 		return err
 	}
-	return services.RemoveUserCompletely(a.db, a.safeCtx(), user.ID)
+	return services.RemoveUserDataInProcess(a.db, a.safeCtx(), user.ID)
 }
 
 // --- OAuth / Device Flow / Provider Import ---
@@ -1040,11 +1051,11 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 		return "", fmt.Errorf("invalid repository URL")
 	}
 	targetPath = strings.TrimSpace(targetPath)
+	repoName := parsed.Repo
+	if repoName == "" {
+		repoName = "repository"
+	}
 	if targetPath == "" {
-		repoName := parsed.Repo
-		if repoName == "" {
-			repoName = "repository"
-		}
 		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
 			projectsDir := filepath.Join(home, "Projects")
 			if info, sErr := os.Stat(projectsDir); sErr == nil && info.IsDir() {
@@ -1052,6 +1063,12 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 			} else {
 				targetPath = filepath.Join(home, repoName)
 			}
+		}
+	} else if info, sErr := os.Stat(targetPath); sErr == nil && info.IsDir() {
+		// If the user selected a parent directory (e.g. C:\Projects) that is already non-empty,
+		// clone into <targetPath>\<repoName> instead of letting git abort on non-empty destination.
+		if entries, rErr := os.ReadDir(targetPath); rErr == nil && len(entries) > 0 && !strings.EqualFold(filepath.Base(targetPath), repoName) {
+			targetPath = filepath.Join(targetPath, repoName)
 		}
 	}
 
@@ -1778,5 +1795,20 @@ func appRestoreBinary(src, dest string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dest, data, 0755)
+	if err := os.WriteFile(dest, data, 0755); err == nil {
+		_ = os.Remove(dest + ".old")
+		return nil
+	} else {
+		// On Windows, a currently running executable cannot be overwritten in-place,
+		// but can be renamed aside before writing the new copy.
+		backup := dest + ".old"
+		_ = os.Remove(backup)
+		if rErr := os.Rename(dest, backup); rErr == nil {
+			if wErr := os.WriteFile(dest, data, 0755); wErr == nil {
+				return nil
+			}
+			_ = os.Rename(backup, dest)
+		}
+		return err
+	}
 }

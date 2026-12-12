@@ -919,11 +919,48 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 			return nil, err
 		}
 		res.ActionsTaken = append(res.ActionsTaken, "Reset global credential helper chain and enabled !gitm credential with useHttpPath=true")
+		importedCount := 0
+		missingPATAccounts := []string{}
+		if db != nil {
+			var accs []models.Account
+			q := db.WithContext(ctx)
+			if userID != uuid.Nil {
+				q = q.Where("user_id = ?", userID)
+			}
+			if q.Find(&accs).Error == nil && len(accs) > 0 {
+				ids := make([]uuid.UUID, 0, len(accs))
+				for _, a := range accs {
+					ids = append(ids, a.ID)
+				}
+				hasPAT := HasPATMap(db, ctx, ids)
+				for _, a := range accs {
+					if hasPAT[a.ID] {
+						continue
+					}
+					if strings.EqualFold(a.Provider, models.ProviderGitHub) && a.Username != "" {
+						if tok, gErr := ImportGHTokenForAccount(a.Username); gErr == nil && tok != "" {
+							if StorePAT(db, ctx, a.UserID, a.ID, a.Provider, a.Username, tok, "gh-cli") == nil {
+								importedCount++
+								continue
+							}
+						}
+					}
+					missingPATAccounts = append(missingPATAccounts, a.Name)
+				}
+			}
+		}
+		if importedCount > 0 {
+			res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Auto-imported %d token(s) from signed-in GitHub CLI (gh)", importedCount))
+		}
 		if params != nil && params["clearCached"] == "true" {
 			clearGitCredentialsForAccount("", "", "")
 			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached global OS Git logins across Git hosts")
 		}
-		res.Summary = "Enabled separate per-project push logins."
+		if len(missingPATAccounts) > 0 {
+			res.Summary = fmt.Sprintf("Separate push logins turned ON. Add a token (or use SSH) in Accounts for: %s", strings.Join(missingPATAccounts, ", "))
+		} else {
+			res.Summary = "Enabled separate per-project push logins."
+		}
 
 	case "clear-os-credential":
 		target := ""
@@ -932,9 +969,15 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 		if runtime.GOOS == "windows" && target != "" {
 			if out, err := HiddenCmd("cmdkey", "/delete:"+target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("cmdkey delete %s failed: %s (%w)", target, strings.TrimSpace(string(out)), err)
+				outStr := strings.TrimSpace(string(out))
+				if strings.Contains(strings.ToLower(outStr), "not found") {
+					res.ActionsTaken = append(res.ActionsTaken, "Windows credential "+target+" was already removed")
+				} else {
+					return nil, fmt.Errorf("cmdkey delete %s failed: %s (%w)", target, outStr, err)
+				}
+			} else {
+				res.ActionsTaken = append(res.ActionsTaken, "Deleted Windows credential "+target)
 			}
-			res.ActionsTaken = append(res.ActionsTaken, "Deleted Windows credential "+target)
 		} else {
 			clearGitCredentialsForAccount("", "", "github")
 			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached OS credentials for GitHub")
@@ -955,18 +998,40 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		if accountName == "" {
 			return nil, fmt.Errorf("no account specified and no default account exists")
 		}
-		if _, err := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath); err != nil {
+		swRes, err := SwitchProfile(db, ctx, userID, accountName, ScopeLocal, absPath)
+		if err != nil {
 			return nil, err
 		}
 		res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Bound account '%s' locally (user.name/email + credential.namespace)", accountName))
-		if err := fixGitCredentialHelper(); err == nil {
-			res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
+		// Try auto-importing gh token for the bound GitHub account if it has no stored PAT yet.
+		hasTokenNow := swRes != nil && swRes.HasStoredToken
+		if !hasTokenNow && db != nil {
+			var boundAcc models.Account
+			if db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", userID, accountName).First(&boundAcc).Error == nil &&
+				strings.EqualFold(boundAcc.Provider, models.ProviderGitHub) && boundAcc.Username != "" {
+				if tok, gErr := ImportGHTokenForAccount(boundAcc.Username); gErr == nil && tok != "" {
+					if StorePAT(db, ctx, boundAcc.UserID, boundAcc.ID, boundAcc.Provider, boundAcc.Username, tok, "gh-cli") == nil {
+						hasTokenNow = true
+						res.ActionsTaken = append(res.ActionsTaken, "Imported active token from GitHub CLI (gh) for "+boundAcc.Username)
+					}
+				}
+			}
 		}
-		if params != nil && params["clearCached"] == "true" {
-			clearGitCredentialsForAccount("", "", "")
-			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
+		forceHelper := params != nil && params["forceHelper"] == "true"
+		if hasTokenNow || forceHelper {
+			if err := fixGitCredentialHelper(); err == nil {
+				res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
+			}
+			if params != nil && params["clearCached"] == "true" {
+				clearGitCredentialsForAccount("", "", "")
+				res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
+			}
 		}
-		res.Summary = "Bound repo transport & author identity to " + accountName
+		if forceHelper && !hasTokenNow {
+			res.Summary = fmt.Sprintf("Switched to %s and enabled Separate Logins (add a token in Accounts or use SSH if push prompts).", accountName)
+		} else {
+			res.Summary = "Bound repo transport & author identity to " + accountName
+		}
 
 	case "switch-remote-ssh":
 		accountName := ""

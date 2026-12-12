@@ -354,7 +354,7 @@ func fixCLIInPath() error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("add %s to your shell PATH (e.g. ~/.bashrc or ~/.zshrc)", binDir)
 	}
-	script := `$target = $env:GITM_ADD_PATH; $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); if ([string]::IsNullOrEmpty($cur)) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', $target, [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($cur -split ';' -notcontains $target) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', "$target;$cur", [Microsoft.Win32.RegistryValueKind]::ExpandString) }`
+	script := `$target = ($env:GITM_ADD_PATH).TrimEnd('\'); $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); $parts = @(); if ($cur) { $parts = $cur -split ';' | ForEach-Object { $_.TrimEnd('\') } | Where-Object { $_ } }; if ([string]::IsNullOrEmpty($cur)) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', $target, [Microsoft.Win32.RegistryValueKind]::ExpandString) } elseif ($parts -notcontains $target) { [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', "$target;$cur", [Microsoft.Win32.RegistryValueKind]::ExpandString) }`
 	cmd := HiddenCmd("powershell", "-NoProfile", "-Command", script)
 	cmd.Env = append(os.Environ(), "GITM_ADD_PATH="+binDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -377,8 +377,12 @@ func fixGlobalGitConfig(db *gorm.DB, ctx context.Context) error {
 	}
 	accRepo := repository.NewAccountRepository(db)
 	acc, err := accRepo.FindDefault(ctx, user.ID)
-	if err != nil {
-		return fmt.Errorf("no default account to configure global git config")
+	if err != nil || acc == nil {
+		accs, lErr := accRepo.FindByUserID(ctx, user.ID)
+		if lErr != nil || len(accs) == 0 {
+			return fmt.Errorf("no default account to configure global git config")
+		}
+		acc = &accs[0]
 	}
 	if out, err := HiddenCmd("git", "config", "--global", "user.email", acc.Email).CombinedOutput(); err != nil {
 		return fmt.Errorf("set global user.email: %s (%w)", strings.TrimSpace(string(out)), err)
