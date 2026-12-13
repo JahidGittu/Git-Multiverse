@@ -171,6 +171,7 @@ func init() {
 	removeUserCmd := &cobra.Command{
 		Use:     "remove-user",
 		Aliases: []string{"rm-user"},
+		Hidden:  true,
 		Short:   "Completely remove Git accounts from this device (never touches repos/projects)",
 		Long: `Removes ALL Git account data managed by GitMultiverse from your device:
   - Account identity profiles and encrypted tokens from database

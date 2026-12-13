@@ -331,7 +331,8 @@ func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
 	winningIdx := make(map[string]int)
 	for idx, e := range orderedEntries {
 		lk := strings.ToLower(e.Key)
-		if lk != "credential.helper" && !strings.HasPrefix(lk, "includeif.") {
+		isInsteadOf := strings.HasPrefix(lk, "url.") && (strings.HasSuffix(lk, ".insteadof") || strings.HasSuffix(lk, ".pushinsteadof"))
+		if lk != "credential.helper" && !strings.HasPrefix(lk, "includeif.") && !isInsteadOf {
 			winningIdx[lk] = idx
 		}
 	}
@@ -368,9 +369,7 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 		}
 	}
 
-	isPlaceholder := strings.Contains(strings.ToLower(localName), "your name") ||
-		strings.Contains(strings.ToLower(localEmail), "your.email@") ||
-		strings.Contains(strings.ToLower(localEmail), "example.com")
+	isPlaceholder := isPlaceholderName(localName) || isPlaceholderEmail(localEmail)
 
 	if isPlaceholder {
 		fixID := "unset-local-identity"
@@ -461,8 +460,11 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	if _, err := os.Stat(filepath.Join(parent, ".git")); err == nil {
 		return WrongFolderWarning{}
 	}
+	if !assetDirs[base] {
+		return WrongFolderWarning{}
+	}
 
-	parentMarkers := []string{"index.html", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "style.css", "README.md"}
+	parentMarkers := []string{"index.html", "package.json", "go.mod", "Cargo.toml", "pyproject.toml", "style.css", "README.md", "Makefile", "pom.xml", "composer.json"}
 	parentHasProjectFiles := false
 	for _, m := range parentMarkers {
 		if _, err := os.Stat(filepath.Join(parent, m)); err == nil {
@@ -470,24 +472,62 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 			break
 		}
 	}
+	if !parentHasProjectFiles {
+		return WrongFolderWarning{}
+	}
 
-	if assetDirs[base] && parentHasProjectFiles {
-		return WrongFolderWarning{
-			Detected:        true,
-			CurrentRepoRoot: repoRoot,
-			SuggestedParent: parent,
-			Reason:          fmt.Sprintf("Repository was initialized inside asset folder '%s/', while parent '%s/' contains project files and has no .git.", filepath.Base(repoRoot), filepath.Base(parent)),
+	// Self-contained project files directly inside the subfolder indicate an intentional standalone repo.
+	for _, ownMarker := range []string{"package.json", "go.mod", "Cargo.toml", "pyproject.toml", "README.md"} {
+		if _, err := os.Stat(filepath.Join(repoRoot, ownMarker)); err == nil {
+			return WrongFolderWarning{}
 		}
 	}
-	if assetDirs[base] {
-		return WrongFolderWarning{
-			Detected:        true,
-			CurrentRepoRoot: repoRoot,
-			SuggestedParent: parent,
-			Reason:          fmt.Sprintf("Repository .git lives inside '%s/' instead of parent folder '%s/'.", filepath.Base(repoRoot), filepath.Base(parent)),
+
+	// Intentional remote repo names matching the asset purpose (e.g. site-images.git, cdn-assets) -> do not nag.
+	originURL := getPrimaryOrAnyRemoteURL(repoRoot)
+	if originURL != "" {
+		parsedOrigin := pkgGit.ParseURL(originURL)
+		repoLow := strings.ToLower(parsedOrigin.Repo)
+		assetStems := map[string]string{
+			"images": "image", "img": "img", "assets": "asset", "scripts": "script",
+			"icons": "icon", "fonts": "font", "media": "media", "static": "static",
+			"public": "public", "resources": "resource", "styles": "style", "css": "css", "js": "js",
+		}
+		if repoLow != "" && (strings.Contains(repoLow, base) || (assetStems[base] != "" && strings.Contains(repoLow, assetStems[base]))) {
+			return WrongFolderWarning{}
 		}
 	}
-	return WrongFolderWarning{}
+
+	// Inspect commit & remote history cleanly: if already pushed to a remote or >= 2 valid non-placeholder commits exist, respect user intent.
+	commitCount := 0
+	hasPlaceholderCommit := false
+	if revOut, rErr := HiddenCmd("git", "-C", repoRoot, "rev-list", "--max-count=3", "--format=%ae", "HEAD").Output(); rErr == nil {
+		for _, ln := range strings.Split(strings.ReplaceAll(string(revOut), "\r\n", "\n"), "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln == "" || strings.HasPrefix(ln, "commit ") {
+				continue
+			}
+			commitCount++
+			if isPlaceholderEmail(ln) {
+				hasPlaceholderCommit = true
+			}
+		}
+	}
+	if commitCount > 0 {
+		if remOut, rErr := HiddenCmd("git", "-C", repoRoot, "for-each-ref", "--count=1", "refs/remotes/").Output(); rErr == nil && strings.TrimSpace(string(remOut)) != "" {
+			return WrongFolderWarning{}
+		}
+		if commitCount >= 2 && !hasPlaceholderCommit {
+			return WrongFolderWarning{}
+		}
+	}
+
+	return WrongFolderWarning{
+		Detected:        true,
+		CurrentRepoRoot: repoRoot,
+		SuggestedParent: parent,
+		Reason:          fmt.Sprintf("Repository was initialized inside asset folder '%s/', while parent '%s/' contains project files and has no .git.", filepath.Base(repoRoot), filepath.Base(parent)),
+	}
 }
 
 func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool) {
@@ -543,14 +583,11 @@ func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT
 			Repo:     parsed.Repo,
 		}
 
-		// Check if any global insteadOf rule misses an org URL like PTTABD when another owner is rewritten
+		// Check if an explicit insteadOf rule rewrites this remote URL
 		for _, r := range insteadRules {
 			if strings.HasPrefix(rawURL, r.prefix) {
 				ra.ConflictingRule = fmt.Sprintf("Matched global rewrite: %s -> %s", r.prefix, r.target)
 				break
-			}
-			if ra.Protocol == "https" && strings.Contains(strings.ToLower(r.prefix), "github.com/") && !strings.HasPrefix(rawURL, r.prefix) {
-				ra.ConflictingRule = fmt.Sprintf("Global rule '%s' -> '%s' does not match '%s/%s', falling back to cached HTTPS credentials", r.prefix, r.target, ra.Owner, ra.Repo)
 			}
 		}
 
@@ -587,11 +624,7 @@ func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT
 }
 
 func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Account) {
-	if !out.IsGitRepo || len(accounts) == 0 || out.EffectiveEmail == "" {
-		return
-	}
-	lowerEmail := strings.ToLower(out.EffectiveEmail)
-	if strings.Contains(lowerEmail, "your.email@") || strings.Contains(lowerEmail, "example.com") {
+	if !out.IsGitRepo || len(accounts) == 0 || isPlaceholderEmail(out.EffectiveEmail) {
 		return
 	}
 
@@ -682,9 +715,13 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 	hasHTTPSRemote := false
 	hasBypassRisk := false
 	bypassOwner := ""
+	primaryHTTPSHost := ""
 	for _, r := range out.Remotes {
 		if r.Protocol == "https" || r.Protocol == "http" {
 			hasHTTPSRemote = true
+			if primaryHTTPSHost == "" {
+				primaryHTTPSHost = r.Host
+			}
 			if r.ConflictingRule != "" && strings.Contains(r.ConflictingRule, "falling back to cached HTTPS credentials") {
 				hasBypassRisk = true
 				bypassOwner = r.Owner
@@ -692,9 +729,10 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		}
 	}
 
+	distinctHostLogins := countDistinctHostLogins(accounts, primaryHTTPSHost)
 	credIsolated := isCredentialHelperChainIsolated(out.CredentialHelpers)
 	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
-	if hasHTTPSRemote && !credIsolated && (len(accounts) > 1 || hasBypassRisk) {
+	if hasHTTPSRemote && !credIsolated && (distinctHostLogins > 1 || hasBypassRisk) {
 		desc := "Shared Windows/OS login across multiple accounts can unexpectedly block pushes."
 		if strings.Contains(joinedHelpers, "gitm credential") {
 			desc = "System Git Credential Manager runs before gitm unless an empty credential.helper reset is added."
@@ -705,7 +743,7 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 			ID:          "multi-account-https-risk",
 			Severity:    "warning",
 			Title:       "Shared Windows login may block HTTPS push",
-			RootCause:   "Git is sharing one saved login across all your accounts.",
+			RootCause:   "Git is sharing one saved login across multiple usernames.",
 			Explanation: desc,
 			FixID:       "enable-gitm-credential",
 			FixLabel:    "Turn On Separate Logins",
@@ -714,7 +752,7 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		return
 	}
 
-	if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") && !out.UseHttpPath {
+	if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") && !out.UseHttpPath && distinctHostLogins > 1 {
 		out.Issues = append(out.Issues, RescueDiagnosis{
 			ID:          "usehttppath-disabled",
 			Severity:    "warning",
@@ -728,7 +766,7 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		return
 	}
 
-	// Warn if HTTPS remote uses gitm credential helper but matched/active account lacks a stored token
+	// Warn if HTTPS remote uses gitm credential helper but matched/active account lacks both PAT and gh CLI login
 	if hasHTTPSRemote && strings.Contains(joinedHelpers, "gitm credential") {
 		targetName := out.ActiveAccount
 		if targetName == "" {
@@ -738,11 +776,16 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		if len(out.Remotes) > 0 && out.Remotes[0].Name != "" {
 			primaryRemote = out.Remotes[0].Name
 		}
+		readiness := ResolveAccountAuthReadiness(accounts, nil, hasPAT)
 		for _, a := range accounts {
-			if targetName != "" && strings.EqualFold(a.Name, targetName) && !hasPAT[a.ID] {
+			if targetName != "" && strings.EqualFold(a.Name, targetName) {
+				r := readiness[a.ID]
+				if r.HasToken || r.GHCLILinked {
+					break
+				}
 				fixID := "switch-remote-ssh"
 				fixLabel := "Switch Remote to SSH"
-				if a.SSHKey == nil && a.SSHKeyID == nil {
+				if !r.SSHReady && a.SSHKey == nil && a.SSHKeyID == nil {
 					fixID = "bind-account-https"
 					fixLabel = "Import/Bind Account"
 				}
@@ -751,7 +794,7 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 					Severity:    "warning",
 					Title:       fmt.Sprintf("No access token saved for '%s'", a.Name),
 					RootCause:   "Separate push logins are on, but no access token is saved for this account.",
-					Explanation: "Save an Access Token in Accounts & Logins, or switch this remote to SSH.",
+					Explanation: "Save an Access Token in Accounts & Rules, or switch this remote to SSH.",
 					FixID:       fixID,
 					FixLabel:    fixLabel,
 					FixCommand:  fmt.Sprintf("gitm account credential set %s  (or switch remote to SSH)", a.Name),
@@ -762,19 +805,30 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 		}
 	}
 
+	// Only report cached OS credential when multiple distinct usernames exist or cached username conflicts with expected owner
 	if hasHTTPSRemote && len(out.OSCachedCredentials) > 0 && !strings.Contains(joinedHelpers, "gitm credential") {
 		target := out.OSCachedCredentials[0]
-		out.Issues = append(out.Issues, RescueDiagnosis{
-			ID:          "os-cached-credential",
-			Severity:    "info",
-			Title:       "Shared OS login found (" + target + ")",
-			RootCause:   "Cached Windows login can override account switches on HTTPS push.",
-			Explanation: "Clear this cached login or turn on separate push logins.",
-			FixID:       "clear-os-credential",
-			FixLabel:    "Clear Cached Login",
-			FixCommand:  "cmdkey /delete:" + target,
-			Params:      map[string]string{"target": target},
-		})
+		expectedOwner := ""
+		if len(out.Remotes) > 0 {
+			expectedOwner = out.Remotes[0].Owner
+		}
+		hasConflict := distinctHostLogins > 1
+		if !hasConflict && expectedOwner != "" && strings.Contains(target, "(") && !strings.Contains(strings.ToLower(target), strings.ToLower(expectedOwner)) {
+			hasConflict = true
+		}
+		if hasConflict {
+			out.Issues = append(out.Issues, RescueDiagnosis{
+				ID:          "os-cached-credential",
+				Severity:    "info",
+				Title:       "Shared OS login found (" + target + ")",
+				RootCause:   "Cached Windows login can override account switches on HTTPS push.",
+				Explanation: "Clear this cached login or turn on separate push logins.",
+				FixID:       "clear-os-credential",
+				FixLabel:    "Clear Cached Login",
+				FixCommand:  "cmdkey /delete:" + target,
+				Params:      map[string]string{"target": target},
+			})
+		}
 	}
 }
 

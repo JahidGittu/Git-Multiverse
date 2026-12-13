@@ -653,14 +653,12 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 
 		appPath := filepath.Join(targetDir, "GitMultiverse.exe")
 		cliPath := filepath.Join(binDir, "gitm.exe")
-		serverPath := filepath.Join(binDir, "gitmultiverse-server.exe")
 		interceptorPath := filepath.Join(binDir, "git-interceptor.exe")
 
-		// Extract all binaries from embedded FS (do NOT hijack git.exe by default)
+		// Extract desktop CLI tools from embedded FS (do NOT hijack git.exe by default)
 		CleanupStaleGitShim(binDir)
 		for _, item := range []struct{ src, dst string }{
 			{"bin/gitm.exe", cliPath},
-			{"bin/gitmultiverse-server.exe", serverPath},
 			{"bin/git-interceptor.exe", interceptorPath},
 		} {
 			if err := restoreBinary(embeddedBinaries, item.src, item.dst); err != nil {

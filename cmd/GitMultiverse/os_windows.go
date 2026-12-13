@@ -88,7 +88,7 @@ func platformDesktopBinaryName() string {
 }
 
 func platformCLIBinaryNames() []string {
-	return []string{"gitm.exe", "gitmultiverse-server.exe", "git-interceptor.exe"}
+	return []string{"gitm.exe", "git-interceptor.exe"}
 }
 
 func platformAddToPATH(dir string) {
@@ -194,4 +194,18 @@ func platformShowFatalError(msg string) {
 	msgPtr, _ := syscall.UTF16PtrFromString(msg)
 	titlePtr, _ := syscall.UTF16PtrFromString("GitMultiverse Error")
 	_, _, _ = msgBox.Call(0, uintptr(unsafe.Pointer(msgPtr)), uintptr(unsafe.Pointer(titlePtr)), 0x10)
+}
+
+func platformBringWindowToFront(title string) {
+	const swRestore = 9
+	user32 := syscall.NewLazyDLL("user32.dll")
+	findWindow := user32.NewProc("FindWindowW")
+	showWindow := user32.NewProc("ShowWindow")
+	setForeground := user32.NewProc("SetForegroundWindow")
+	tPtr, _ := syscall.UTF16PtrFromString(title)
+	hwnd, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(tPtr)))
+	if hwnd != 0 {
+		_, _, _ = showWindow.Call(hwnd, swRestore)
+		_, _, _ = setForeground.Call(hwnd)
+	}
 }

@@ -233,21 +233,23 @@ func (gi *GitInterceptor) completeInitCommand(fullArgs, initArgs []string) error
 	return gi.configureGitRepo(repoPath, selected)
 }
 
-func isMissingOrPlaceholderGitIdentity(name, email string) bool {
-	cleanName := strings.ToLower(strings.TrimSpace(name))
-	cleanEmail := strings.ToLower(strings.TrimSpace(email))
-	if cleanName == "" || cleanEmail == "" {
+func isPlaceholderEmail(email string) bool {
+	low := strings.ToLower(strings.TrimSpace(email))
+	if low == "" || strings.HasPrefix(low, "your.email@") {
 		return true
 	}
-	switch cleanName {
-	case "your name", "user name", "name":
-		return true
-	}
-	switch cleanEmail {
+	switch low {
 	case "you@example.com", "your.email@example.com", "user@example.com", "email@example.com":
 		return true
 	}
 	return false
+}
+
+func isMissingOrPlaceholderGitIdentity(name, email string) bool {
+	if isPlaceholderName(name) {
+		return true
+	}
+	return isPlaceholderEmail(email)
 }
 
 func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) error {
@@ -258,25 +260,29 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 		email, _ := gitPassthroughOutput("-C", repoPath, "config", "user.email")
 		if isMissingOrPlaceholderGitIdentity(name, email) {
 			accounts := gi.findActiveAccountsForInterceptor()
-			if len(accounts) > 0 && !IsNonInteractiveEnv() {
-				matched := gi.findMatchedOrDefaultAccount(repoPath, accounts)
-				defaultIdx := 0
-				for i := range accounts {
-					if matched != nil && accounts[i].ID == matched.ID {
-						defaultIdx = i
-						break
+			if len(accounts) > 0 {
+				if !IsNonInteractiveEnv() {
+					matched := gi.findMatchedOrDefaultAccount(repoPath, accounts)
+					defaultIdx := 0
+					for i := range accounts {
+						if matched != nil && accounts[i].ID == matched.ID {
+							defaultIdx = i
+							break
+						}
 					}
-				}
-				var selected *models.Account
-				if picked := pickAccountInteractiveTTY(accounts, defaultIdx, "Repository Git identity is empty/placeholder — choose account before commit:"); picked != nil {
-					selected = picked
-				} else if HasDisplaySession() {
-					if err := LaunchDesktopAuthPicker(repoPath, ""); err == nil {
-						return gi.passthroughCommand(fullArgs)
+					var selected *models.Account
+					if picked := pickAccountInteractiveTTY(accounts, defaultIdx, "Repository Git identity is empty/placeholder — choose account before commit:"); picked != nil {
+						selected = picked
+					} else if HasDisplaySession() {
+						if err := LaunchDesktopAuthPicker(repoPath, ""); err == nil {
+							return gi.passthroughCommand(fullArgs)
+						}
 					}
-				}
-				if selected != nil {
-					_ = gi.configureGitRepo(repoPath, selected)
+					if selected != nil {
+						_ = gi.configureGitRepo(repoPath, selected)
+					}
+				} else if !IsCIEnv() && !hasFlagInArgs(commitArgs, "-n", "--no-verify") {
+					return fmt.Errorf("[GitMultiverse] blocked commit with placeholder/empty identity (%q <%s>). Run 'gitm use <account>' or bypass with '--no-verify'", strings.TrimSpace(name), strings.TrimSpace(email))
 				}
 			}
 		}
@@ -287,24 +293,24 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 		if allowVal != "true" {
 			if safety, sErr := InspectRepoPreCommitSafety(repoPath); sErr == nil && safety != nil {
 				if len(safety.EnvFiles) > 0 || len(safety.LargeFiles) > 0 || len(safety.SecretFindings) > 0 {
+					summaryLines := formatPreCommitSafetyLines(safety)
 					if !IsNonInteractiveEnv() {
 						_, outF, closeFn, ttyErr := OpenInteractiveTTY()
 						if ttyErr == nil {
 							_, _ = fmt.Fprintln(outF, "\n[GitMultiverse] Pre-commit safety warning:")
-							for _, f := range safety.EnvFiles {
-								_, _ = fmt.Fprintf(outF, "  • Sensitive file staged: %s\n", f)
-							}
-							for _, l := range safety.LargeFiles {
-								_, _ = fmt.Fprintf(outF, "  • Oversized file (>95MB): %s (%.1f MB)\n", l.File, float64(l.SizeBytes)/(1024*1024))
-							}
-							for _, s := range safety.SecretFindings {
-								_, _ = fmt.Fprintf(outF, "  • Possible %s in %s:%d (%s)\n", s.RuleName, s.File, s.LineNum, s.Snippet)
+							for _, ln := range summaryLines {
+								_, _ = fmt.Fprintln(outF, ln)
 							}
 							closeFn()
 							if !askInteractiveTTYConfirm("Continue commit anyway?", false) {
 								return fmt.Errorf("commit cancelled by pre-commit safety check (unstage file or bypass with --no-verify)")
 							}
+						} else if !IsCIEnv() {
+							return fmt.Errorf("[GitMultiverse] blocked commit in non-TTY shell (%s). Unstage with 'git reset HEAD' or bypass intentionally with '--no-verify'", strings.Join(summaryLines, "; "))
 						}
+					} else if !IsCIEnv() {
+						// Fail closed for headless AI coding agents/scripts unless explicit CI/override
+						return fmt.Errorf("[GitMultiverse] blocked commit in non-interactive shell (%s). Unstage sensitive files or pass '--no-verify'", strings.Join(summaryLines, "; "))
 					}
 				}
 			}
@@ -314,27 +320,47 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 	return gi.passthroughCommand(fullArgs)
 }
 
+func formatPreCommitSafetyLines(safety *RepoSafetyReport) []string {
+	var lines []string
+	for _, f := range safety.EnvFiles {
+		lines = append(lines, fmt.Sprintf("  • Sensitive file staged: %s", f))
+	}
+	for _, l := range safety.LargeFiles {
+		lines = append(lines, fmt.Sprintf("  • Oversized file (>95MB): %s (%.1f MB)", l.File, float64(l.SizeBytes)/(1024*1024)))
+	}
+	for _, s := range safety.SecretFindings {
+		lines = append(lines, fmt.Sprintf("  • Possible %s in %s:%d (%s)", s.RuleName, s.File, s.LineNum, s.Snippet))
+	}
+	return lines
+}
+
 func (gi *GitInterceptor) handlePushCommand(fullArgs, pushArgs []string) error {
-	if !hasFlagInArgs(pushArgs, "--no-verify") && !IsNonInteractiveEnv() {
+	if !hasFlagInArgs(pushArgs, "--no-verify") {
 		repoPath := resolveGitRepoTopLevel(fullArgs)
 		allowVal, _ := gitPassthroughOutput("-C", repoPath, "config", "--bool", "--get", "gitmultiverse.allowSensitive")
 		if allowVal != "true" {
 			if safety, sErr := InspectRepoPrePushSafety(repoPath); sErr == nil && safety != nil {
 				if len(safety.EnvFiles) > 0 || len(safety.LargeFiles) > 0 {
-					_, outF, closeFn, ttyErr := OpenInteractiveTTY()
-					if ttyErr == nil {
-						_, _ = fmt.Fprintln(outF, "\n[GitMultiverse] Pre-push blocker warning (GitHub GH013 / GH001):")
-						for _, f := range safety.EnvFiles {
-							_, _ = fmt.Fprintf(outF, "  • Unpushed sensitive file: %s\n", f)
+					if !IsNonInteractiveEnv() {
+						_, outF, closeFn, ttyErr := OpenInteractiveTTY()
+						if ttyErr == nil {
+							_, _ = fmt.Fprintln(outF, "\n[GitMultiverse] Pre-push blocker warning (GitHub GH013 / GH001):")
+							for _, f := range safety.EnvFiles {
+								_, _ = fmt.Fprintf(outF, "  • Unpushed sensitive file: %s\n", f)
+							}
+							for _, l := range safety.LargeFiles {
+								_, _ = fmt.Fprintf(outF, "  • Unpushed oversized file (>95MB): %s\n", l.File)
+							}
+							_, _ = fmt.Fprintln(outF, "  Tip: Run 'gitm push' to safely scrub unpushed files from history while keeping them on disk.")
+							closeFn()
+							if !askInteractiveTTYConfirm("Push anyway?", false) {
+								return fmt.Errorf("push cancelled by GitMultiverse safety check (use --no-verify to override)")
+							}
+						} else if !IsCIEnv() {
+							return fmt.Errorf("[GitMultiverse] blocked push in non-TTY shell: unpushed sensitive/large files detected (run 'gitm push' to scrub or pass '--no-verify')")
 						}
-						for _, l := range safety.LargeFiles {
-							_, _ = fmt.Fprintf(outF, "  • Unpushed oversized file (>95MB): %s\n", l.File)
-						}
-						_, _ = fmt.Fprintln(outF, "  Tip: Run 'gitm push' to safely scrub unpushed files from history while keeping them on disk.")
-						closeFn()
-						if !askInteractiveTTYConfirm("Push anyway?", false) {
-							return fmt.Errorf("push cancelled by GitMultiverse safety check (use --no-verify to override)")
-						}
+					} else if !IsCIEnv() {
+						return fmt.Errorf("[GitMultiverse] blocked push in non-interactive shell: unpushed .env/secret or >95MB file detected (run 'gitm push' to scrub or pass '--no-verify')")
 					}
 				}
 			}

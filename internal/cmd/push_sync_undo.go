@@ -81,21 +81,29 @@ Examples:
 				}
 				for _, envF := range safety.EnvFiles {
 					fmt.Printf("\n  ⚠️  Unpushed sensitive file detected: %s (risk of GitHub GH013 block!)\n", envF)
-					if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Scrub '%s' from unpushed commits (keeping local disk file) & ignore it?", envF), true) {
-						if _, scErr := services.ScrubUnpushedFile(".", envF); scErr != nil {
-							return scErr
+					if !yesFlag && !services.IsNonInteractiveEnv() {
+						if confirmInteractiveSimple(fmt.Sprintf("Scrub '%s' from unpushed commits (keeping local disk file) & ignore it?", envF), true) {
+							if _, scErr := services.ScrubUnpushedFile(".", envF); scErr != nil {
+								return scErr
+							}
+							fmt.Printf("  ✅ Scrubbed '%s' from unpushed history and added to .gitignore\n", envF)
 						}
-						fmt.Printf("  ✅ Scrubbed '%s' from unpushed history and added to .gitignore\n", envF)
+					} else if !yesFlag && !services.IsCIEnv() {
+						return fmt.Errorf("push blocked in non-interactive shell: unpushed sensitive file '%s' detected (scrub with interactive 'gitm push' or override with --yes/--no-verify)", envF)
 					}
 				}
 				for _, lf := range safety.LargeFiles {
 					mb := float64(lf.SizeBytes) / (1024 * 1024)
 					fmt.Printf("\n  ⚠️  Large file >95MB detected in unpushed commits: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
-					if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Remove '%s' from unpushed commits (keeping disk copy) & ignore it?", lf.File), false) {
-						if _, scErr := services.ScrubUnpushedFile(".", lf.File); scErr != nil {
-							return scErr
+					if !yesFlag && !services.IsNonInteractiveEnv() {
+						if confirmInteractiveSimple(fmt.Sprintf("Remove '%s' from unpushed commits (keeping disk copy) & ignore it?", lf.File), false) {
+							if _, scErr := services.ScrubUnpushedFile(".", lf.File); scErr != nil {
+								return scErr
+							}
+							fmt.Printf("  ✅ Removed large blob '%s' from unpushed history\n", lf.File)
 						}
-						fmt.Printf("  ✅ Removed large blob '%s' from unpushed history\n", lf.File)
+					} else if !yesFlag && !services.IsCIEnv() {
+						return fmt.Errorf("push blocked in non-interactive shell: unpushed file '%s' exceeds 95MB GitHub limit", lf.File)
 					}
 				}
 				if len(safety.UnpushedTagNames) > 0 && !tagsFlag && !followTags && !yesFlag && !services.IsNonInteractiveEnv() {
@@ -246,19 +254,18 @@ var undoCmd = &cobra.Command{
 			if iErr != nil {
 				return iErr
 			}
+			services.EnsureUndoSafetyRef(".", "pre-amend")
 			c := exec.Command("git", "commit", "--amend", "-m", msg)
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 			return c.Run()
 		case 1:
-			c := exec.Command("git", "reset", "--soft", "HEAD~1")
-			c.Stdout = os.Stdout
-			c.Stderr = os.Stderr
-			if err := c.Run(); err != nil {
-				return err
+			msg, uErr := services.UndoLastCommitSoft(".")
+			if uErr != nil {
+				return uErr
 			}
-			fmt.Println("✅ Undid last commit — all your modified files stay safely staged!")
+			fmt.Println("✅ " + msg)
 			return nil
 		case 2:
 			branchName, bErr := InputString("New feature branch name (e.g. feat/auth):", "", true)

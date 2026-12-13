@@ -1,6 +1,6 @@
-# GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Server + Interceptor)
+# GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Interceptor)
 $ErrorActionPreference = "Stop"
-$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.3.0" }
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.4.0" }
 $LdflagsCLI = "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
 $LdflagsDesktop = "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
 
@@ -21,14 +21,10 @@ npm run build
 if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "Frontend build failed"; exit $LASTEXITCODE }
 Pop-Location
 
-# 3. Build CLI, Backend & Interceptor
+# 3. Build CLI & Interceptor (skip standalone HTTP server bloat in desktop installer)
 Write-Host "Building bin/gitm.exe ..." -ForegroundColor Yellow
 go build -ldflags $LdflagsCLI -o "bin/gitm.exe" "./cmd/cli"
 if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for gitm.exe"; exit $LASTEXITCODE }
-
-Write-Host "Building bin/gitmultiverse-server.exe ..." -ForegroundColor Yellow
-go build -ldflags "-s -w" -o "bin/gitmultiverse-server.exe" "./cmd/backend"
-if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for gitmultiverse-server.exe"; exit $LASTEXITCODE }
 
 Write-Host "Building bin/git-interceptor.exe ..." -ForegroundColor Yellow
 go build -ldflags "-s -w" -o "bin/git-interceptor.exe" "./cmd/git-interceptor"
@@ -36,7 +32,6 @@ if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for git-interceptor.exe"; e
 
 # 4. Stage embedded binaries
 Copy-Item "bin/gitm.exe" "cmd/GitMultiverse/bin/gitm.exe" -Force
-Copy-Item "bin/gitmultiverse-server.exe" "cmd/GitMultiverse/bin/gitmultiverse-server.exe" -Force
 Copy-Item "bin/git-interceptor.exe" "cmd/GitMultiverse/bin/git-interceptor.exe" -Force
 
 # 5. Generate Resources (Icon and asInvoker Manifest)

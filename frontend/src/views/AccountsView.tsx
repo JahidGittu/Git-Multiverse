@@ -439,12 +439,16 @@ export default function AccountsView({
                         withIcon={false}
                         label={acc.account_type === 'work' ? 'WORK' : acc.account_type === 'shared' ? 'SHARED' : 'PERSONAL'}
                       />
-                      {acc.has_token ? (
+                      {acc.has_token && (acc.ssh_ready || linkedKey) ? (
+                        <StatusPill tone="ok" label={`Token + SSH (${acc.ssh_key_name || linkedKey?.name || 'key'})`} />
+                      ) : acc.has_token ? (
                         <StatusPill tone="ok" label="Token Saved" />
-                      ) : linkedKey ? (
-                        <StatusPill tone="info" label={`SSH: ${linkedKey.name}`} />
+                      ) : acc.ssh_ready || linkedKey ? (
+                        <StatusPill tone="ok" label={`SSH Ready (${acc.ssh_key_name || linkedKey?.name || 'key'})`} />
+                      ) : acc.auth_summary === 'gh CLI Ready' ? (
+                        <StatusPill tone="info" label="gh CLI Ready" />
                       ) : (
-                        <StatusPill tone="warn" label="No Credentials" />
+                        <StatusPill tone="muted" withIcon={false} label="Add PAT or SSH" />
                       )}
                       {tokenHealthMap[acc.id] && (
                         <StatusPill

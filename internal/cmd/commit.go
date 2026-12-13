@@ -117,24 +117,44 @@ func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) e
 		if safety, sErr := services.InspectRepoPreCommitSafety("."); sErr == nil && safety != nil {
 			for _, envF := range safety.EnvFiles {
 				fmt.Printf("\n  ⚠️  Sensitive file staged: %s (should not be committed!)\n", envF)
-				if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' & add to .gitignore (keeps disk file)?", envF), true) {
-					_ = services.HiddenCmd("git", "reset", "HEAD", "--", envF).Run()
-					_, _ = services.ScrubUnpushedFile(".", envF)
+				if !yesFlag && !services.IsNonInteractiveEnv() {
+					if confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' & add to .gitignore (keeps disk file)?", envF), true) {
+						_ = services.AddFileToRepoGitignore(".", envF)
+					}
+				} else if !yesFlag && !services.IsCIEnv() {
+					return fmt.Errorf("commit blocked in non-interactive shell: sensitive file '%s' is staged (add to .gitignore, --yes, or --no-verify)", envF)
 				}
 			}
 			for _, lf := range safety.LargeFiles {
 				mb := float64(lf.SizeBytes) / (1024 * 1024)
 				fmt.Printf("\n  ⚠️  Staged file >95MB: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
-				if !yesFlag && !services.IsNonInteractiveEnv() && confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' so future push is not blocked?", lf.File), true) {
-					_ = services.HiddenCmd("git", "reset", "HEAD", "--", lf.File).Run()
+				if !yesFlag && !services.IsNonInteractiveEnv() {
+					if confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' so future push is not blocked?", lf.File), true) {
+						_ = services.HiddenCmd("git", "reset", "HEAD", "--", lf.File).Run()
+					}
+				} else if !yesFlag && !services.IsCIEnv() {
+					return fmt.Errorf("commit blocked in non-interactive shell: oversized file '%s' (>95MB) is staged", lf.File)
 				}
 			}
 			for _, sec := range safety.SecretFindings {
 				fmt.Printf("\n  🛑 Secret pattern [%s] detected in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
-				if !yesFlag && !services.IsNonInteractiveEnv() && !confirmInteractiveSimple("Commit anyway despite detected secret?", false) {
-					return fmt.Errorf("commit aborted to protect detected secret")
+				if !yesFlag && !services.IsNonInteractiveEnv() {
+					if !confirmInteractiveSimple("Commit anyway despite detected secret?", false) {
+						return fmt.Errorf("commit aborted to protect detected secret")
+					}
+				} else if !yesFlag && !services.IsCIEnv() {
+					return fmt.Errorf("commit aborted in non-interactive shell: %s detected in %s:%d", sec.RuleName, sec.File, sec.LineNum)
 				}
 			}
+		}
+	}
+
+	if !stageAll && !amend {
+		if wt, wErr := services.GetRepoWorkingTree("."); wErr == nil && wt.StagedCount == 0 {
+			if wt.Clean {
+				return fmt.Errorf("working tree is clean — nothing to commit")
+			}
+			return fmt.Errorf("no files are staged to commit (%d modified/untracked file(s)). Stage with 'git add <file>' or run 'gitm commit -am \"%s\"'", len(wt.Files), message)
 		}
 	}
 
@@ -155,7 +175,13 @@ func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) e
 	c.Stdin = os.Stdin
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
-	return c.Run()
+	if err := c.Run(); err != nil {
+		return err
+	}
+	nameOut, _ := services.HiddenCmd("git", "config", "user.name").Output()
+	emailOut, _ := services.HiddenCmd("git", "config", "user.email").Output()
+	fmt.Printf("  ✅ Committed [%s · %s]\n", strings.TrimSpace(string(nameOut)), strings.TrimSpace(string(emailOut)))
+	return nil
 }
 
 var commitListCmd = &cobra.Command{

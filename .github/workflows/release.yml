@@ -61,7 +61,6 @@ jobs:
           cd frontend && npm ci && npm run build && cd ..
           mkdir -p cmd/GitMultiverse/bin dist-desktop
           go build -ldflags "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o cmd/GitMultiverse/bin/gitm ./cmd/cli
-          go build -ldflags "-s -w" -o cmd/GitMultiverse/bin/gitmultiverse-server ./cmd/backend
           go build -ldflags "-s -w" -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
           cp cmd/GitMultiverse/bin/gitm dist-desktop/gitm
           if [ "$RUNNER_OS" = "Linux" ]; then

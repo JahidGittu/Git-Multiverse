@@ -69,7 +69,6 @@ jobs:
         run: |
           mkdir -p cmd/GitMultiverse/bin
           go build -o cmd/GitMultiverse/bin/gitm ./cmd/cli
-          go build -o cmd/GitMultiverse/bin/gitmultiverse-server ./cmd/backend
           go build -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
 
       - name: Run macOS Go tests & Build Desktop App (macOS)

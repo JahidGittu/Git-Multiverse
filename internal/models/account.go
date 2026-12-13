@@ -115,6 +115,9 @@ type AccountResponse struct {
 	Provider    string     `json:"provider"`
 	AccountType string     `json:"account_type"`
 	SSHKeyID    *uuid.UUID `json:"ssh_key_id"`
+	SSHReady    bool       `json:"ssh_ready"`
+	SSHKeyName  string     `json:"ssh_key_name,omitempty"`
+	AuthSummary string     `json:"auth_summary,omitempty"`
 	GPGKeyID    string     `json:"gpg_key_id"`
 	IsDefault   bool       `json:"is_default"`
 	HasToken    bool       `json:"has_token"`

@@ -34,6 +34,14 @@ func IsNonInteractiveEnv() bool {
 	return false
 }
 
+// IsCIEnv reports whether execution is inside an automated CI pipeline rather than
+// a local developer terminal or local autonomous AI-agent shell.
+func IsCIEnv() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("GITM_CI")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true") ||
+		strings.TrimSpace(os.Getenv("GITHUB_ACTIONS")) != ""
+}
+
 // HasDisplaySession reports whether a desktop window server / GUI session is likely available.
 func HasDisplaySession() bool {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("GITM_HEADLESS")), "1") {

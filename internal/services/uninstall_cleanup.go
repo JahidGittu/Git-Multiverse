@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -101,13 +102,29 @@ func cleanGlobalGitMultiverseConfig() bool {
 
 	// 1. Remove only credential.helper lines belonging to `gitm credential`,
 	// plus any empty reset (`""`) added specifically to shadow system helpers.
+	credHelperChanged := false
 	if out, err := HiddenCmd("git", "config", "--global", "--get-all", "credential.helper").Output(); err == nil {
 		if strings.Contains(string(out), "gitm credential") {
 			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper", `gitm credential`).Run() == nil {
 				changed = true
+				credHelperChanged = true
 			}
 			if HiddenCmd("git", "config", "--global", "--unset-all", "credential.helper", `^$`).Run() == nil {
 				changed = true
+				credHelperChanged = true
+			}
+		}
+	}
+	// If removing GitMultiverse left the machine with zero credential helpers, restore OS default.
+	if credHelperChanged {
+		if activeOut, err := HiddenCmd("git", "config", "--get-all", "credential.helper").Output(); err != nil || strings.TrimSpace(string(activeOut)) == "" {
+			switch runtime.GOOS {
+			case "windows":
+				if hasWindowsCredentialManager() {
+					_ = HiddenCmd("git", "config", "--global", "credential.helper", "manager").Run()
+				}
+			case "darwin":
+				_ = HiddenCmd("git", "config", "--global", "credential.helper", "osxkeychain").Run()
 			}
 		}
 	}
@@ -347,4 +364,24 @@ func cleanUnixStyleShellProfile(profilePath string) bool {
 		cleaned += "\n"
 	}
 	return os.WriteFile(profilePath, []byte(cleaned), 0644) == nil
+}
+
+func hasWindowsCredentialManager() bool {
+	for _, candidate := range []string{"git-credential-manager", "git-credential-manager-core"} {
+		if _, err := exec.LookPath(candidate); err == nil {
+			return true
+		}
+	}
+	for _, g := range gitExePaths() {
+		dir := filepath.Dir(g)
+		for _, rel := range []string{
+			filepath.Join(dir, "git-credential-manager.exe"),
+			filepath.Join(filepath.Dir(dir), "mingw64", "bin", "git-credential-manager.exe"),
+		} {
+			if _, err := os.Stat(rel); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }

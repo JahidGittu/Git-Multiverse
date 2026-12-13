@@ -95,6 +95,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [targetDir, setTargetDir] = useState('');
   const [enableCredIsolation, setEnableCredIsolation] = useState(true);
   const [enableCommitGuard, setEnableCommitGuard] = useState(true);
+  const [showAdvancedConfig, setShowAdvancedConfig] = useState(false);
 
   const [showAddForm, setShowAddForm] = useState(false);
   const [manualName, setManualName] = useState('');
@@ -384,7 +385,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
               </div>
               <div className="space-y-1 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 2.3.0</div>
+                <div>Version 2.4.0</div>
                 <div className="text-slate-300 font-medium pt-1">Step {step} of 4</div>
               </div>
             </div>
@@ -728,30 +729,46 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                         </label>
                       </div>
 
-                      <div className="bg-[#FAFAFA] border border-[#D4D4D4] px-2.5 py-2 text-[10.5px] text-[#444444] space-y-0.5">
-                        <div className="font-medium text-[#222222]">
-                          Exact global <code className="font-mono">~/.gitconfig</code> changes:
-                        </div>
-                        <div>
-                          • HTTPS push isolation:{' '}
-                          {enableCredIsolation ? (
-                            <span className="font-mono text-[#1A1A1A]">
-                              credential.helper = !gitm credential, credential.useHttpPath = true
-                            </span>
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowAdvancedConfig((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[11px] text-[#0067C0] hover:underline cursor-pointer"
+                        >
+                          {showAdvancedConfig ? (
+                            <ChevronDown className="w-3 h-3" />
                           ) : (
-                            <span className="italic text-[#666666]">skipped (existing helper kept)</span>
+                            <ChevronRight className="w-3 h-3" />
                           )}
-                        </div>
-                        <div>
-                          • Commit email blocker:{' '}
-                          {enableCommitGuard ? (
-                            <span className="font-mono text-[#1A1A1A]">
-                              core.hooksPath = ~/.config/gitmultiverse/hooks
-                            </span>
-                          ) : (
-                            <span className="italic text-[#666666]">skipped (no global hook set)</span>
-                          )}
-                        </div>
+                          <span>{showAdvancedConfig ? 'Hide advanced config details' : 'Advanced config details'}</span>
+                        </button>
+                        {showAdvancedConfig && (
+                          <div className="mt-1.5 bg-[#FAFAFA] border border-[#D4D4D4] px-2.5 py-2 text-[10.5px] text-[#444444] space-y-0.5">
+                            <div className="font-medium text-[#222222]">
+                              Global <code className="font-mono">~/.gitconfig</code> updates:
+                            </div>
+                            <div>
+                              • HTTPS push isolation:{' '}
+                              {enableCredIsolation ? (
+                                <span className="font-mono text-[#1A1A1A]">
+                                  credential.helper = !gitm credential, credential.useHttpPath = true
+                                </span>
+                              ) : (
+                                <span className="italic text-[#666666]">skipped (existing helper kept)</span>
+                              )}
+                            </div>
+                            <div>
+                              • Commit email blocker:{' '}
+                              {enableCommitGuard ? (
+                                <span className="font-mono text-[#1A1A1A]">
+                                  core.hooksPath = ~/.config/gitmultiverse/hooks
+                                </span>
+                              ) : (
+                                <span className="italic text-[#666666]">skipped (no global hook set)</span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

@@ -39,6 +39,11 @@ import type {
   ConfigPreviewResult,
   RepoSafetyReport,
   AuthPickerContext,
+  WorkingTreeStatus,
+  RepoBranchInfo,
+  SafeCommitResult,
+  SafePushResult,
+  SafeSyncResult,
 } from './types';
 
 declare global {
@@ -69,6 +74,9 @@ const previewState = (() => {
       ssh_key_id: 'key-jahid',
       gpg_key_id: '',
       has_token: true,
+      ssh_ready: true,
+      ssh_key_name: 'id_ed25519_jahid',
+      auth_summary: 'Token + SSH (id_ed25519_jahid)',
       is_active: true,
       is_default: true,
       settings: { displayName: 'Jahid Hossen' },
@@ -86,6 +94,9 @@ const previewState = (() => {
       provider: 'github',
       account_type: 'work',
       ssh_key_id: 'key-jahid',
+      ssh_ready: true,
+      ssh_key_name: 'id_ed25519_jahid',
+      auth_summary: 'Token + SSH (id_ed25519_jahid)',
       gpg_key_id: '',
       has_token: true,
       is_active: true,
@@ -105,6 +116,8 @@ const previewState = (() => {
       provider: 'github',
       account_type: 'shared',
       ssh_key_id: null,
+      ssh_ready: false,
+      auth_summary: 'Add PAT or SSH',
       gpg_key_id: '',
       has_token: false,
       is_active: true,
@@ -195,11 +208,82 @@ const previewState = (() => {
       hasIssue: false,
       branch: 'main',
       protocol: 'ssh',
-      dirtyCount: 0,
+      dirtyCount: 2,
       unpushedCount: 1,
       unpushedMismatchCount: 0,
     },
   ];
+
+  const workingTreeByRepo: Record<string, WorkingTreeStatus> = {
+    'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse': {
+      repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
+      currentBranch: 'main',
+      upstream: 'origin/main',
+      aheadCount: 1,
+      behindCount: 0,
+      detachedHead: false,
+      files: [
+        {
+          path: 'frontend/src/App.tsx',
+          code: 'M ',
+          status: 'modified',
+          staged: true,
+          unstaged: false,
+          sensitive: false,
+          oversized: false,
+        },
+        {
+          path: '.env.local',
+          code: '??',
+          status: 'untracked',
+          staged: false,
+          unstaged: true,
+          sensitive: true,
+          oversized: false,
+        },
+      ],
+      stagedCount: 1,
+      unstagedCount: 0,
+      untrackedCount: 1,
+      conflictedCount: 0,
+      clean: false,
+      canUndoCommit: true,
+    },
+    'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images': {
+      repoPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+      currentBranch: 'main',
+      upstream: 'origin/main',
+      aheadCount: 2,
+      behindCount: 0,
+      detachedHead: false,
+      files: [
+        {
+          path: 'styles/grid.css',
+          code: ' M',
+          status: 'modified',
+          staged: false,
+          unstaged: true,
+          sensitive: false,
+          oversized: false,
+        },
+        {
+          path: '.env',
+          code: '??',
+          status: 'untracked',
+          staged: false,
+          unstaged: true,
+          sensitive: true,
+          oversized: false,
+        },
+      ],
+      stagedCount: 0,
+      unstagedCount: 1,
+      untrackedCount: 1,
+      conflictedCount: 0,
+      clean: false,
+      canUndoCommit: true,
+    },
+  };
 
   const inspectionByRepo: Record<string, RepoConfigInspection> = {
     'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images': {
@@ -316,7 +400,7 @@ const previewState = (() => {
     },
   };
 
-  return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo };
+  return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo, workingTreeByRepo };
 })();
 
 async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -800,7 +884,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.3.0',
+        appVersion: '2.4.0',
         installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -812,7 +896,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } catch {
         // ignore storage restrictions
       }
-      return [] as T;
+      return ['C:\\Users\\USAMA\\Desktop\\_Projects', 'C:\\Users\\USAMA\\Desktop'] as T;
     }
     case 'SetScanRoots': {
       try {
@@ -860,9 +944,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.3.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.4.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.3.0',
+        appVersion: '2.4.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -873,8 +957,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '2.1.0',
-        latestVersion: '2.1.0',
+        currentVersion: '2.4.0',
+        latestVersion: '2.4.0',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1042,6 +1126,138 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         ],
         undoNote: 'You can inspect or clear keys anytime in Project Details -> Remotes & Config.',
       } satisfies ConfigPreviewResult as T;
+    }
+    case 'GetWorkingTree': {
+      const rp = String(args[0] || defaultPath);
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) return structuredClone(wt) as T;
+      return {
+        repoPath: rp,
+        currentBranch: 'main',
+        upstream: 'origin/main',
+        aheadCount: 0,
+        behindCount: 0,
+        detachedHead: false,
+        files: [],
+        stagedCount: 0,
+        unstagedCount: 0,
+        untrackedCount: 0,
+        conflictedCount: 0,
+        clean: true,
+        canUndoCommit: true,
+      } satisfies WorkingTreeStatus as T;
+    }
+    case 'GetFileDiff': {
+      const rel = String(args[1] || 'file');
+      if (rel.includes('.env')) {
+        return `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,2 @@\n+GITHUB_TOKEN=ghp_mockSensitiveExample123456\n+NODE_ENV=development` as T;
+      }
+      return `diff --git a/${rel} b/${rel}\nindex a12b34c..d56e78f 100644\n--- a/${rel}\n+++ b/${rel}\n@@ -12,4 +12,6 @@ export function Config() {\n-  const mode = 'legacy';\n+  const mode = 'v2.4-cockpit';\n+  // Guarded identity & pre-flight safety enabled` as T;
+    }
+    case 'StageRepoFiles': {
+      const rp = String(args[0] || defaultPath);
+      const paths = (args[1] as string[]) || [];
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) {
+        for (const f of wt.files) {
+          if (paths.length === 0 || paths.includes(f.path)) {
+            f.staged = true;
+            f.unstaged = false;
+            f.code = f.status === 'untracked' ? 'A ' : 'M ';
+          }
+        }
+        wt.stagedCount = wt.files.filter((x) => x.staged).length;
+        wt.unstagedCount = wt.files.filter((x) => x.unstaged && x.status !== 'untracked').length;
+      }
+      return undefined as T;
+    }
+    case 'UnstageRepoFiles': {
+      const rp = String(args[0] || defaultPath);
+      const paths = (args[1] as string[]) || [];
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) {
+        for (const f of wt.files) {
+          if (paths.length === 0 || paths.includes(f.path)) {
+            f.staged = false;
+            f.unstaged = true;
+            f.code = f.status === 'untracked' ? '??' : ' M';
+          }
+        }
+        wt.stagedCount = wt.files.filter((x) => x.staged).length;
+        wt.unstagedCount = wt.files.filter((x) => x.unstaged && x.status !== 'untracked').length;
+      }
+      return undefined as T;
+    }
+    case 'AddFileToGitignore':
+    case 'DiscardRepoFiles': {
+      const rp = String(args[0] || defaultPath);
+      const arg1 = args[1];
+      const targets = Array.isArray(arg1) ? (arg1 as string[]) : [String(arg1 || '')];
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) {
+        wt.files = wt.files.filter((f) => !targets.includes(f.path));
+        wt.stagedCount = wt.files.filter((x) => x.staged).length;
+        wt.unstagedCount = wt.files.filter((x) => x.unstaged && x.status !== 'untracked').length;
+        wt.untrackedCount = wt.files.filter((x) => x.status === 'untracked').length;
+        wt.clean = wt.files.length === 0;
+      }
+      return (method === 'DiscardRepoFiles' ? targets.length : undefined) as T;
+    }
+    case 'SafeCommitRepo': {
+      const rp = String(args[0] || defaultPath);
+      const insp = previewState.inspectionByRepo[rp];
+      const wt = previewState.workingTreeByRepo[rp];
+      const env = wt?.files.find((f) => f.staged && f.sensitive);
+      if (env) {
+        return {
+          success: false,
+          blockedBy: 'secret',
+          summary: `Blocked staged secret/env file: ${env.path} (click Ignore in .gitignore before committing)`,
+        } satisfies SafeCommitResult as T;
+      }
+      if (wt) {
+        wt.files = wt.files.filter((f) => !f.staged);
+        wt.stagedCount = 0;
+        wt.aheadCount += 1;
+        wt.clean = wt.files.length === 0;
+      }
+      return {
+        success: true,
+        commitHash: 'a4c92d1',
+        authorName: insp?.effectiveName || 'JahidGittu',
+        authorEmail: insp?.effectiveEmail || 'jahid.hossen.me@gmail.com',
+        summary: `Committed a4c92d1 as ${insp?.effectiveName || 'JahidGittu'} <${insp?.effectiveEmail || 'jahid.hossen.me@gmail.com'}>`,
+      } satisfies SafeCommitResult as T;
+    }
+    case 'SafePushRepo': {
+      const rp = String(args[0] || defaultPath);
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) wt.aheadCount = 0;
+      return { success: true, summary: `Pushed branch ${wt?.currentBranch || 'main'} cleanly.` } satisfies SafePushResult as T;
+    }
+    case 'SafeSyncRepo':
+      return { success: true, conflict: false, summary: 'Branch synced cleanly (rebase + autostash).' } satisfies SafeSyncResult as T;
+    case 'ListRepoBranches': {
+      const rp = String(args[0] || defaultPath);
+      const wt = previewState.workingTreeByRepo[rp];
+      const cur = wt?.currentBranch || 'main';
+      return [
+        { name: cur, current: true, upstream: `origin/${cur}`, ahead: wt?.aheadCount || 0, behind: 0 },
+        ...(cur !== 'dev' ? [{ name: 'dev', current: false, upstream: 'origin/dev', ahead: 0, behind: 0 }] : []),
+      ] satisfies RepoBranchInfo[] as T;
+    }
+    case 'SwitchOrCreateBranch': {
+      const rp = String(args[0] || defaultPath);
+      const br = String(args[1] || 'main');
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt) wt.currentBranch = br;
+      return undefined as T;
+    }
+    case 'UndoLastCommitSoft': {
+      const rp = String(args[0] || defaultPath);
+      const wt = previewState.workingTreeByRepo[rp];
+      if (wt && wt.aheadCount > 0) wt.aheadCount -= 1;
+      return 'Undid last commit cleanly — your file changes remain staged.' as T;
     }
     default:
       return undefined as T;
@@ -1255,3 +1471,29 @@ export const createBackup = (outputPath: string, password: string, includeKeys: 
   callGo<BackupActionResult>('CreateBackup', outputPath, password, includeKeys);
 export const restoreBackup = (inputPath: string, password: string) =>
   callGo<BackupActionResult>('RestoreBackup', inputPath, password);
+
+// Working Tree & Daily Git Cockpit
+export const getWorkingTree = (repoPath: string) =>
+  callGo<WorkingTreeStatus>('GetWorkingTree', repoPath);
+export const getFileDiff = (repoPath: string, relPath: string, staged: boolean) =>
+  callGo<string>('GetFileDiff', repoPath, relPath, staged);
+export const stageRepoFiles = (repoPath: string, relPaths: string[]) =>
+  callGo<void>('StageRepoFiles', repoPath, relPaths);
+export const unstageRepoFiles = (repoPath: string, relPaths: string[]) =>
+  callGo<void>('UnstageRepoFiles', repoPath, relPaths);
+export const discardRepoFiles = (repoPath: string, relPaths: string[]) =>
+  callGo<number>('DiscardRepoFiles', repoPath, relPaths);
+export const addFileToGitignore = (repoPath: string, relPath: string) =>
+  callGo<void>('AddFileToGitignore', repoPath, relPath);
+export const safeCommitRepo = (repoPath: string, message: string, stageAll: boolean, allowMismatch = false) =>
+  callGo<SafeCommitResult>('SafeCommitRepo', repoPath, message, stageAll, allowMismatch);
+export const safePushRepo = (repoPath: string, allowOverride = false) =>
+  callGo<SafePushResult>('SafePushRepo', repoPath, allowOverride);
+export const safeSyncRepo = (repoPath: string) =>
+  callGo<SafeSyncResult>('SafeSyncRepo', repoPath);
+export const listRepoBranches = (repoPath: string) =>
+  asList(callGo<RepoBranchInfo[]>('ListRepoBranches', repoPath));
+export const switchOrCreateBranch = (repoPath: string, branchName: string, createNew: boolean) =>
+  callGo<void>('SwitchOrCreateBranch', repoPath, branchName, createNew);
+export const undoLastCommitSoft = (repoPath: string) =>
+  callGo<string>('UndoLastCommitSoft', repoPath);

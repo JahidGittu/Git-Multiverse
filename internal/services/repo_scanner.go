@@ -91,14 +91,52 @@ func ScanRepositories(db *gorm.DB, ctx context.Context, rootPath string) ([]Repo
 	return ScanRepositoriesMulti(db, ctx, []string{rootPath})
 }
 
+// ResolveDefaultWorkspaceRoots returns sensible existing developer workspace directories
+// under $HOME instead of blindly ingesting ~/.cache, ~/.vscode, or arbitrary user folders.
+func ResolveDefaultWorkspaceRoots() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	candidates := []string{
+		"_Projects", "Projects", "projects",
+		"Code", "code", "Workspace", "workspace", "Workspaces",
+		"Repos", "repos", "Dev", "dev", "src",
+		"Desktop", "Documents",
+	}
+	var found []string
+	seen := make(map[string]bool)
+	for _, sub := range candidates {
+		p := filepath.Join(home, sub)
+		info, err := os.Stat(p)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		found = append(found, clean)
+	}
+	if len(found) == 0 {
+		return []string{home}
+	}
+	return found
+}
+
 // ScanRepositoriesMulti scans one or more root folders concurrently with symlink cycle protection and deterministic issue sorting.
 func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]RepoScanResult, error) {
 	if len(roots) == 0 {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
+		roots = ResolveDefaultWorkspaceRoots()
+		if len(roots) == 0 {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			roots = []string{home}
 		}
-		roots = []string{home}
 	}
 
 	var repoPaths []string
@@ -458,9 +496,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		defaultAcctName = accounts[0].Name
 	}
 
-	isPlaceholder := strings.Contains(strings.ToLower(result.UserName), "your name") ||
-		strings.Contains(strings.ToLower(result.UserEmail), "your.email@") ||
-		strings.Contains(strings.ToLower(result.UserEmail), "example.com")
+	isPlaceholder := isPlaceholderName(result.UserName) || isPlaceholderEmail(result.UserEmail)
 	wrongFolder := WrongFolderWarning{}
 	if !strings.EqualFold(strings.TrimSpace(ignoreWrongFolder), "true") {
 		wrongFolder = detectWrongFolderInit(repoPath)
@@ -522,18 +558,18 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		}
 		result.SecondaryFixID = "allow-repo-mismatch"
 		result.SecondaryFixLabel = "Keep Email"
-	case isHTTPSRemote && !credIsolated && len(accounts) > 1:
+	case isHTTPSRemote && !credIsolated && countDistinctHostLogins(accounts, parsedRemote.Host) > 1:
 		result.Status = "https-403-risk"
 		result.HasIssue = true
 		result.IssueTag = "Shared Login"
 		result.IssueReason = "Shared Windows login across accounts may block pushes (enables separate logins PC-wide)"
 		result.FixID = "enable-gitm-credential"
 		result.FixLabel = "Turn On Separate Logins"
-	case isSSHRemote && !sshIsolated && len(accounts) > 1 && matchedAccount != nil && matchedAccount.SSHKeyID != nil:
+	case isSSHRemote && !sshIsolated && hasMultiKeySSHConflict(accounts) && matchedAccount != nil && matchedAccount.SSHKeyID != nil:
 		result.Status = "ssh-403-risk"
 		result.HasIssue = true
 		result.IssueTag = "Shared SSH Key"
-		result.IssueReason = "SSH remote has no repo-specific key or IdentitiesOnly config yet"
+		result.IssueReason = "SSH remote uses a shared host key instead of this account's dedicated SSH key"
 		result.ExpectedAccount = matchedAccount.Name
 		result.FixID = "bind-account-https"
 		result.FixLabel = "Use Repo SSH Key"
@@ -615,8 +651,7 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 			continue
 		}
 		result.UnpushedCount++
-		low := strings.ToLower(authorEmail)
-		isFake := authorEmail == "" || strings.Contains(low, "your.email@") || strings.Contains(low, "example.com")
+		isFake := authorEmail == "" || isPlaceholderEmail(authorEmail)
 		if isFake || (trimmedExpected != "" && !strings.EqualFold(authorEmail, trimmedExpected)) {
 			result.UnpushedMismatchCount++
 		}
@@ -668,4 +703,37 @@ func runGitInDir(dir string, args ...string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// countDistinctHostLogins counts unique remote login identities (username/handle) on the target host
+// so two profiles sharing the exact same GitHub login username (e.g. personal + org) do not trigger false 403 alarms.
+func countDistinctHostLogins(accounts []models.Account, host string) int {
+	provider := hostToProvider(host)
+	distinct := make(map[string]bool)
+	for _, a := range accounts {
+		if provider != "" && !accountMatchesHostProvider(a.Provider, provider) && !customAccountMatchesHost(&a, host) {
+			continue
+		}
+		login := strings.ToLower(strings.TrimSpace(a.Username))
+		if login == "" {
+			login = strings.ToLower(strings.TrimSpace(a.Name))
+		}
+		if login == "" {
+			login = strings.ToLower(strings.TrimSpace(a.Email))
+		}
+		if login != "" {
+			distinct[login] = true
+		}
+	}
+	return len(distinct)
+}
+
+func hasMultiKeySSHConflict(accounts []models.Account) bool {
+	seen := make(map[string]bool)
+	for _, a := range accounts {
+		if a.SSHKeyID != nil {
+			seen[a.SSHKeyID.String()] = true
+		}
+	}
+	return len(seen) > 1
 }

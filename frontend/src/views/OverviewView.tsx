@@ -8,11 +8,9 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
-  GitCommitHorizontal,
   Loader2,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Sparkles,
   Terminal,
   UserCheck,
@@ -86,7 +84,7 @@ export default function OverviewView({
   onRefreshAll,
 }: OverviewViewProps) {
   const { toast } = useToast();
-  const [queueFilter, setQueueFilter] = useState<'warn' | 'unpushed' | 'all'>('warn');
+  const [queueFilter, setQueueFilter] = useState<'active' | 'warn' | 'all'>('active');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineAcctChoice, setInlineAcctChoice] = useState<Record<string, string>>({});
   const [copiedPath, setCopiedPath] = useState<string>('');
@@ -127,8 +125,8 @@ export default function OverviewView({
     () => scopedRepos.reduce((sum, r) => sum + (r.unpushedMismatchCount || 0), 0),
     [scopedRepos]
   );
-  const dirtyReposCount = useMemo(
-    () => scopedRepos.filter((r) => (r.dirtyCount || 0) > 0).length,
+  const activeRepos = useMemo(
+    () => scopedRepos.filter((r) => r.hasIssue || (r.dirtyCount || 0) > 0 || (r.unpushedCount || 0) > 0),
     [scopedRepos]
   );
   const allWarnCount = useMemo(() => repos.filter((r) => r.hasIssue).length, [repos]);
@@ -143,7 +141,7 @@ export default function OverviewView({
   );
   const staleRulesCount = useMemo(() => rules.filter((r) => r.exists === false).length, [rules]);
   const missingTokenHTTPSAccounts = useMemo(
-    () => accounts.filter((a) => !a.has_token && !a.ssh_key_id),
+    () => accounts.filter((a) => !a.has_token && !a.ssh_key_id && !a.ssh_ready && a.auth_summary !== 'gh CLI Ready'),
     [accounts]
   );
 
@@ -155,18 +153,18 @@ export default function OverviewView({
   }, [scopedRepos, selectedAccountObj]);
 
   useEffect(() => {
-    if (warnRepos.length === 0 && queueFilter === 'warn' && unpushedRepos.length > 0) {
-      setQueueFilter('unpushed');
-    } else if (warnRepos.length === 0 && unpushedRepos.length === 0 && queueFilter === 'warn') {
+    if (activeRepos.length === 0 && queueFilter === 'active') {
       setQueueFilter('all');
+    } else if (warnRepos.length === 0 && queueFilter === 'warn') {
+      setQueueFilter(activeRepos.length > 0 ? 'active' : 'all');
     }
-  }, [warnRepos.length, unpushedRepos.length, queueFilter]);
+  }, [activeRepos.length, warnRepos.length, queueFilter]);
 
   const visibleRepos = useMemo(() => {
+    if (queueFilter === 'active') return activeRepos;
     if (queueFilter === 'warn') return warnRepos;
-    if (queueFilter === 'unpushed') return unpushedRepos;
     return scopedRepos;
-  }, [queueFilter, warnRepos, unpushedRepos, scopedRepos]);
+  }, [queueFilter, activeRepos, warnRepos, scopedRepos]);
 
   const credIsolated = Boolean(stats?.credentialHelperActive);
   const defaultAccount = accounts.find((a) => a.is_default) || accounts[0];
@@ -383,9 +381,14 @@ export default function OverviewView({
             ) : (
               <StatusPill tone="ok" label={`All ${repos.length} Healthy`} />
             )}
+            {totalUnpushedCommits > 0 && unpushedMismatchRepos.length === 0 && (
+              <span className="text-xs text-app-muted">
+                · {totalUnpushedCommits} unpushed across {unpushedRepos.length} repo(s)
+              </span>
+            )}
           </div>
           <p className="text-xs text-app-muted">
-            Launch projects in VS Code or Terminal, catch wrong-email commits before pushing, and resolve 403 errors.
+            Review modified files, ship commits under the locked account identity, and fix 403 / email issues.
           </p>
         </div>
 
@@ -441,84 +444,26 @@ export default function OverviewView({
         </div>
       )}
 
-      {/* Weekly Pre-Push & Workspace Digest */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <button
-          type="button"
-          onClick={() => setQueueFilter('all')}
-          className={`surface p-3 text-left transition-colors hover:bg-app-hover/50 ${
-            queueFilter === 'all' ? 'border-app-accent/50' : ''
-          }`}
-        >
-          <div className="text-xs text-app-muted flex items-center justify-between">
-            <span>Projects</span>
-            <FolderGit2 className="w-3.5 h-3.5 text-app-accent-soft" />
-          </div>
-          <div className="text-lg font-semibold text-app-text mt-1 tabular-nums">{scopedRepos.length}</div>
-          <div className="text-[11px] text-app-dim mt-0.5">
-            {accounts.length} profile{accounts.length === 1 ? '' : 's'} configured
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setQueueFilter('unpushed')}
-          className={`surface p-3 text-left transition-colors hover:bg-app-hover/50 ${
-            queueFilter === 'unpushed' ? 'border-app-accent/50' : ''
-          }`}
-        >
-          <div className="text-xs text-app-muted flex items-center justify-between">
-            <span>Unpushed Commits</span>
-            <GitCommitHorizontal className="w-3.5 h-3.5 text-app-accent-soft" />
-          </div>
-          <div className="text-lg font-semibold text-app-text mt-1 tabular-nums">
-            {totalUnpushedCommits}
-          </div>
-          <div className={`text-[11px] mt-0.5 ${totalUnpushedMismatches > 0 ? 'text-app-warn font-medium' : 'text-app-dim'}`}>
-            {totalUnpushedMismatches > 0
-              ? `${totalUnpushedMismatches} wrong email`
-              : `${unpushedRepos.length} repo(s) ahead`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setQueueFilter('all')}
-          className="surface p-3 text-left transition-colors hover:bg-app-hover/50"
-        >
-          <div className="text-xs text-app-muted flex items-center justify-between">
-            <span>Modified Working Trees</span>
-            <GitBranch className="w-3.5 h-3.5 text-app-dim" />
-          </div>
-          <div className="text-lg font-semibold text-app-text mt-1 tabular-nums">{dirtyReposCount}</div>
-          <div className="text-[11px] text-app-dim mt-0.5">Repos with local edits</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setQueueFilter('warn')}
-          className={`surface p-3 text-left transition-colors hover:bg-app-hover/50 ${
-            queueFilter === 'warn' ? 'border-app-warn/50' : ''
-          }`}
-        >
-          <div className="text-xs text-app-muted flex items-center justify-between">
-            <span>Identity / Auth Issues</span>
-            <ShieldAlert className={`w-3.5 h-3.5 ${warnRepos.length > 0 ? 'text-app-warn' : 'text-app-ok'}`} />
-          </div>
-          <div className="text-lg font-semibold text-app-text mt-1 tabular-nums">{warnRepos.length}</div>
-          <div className="text-[11px] text-app-dim mt-0.5">
-            {credIsolated ? 'Per-repo push auth On' : 'Shared OS login risk'}
-          </div>
-        </button>
-      </div>
-
-      {/* Account Scope Filter Bar (strictly view filter; never sets global fallback silently) */}
+      {/* Compact Account Filter Strip (zero KPI bloat or duplicated cards) */}
       {accounts.length > 0 && (
-        <div className="surface p-3.5 space-y-3">
+        <div className="surface p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-app-text flex items-center gap-2">
               <UserCheck className="w-3.5 h-3.5 text-app-accent-soft" />
-              Filter Projects by Account ({accounts.length})
+              Account Filter ({accounts.length})
+              {selectedAccountObj && accountMismatchRepos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchAlsoRebindPush(false);
+                    setBatchModalOpen(true);
+                  }}
+                  className="btn-secondary py-0.5 px-2 text-[11px] ml-1"
+                >
+                  <Wrench className="w-3 h-3" />
+                  Apply {selectedAccountObj.name} to {accountMismatchRepos.length} Repo(s)
+                </button>
+              )}
             </span>
             <div className="flex items-center gap-3 text-xs">
               <button type="button" onClick={onOpenSettingsFolders} className="text-app-muted hover:text-app-text">
@@ -576,53 +521,10 @@ export default function OverviewView({
               );
             })}
           </div>
-
-          {selectedAccountObj && (
-            <div className="p-3 rounded-md bg-app-input border border-app-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-app-text">
-                    {selectedAccountObj.display_name || selectedAccountObj.name}
-                  </span>
-                  <span className="text-xs font-mono text-app-muted">&lt;{selectedAccountObj.email}&gt;</span>
-                  <StatusPill
-                    tone={selectedAccountObj.account_type === 'work' ? 'info' : 'muted'}
-                    withIcon={false}
-                    label={selectedAccountObj.account_type === 'work' ? 'WORK' : 'PERSONAL'}
-                  />
-                  {selectedAccountObj.has_token ? (
-                    <StatusPill tone="ok" label="Token Saved" />
-                  ) : selectedAccountObj.ssh_key_id ? (
-                    <StatusPill tone="info" label="SSH Auth" />
-                  ) : (
-                    <StatusPill tone="warn" label="No Credentials" />
-                  )}
-                </div>
-                <div className="text-xs text-app-muted">
-                  Showing {scopedRepos.length} project(s)
-                  {accountMismatchRepos.length > 0 && ` · ${accountMismatchRepos.length} missing or mismatched`}
-                </div>
-              </div>
-
-              {accountMismatchRepos.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBatchAlsoRebindPush(false);
-                    setBatchModalOpen(true);
-                  }}
-                  className="btn-primary shrink-0"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  Apply Account to {accountMismatchRepos.length} Repo(s)...
-                </button>
-              )}
-            </div>
-          )}
         </div>
       )}
 
-      {/* Projects Launchpad & Issues Queue */}
+      {/* Projects Cockpit Queue (Single Page Scroll) */}
       <div className="surface overflow-hidden">
         <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -645,6 +547,17 @@ export default function OverviewView({
           <div className="inline-flex p-0.5 rounded-md bg-app-input border border-app-border text-xs">
             <button
               type="button"
+              onClick={() => setQueueFilter('active')}
+              className={`px-2.5 py-1 rounded transition-colors ${
+                queueFilter === 'active'
+                  ? 'bg-app-surface text-app-text font-medium shadow-sm'
+                  : 'text-app-muted hover:text-app-text'
+              }`}
+            >
+              Active Work ({activeRepos.length})
+            </button>
+            <button
+              type="button"
               onClick={() => setQueueFilter('warn')}
               className={`px-2.5 py-1 rounded transition-colors ${
                 queueFilter === 'warn'
@@ -653,17 +566,6 @@ export default function OverviewView({
               }`}
             >
               Issues ({warnRepos.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueFilter('unpushed')}
-              className={`px-2.5 py-1 rounded transition-colors ${
-                queueFilter === 'unpushed'
-                  ? 'bg-app-surface text-app-text font-medium shadow-sm'
-                  : 'text-app-muted hover:text-app-text'
-              }`}
-            >
-              Unpushed ({unpushedRepos.length})
             </button>
             <button
               type="button"
@@ -679,7 +581,7 @@ export default function OverviewView({
           </div>
         </div>
 
-        <div className="divide-y divide-app-border max-h-[26rem] overflow-y-auto">
+        <div className="divide-y divide-app-border">
           {visibleRepos.length === 0 ? (
             <div className="p-6 text-center space-y-2.5">
               <FolderGit2 className="w-6 h-6 text-app-dim mx-auto" />
@@ -687,10 +589,10 @@ export default function OverviewView({
                 {scopedRepos.length === 0
                   ? selectedAccountObj
                     ? `No local .git folders matched ${selectedAccountObj.name} yet.`
-                    : 'No projects found in your scanned folders.'
+                    : 'No projects found in your watched folders.'
                   : queueFilter === 'warn'
                   ? 'No issues detected in this view.'
-                  : 'No repositories with unpushed commits.'}
+                  : 'No dirty edits or unpushed commits right now.'}
               </div>
               <div className="flex items-center justify-center gap-2 flex-wrap">
                 {scopedRepos.length === 0 && (
@@ -886,9 +788,14 @@ export default function OverviewView({
                       type="button"
                       onClick={() => onInspectRepo(repo.path)}
                       className="btn-ghost py-1"
-                      title="Open Project Details"
+                      title="Open Repository Cockpit"
                     >
-                      Details <ArrowRight className="w-3 h-3" />
+                      {repo.hasIssue
+                        ? 'Fix Issue'
+                        : (repo.dirtyCount || 0) > 0 || (repo.unpushedCount || 0) > 0
+                        ? 'Review & Ship'
+                        : 'Open'}{' '}
+                      <ArrowRight className="w-3 h-3" />
                     </button>
                   </div>
                 </div>

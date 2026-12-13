@@ -183,6 +183,35 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 
 	sshKeys, _ := githubGetList[GitHubSSHKey](token, "https://api.github.com/user/keys")
 	result.SSHKeysFound = len(sshKeys)
+	if len(sshKeys) > 0 && existing.ID != uuid.Nil && existing.SSHKeyID == nil {
+		if localKeys, err := DiscoverSSHKeys(); err == nil && len(localKeys) > 0 {
+			remoteCanonical := make(map[string]bool, len(sshKeys))
+			for _, rk := range sshKeys {
+				if canon := SSHPublicKeyCanonical(rk.Key); canon != "" {
+					remoteCanonical[canon] = true
+				}
+			}
+			for _, lk := range localKeys {
+				canon := SSHPublicKeyCanonical(lk.PublicKey)
+				if canon == "" || !remoteCanonical[canon] {
+					continue
+				}
+				var savedKey models.SSHKey
+				if err := db.WithContext(ctx).Where("user_id = ? AND fingerprint = ?", userID, lk.Fingerprint).First(&savedKey).Error; err != nil {
+					lk.UserID = userID
+					lk.EncryptedPrivateKey = "imported-public-only"
+					if db.WithContext(ctx).Create(&lk).Error == nil {
+						savedKey = lk
+					}
+				}
+				if savedKey.ID != uuid.Nil {
+					_ = db.WithContext(ctx).Model(&existing).Update("ssh_key_id", savedKey.ID).Error
+					existing.SSHKeyID = &savedKey.ID
+					break
+				}
+			}
+		}
+	}
 
 	return result, nil
 }

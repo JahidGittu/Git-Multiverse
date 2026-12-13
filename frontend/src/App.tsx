@@ -404,7 +404,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       const list = Array.isArray(raw) ? raw : [];
       setRepos(list);
       if (list.length > 0 && !activeRepoRef.current) {
-        const pick = list.find((r) => r.hasIssue) || list[0];
+        const pick =
+          list.find((r) => r.hasIssue) ||
+          list.find((r) => (r.dirtyCount || 0) > 0 || (r.unpushedCount || 0) > 0) ||
+          list[0];
         activeRepoRef.current = pick.path;
         setActiveRepoPath(pick.path);
         const insp = await inspectRepoConfig(pick.path).catch(() => null);
@@ -429,16 +432,18 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         setPage('workspace');
       }
       try {
-        const res = await inspectRepoConfig(target);
-        if (res && res.repoPath) {
-          activeRepoRef.current = res.repoPath;
-          setInspection((p) => p || res);
-          setActiveRepoPath((p) => p || res.repoPath);
+        if (target) {
+          const res = await inspectRepoConfig(target);
+          if (res && res.repoPath && res.isGitRepo) {
+            activeRepoRef.current = res.repoPath;
+            setInspection((p) => p || res);
+            setActiveRepoPath((p) => p || res.repoPath);
+          }
         }
       } catch {
         // ignore missing fallback repo on first launch
       } finally {
-        scanRepos();
+        void scanRepos();
       }
     })();
   }, [initialState.activeRepo, refreshAll, scanRepos]);
@@ -1328,7 +1333,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.3.0</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.4.0</span>
         </div>
       </footer>
 

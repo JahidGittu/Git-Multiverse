@@ -230,7 +230,7 @@ func stepInstall(installDir, binDir, version string) error {
 		}},
 		{"Installing CLI and tools...", 30, func() {
 			binPath := filepath.Join(installDir, "bin")
-			for _, name := range []string{"gitm", "gitmultiverse-server", "git-interceptor"} {
+			for _, name := range []string{"gitm", "git-interceptor"} {
 				src := filepath.Join(binDir, name)
 				dst := filepath.Join(binPath, name)
 				if data, err := os.ReadFile(src); err == nil {

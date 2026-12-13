@@ -60,17 +60,16 @@ const SHELL_SNIPPETS = [
 ];
 
 const CLI_REFERENCE = [
-  { group: 'Switch & Inspect', cmd: 'gitm use work-profile --global', desc: 'Switch active email, token & SSH key globally' },
-  { group: 'Switch & Inspect', cmd: 'gitm whoami', desc: 'Show effective email, credential namespace & scope here' },
-  { group: 'Fix Errors', cmd: 'gitm rescue', desc: 'Diagnose push blocks and isolate repo logins' },
-  { group: 'Fix Errors', cmd: 'gitm repo move-up', desc: 'Move .git out of a subfolder up to the parent folder' },
-  { group: 'Auto-Switch', cmd: 'gitm rule add --dir ~/work --account work', desc: 'Bind an account to a parent folder automatically' },
-  { group: 'Auto-Switch', cmd: 'gitm detect https://github.com/org/repo.git', desc: 'Preview which account matches a clone URL' },
-  { group: 'Clone & Guard', cmd: 'gitm clone https://github.com/org/repo.git', desc: 'Clone with matching account & token automatically' },
-  { group: 'Commits & Hook', cmd: 'gitm fix --apply', desc: 'Fix wrong author email on unpushed commits' },
-  { group: 'Commits & Hook', cmd: 'gitm hook install --global', desc: 'Enable global pre-commit Email Guard' },
-  { group: 'Health & Backup', cmd: 'gitm doctor', desc: 'Run environment & credential health checks' },
-  { group: 'Health & Backup', cmd: 'gitm backup && gitm restore', desc: 'Export or import an encrypted .gmv2 vault archive' },
+  { group: 'Daily Workflow', cmd: 'gitm init', desc: 'Initialize repo in any folder with chosen Git account' },
+  { group: 'Daily Workflow', cmd: 'gitm use work-profile', desc: 'Switch active email, token & SSH key for this repo' },
+  { group: 'Daily Workflow', cmd: 'gitm commit -am "message"', desc: 'Pre-checked commit (blocks placeholder email & .env secrets)' },
+  { group: 'Daily Workflow', cmd: 'gitm push', desc: 'Pre-checked push with 403 auto-diagnosis & live auth picker' },
+  { group: 'Daily Workflow', cmd: 'gitm sync', desc: 'Safely stash edits + pull --rebase + restore changes' },
+  { group: 'Daily Workflow', cmd: 'gitm undo', desc: 'Ctrl+Z recovery: soft undo, amend, or restore reflog checkpoints' },
+  { group: 'Fix & Workbench', cmd: 'gitm rescue', desc: 'Diagnose 403 push blocks, wrong emails & subfolder .git' },
+  { group: 'Fix & Workbench', cmd: 'gitm gui', desc: 'Launch GitMultiverse Desktop Cockpit on current repository' },
+  { group: 'Setup & Vault', cmd: 'gitm doctor', desc: 'Run environment & credential health checks' },
+  { group: 'Setup & Vault', cmd: 'gitm backup && gitm restore', desc: 'Export or import an encrypted .gmv2 vault archive' },
 ];
 
 export default function SystemView({
@@ -81,7 +80,7 @@ export default function SystemView({
   onZoomOut,
   onZoomReset,
   subTab: controlledSub,
-  onSubTabChange,
+  onSubTabChange: _onSubTabChange,
   focusRootsSection = false,
   onClearFocusRoots,
   onRefresh,
@@ -89,21 +88,6 @@ export default function SystemView({
   onScanRepos,
 }: SystemViewProps) {
   const { toast } = useToast();
-  const [localSub, setLocalSub] = useState<'general' | 'cli' | 'health'>('general');
-  const activeSub: 'general' | 'cli' | 'health' =
-    controlledSub === 'cli'
-      ? 'cli'
-      : controlledSub === 'health' || controlledSub === 'backup'
-      ? 'health'
-      : controlledSub === 'general'
-      ? 'general'
-      : localSub;
-
-  const setSubTab = (next: 'general' | 'cli' | 'health') => {
-    setLocalSub(next);
-    onSubTabChange?.(next);
-  };
-
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [cliInPath, setCliInPath] = useState<boolean | null>(null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
@@ -119,6 +103,8 @@ export default function SystemView({
   const [confirmUninstallOpen, setConfirmUninstallOpen] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
   const rootsRef = useRef<HTMLDivElement>(null);
+  const cliRef = useRef<HTMLDivElement>(null);
+  const healthRef = useRef<HTMLDivElement>(null);
 
   const loadInfo = async () => {
     const [info, roots, stats] = await Promise.all([
@@ -141,11 +127,15 @@ export default function SystemView({
   }, []);
 
   useEffect(() => {
-    if (focusRootsSection && activeSub === 'general') {
+    if (focusRootsSection) {
       rootsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       onClearFocusRoots?.();
+    } else if (controlledSub === 'cli') {
+      cliRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (controlledSub === 'health' || controlledSub === 'backup') {
+      healthRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, [focusRootsSection, activeSub, onClearFocusRoots]);
+  }, [focusRootsSection, controlledSub, onClearFocusRoots]);
 
   const handleInstallCLI = async () => {
     if (installing) return;
@@ -221,35 +211,10 @@ export default function SystemView({
         </button>
       </div>
 
-      {/* Clean 3 Sub-Tabs */}
-      <div className="inline-flex p-1 rounded-lg bg-app-surface border border-app-border">
-        {(
-          [
-            ['general', 'General'],
-            ['cli', 'CLI & Prompt'],
-            ['health', 'Health, Backup & Danger'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setSubTab(id)}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              activeSub === id
-                ? 'bg-app-selected text-app-selected-text'
-                : 'text-app-muted hover:text-app-text'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* SUB-TAB 1: GENERAL */}
-      {activeSub === 'general' && (
-        <div className="space-y-4">
-          <div className="surface p-5">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      {/* Flat Single-Page Layout (Appearance & Folders -> CLI -> Guard, Health, Backup -> Danger) */}
+      <div className="space-y-4">
+        <div className="surface p-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-app-text">Color Theme</div>
                 <p className="text-xs text-app-muted">Saved automatically across restarts.</p>
@@ -313,13 +278,13 @@ export default function SystemView({
                   Watched Folders
                 </div>
                 <p className="text-xs text-app-muted mt-0.5">
-                  Directories scanned for projects. Defaults to your User Home (<code className="font-mono">~</code>) unless custom roots override it.
+                  Workspace folders scanned for Git projects. Defaults to your developer folders (<code className="font-mono">Projects</code>, <code className="font-mono">Desktop</code>, <code className="font-mono">Documents</code>).
                 </p>
               </div>
               <StatusPill
                 tone="muted"
                 withIcon={false}
-                label={scanRootsList.length > 0 ? `${scanRootsList.length} Custom Root(s)` : 'Default: ~ (Home)'}
+                label={`${scanRootsList.length} Active Root(s)`}
               />
             </div>
 
@@ -355,7 +320,7 @@ export default function SystemView({
             <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
               {scanRootsList.length === 0 ? (
                 <div className="px-3 py-2.5 flex items-center justify-between text-xs text-app-muted">
-                  <span className="font-mono">~ (User Home Directory — Active Default)</span>
+                  <span className="font-mono">Developer Folders (~/Projects, ~/Desktop, ~/Documents)</span>
                   <span className="pill-muted">Default</span>
                 </div>
               ) : (
@@ -396,7 +361,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '2.3.0'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '2.4.0'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">
@@ -458,12 +423,8 @@ export default function SystemView({
               )}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* SUB-TAB 2: CLI & PROMPT */}
-      {activeSub === 'cli' && (
-        <div className="space-y-4">
+        {/* CLI & PROMPT SECTION */}
+        <div ref={cliRef} className="space-y-4">
           <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -549,11 +510,9 @@ export default function SystemView({
             )}
           </div>
         </div>
-      )}
 
-      {/* SUB-TAB 3: HEALTH, BACKUP & DANGER */}
-      {activeSub === 'health' && (
-        <div className="space-y-4">
+        {/* HEALTH, PRE-COMMIT BLOCKER, BACKUP & DANGER */}
+        <div ref={healthRef} className="space-y-4">
           <GuardHealthView embedded activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
 
           {/* Safe Debug Report */}
@@ -617,7 +576,7 @@ export default function SystemView({
             </button>
           </div>
         </div>
-      )}
+      </div>
 
       <ConfirmModal
         open={confirmUninstallOpen}

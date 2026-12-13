@@ -590,6 +590,37 @@ func TestAppV22OverhaulRPCs(t *testing.T) {
 		t.Fatalf("SubmitAuthPickerSelection failed: %v", err)
 	}
 
+	// v2.4.0 Working Tree & Daily Cockpit RPCs
+	_ = os.WriteFile(filepath.Join(repoDir, "cockpit.txt"), []byte("hello cockpit\n"), 0644)
+	wt, err := app.GetWorkingTree(repoDir)
+	if err != nil || wt == nil || wt.Clean {
+		t.Fatalf("GetWorkingTree expected dirty file, got %+v err=%v", wt, err)
+	}
+	diffPreview, err := app.GetFileDiff(repoDir, "cockpit.txt", false)
+	if err != nil || !strings.Contains(diffPreview, "hello cockpit") {
+		t.Fatalf("GetFileDiff unexpected: %q err=%v", diffPreview, err)
+	}
+	if err := app.StageRepoFiles(repoDir, []string{"cockpit.txt"}); err != nil {
+		t.Fatalf("StageRepoFiles failed: %v", err)
+	}
+	commitRes, err := app.SafeCommitRepo(repoDir, "feat: v2.4 cockpit test commit", false, true)
+	if err != nil || commitRes == nil || !commitRes.Success {
+		t.Fatalf("SafeCommitRepo failed: %+v err=%v", commitRes, err)
+	}
+	if _, err := app.UndoLastCommitSoft(repoDir); err != nil {
+		t.Fatalf("UndoLastCommitSoft failed: %v", err)
+	}
+	if err := app.UnstageRepoFiles(repoDir, []string{"cockpit.txt"}); err != nil {
+		t.Fatalf("UnstageRepoFiles failed: %v", err)
+	}
+	if _, err := app.DiscardRepoFiles(repoDir, []string{"cockpit.txt"}); err != nil {
+		t.Fatalf("DiscardRepoFiles failed: %v", err)
+	}
+	branches, err := app.ListRepoBranches(repoDir)
+	if err != nil || len(branches) == 0 {
+		t.Fatalf("ListRepoBranches failed: %+v err=%v", branches, err)
+	}
+
 	// RemoveUserCompletelyWithOptions(false): wipes DB accounts while keeping ~/.gitconfig entries intact
 	sentinelCfg := "[user]\n\tname = Init User\n\temail = init@example.com\n[credential]\n\thelper = !gitm credential\n"
 	if err := os.WriteFile(gitCfgPath, []byte(sentinelCfg), 0644); err != nil {

@@ -4,52 +4,46 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/gitmultiverse/gitmultiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
-var Version = "2.3.0"
+var Version = "2.4.0"
 
 var RootCmd = &cobra.Command{
 	Use:   "gitm",
-	Short: "GitMultiverse - The Ultimate Multi-Git Account Manager",
-	Long: `GitMultiverse is a tool that handles Git accounts so well,
-developers forget they ever had multiple accounts.
+	Short: "GitMultiverse - Zero-403 Multi-Account Git Cockpit",
+	Long: `GitMultiverse isolates per-folder Git identities, HTTPS credentials, and SSH keys
+so personal, freelance, and client work never collide.
 
-Features:
-- Auto-Detection: Automatically detects the correct account
-- Solo Mode: Works completely offline, no registration required
-- Encrypted Storage: AES-256-GCM for all sensitive data
-- GUI + CLI: Beautiful desktop app + powerful command-line tool
-- Cross-Platform: Windows, macOS, Linux support
+Quick Daily Workflow:
+  gitm init                 Initialize a repo with an explicit account
+  gitm use <account>        Bind folder identity, token & SSH key
+  gitm commit -am "msg"     Pre-checked commit (blocks wrong email & .env secrets)
+  gitm push                 Pre-checked push with live 403 rescue
+  gitm sync                 Safe pull --rebase --autostash
+  gitm undo                 Friendly Ctrl+Z for unpushed mistakes
+  gitm rescue               Diagnose & auto-fix 403 push errors
+  gitm gui                  Open the Desktop Workbench
 
-For more information, visit: https://gitmultiverse.com`,
+Power & plumbing subcommands (account, rule, clone, scan, ssh-key, hook,
+backup, restore, pattern, detect, doctor) remain available by name.`,
 	Version: Version,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// Interactive main menu when no subcommand provided
-		fmt.Println("\n  🚀 GitMultiverse (↑↓ select, Enter to run)")
-		idx, err := SelectOption("What would you like to do?", []string{
-			"Initialize repo with chosen account (init)",
-			"Safe commit (guard email & secrets)",
-			"Safe push (pre-check & 403 rescue)",
-			"Sync branch (stash + pull --rebase + pop)",
-			"Undo / Ctrl+Z (reflog & rescue branch)",
-			"Open Desktop Workbench GUI",
-			"Rescue 403 / Auth Issues",
-			"Manage accounts",
-			"Switch identity (use)",
-			"Detect account for URL",
-			"Clone repository",
-			"Manage directory rules",
-			"Manage commits & fix wrong emails",
-			"Fix wrong-identity commits",
-			"SSH keys",
-			"Backup / Restore",
-			"Hooks",
-			"Auth (OAuth import)",
-			"Status",
-			"Doctor (diagnose)",
-			"Show help",
+		printCurrentRepoBanner()
+
+		fmt.Println("  GitMultiverse (arrow keys + Enter):")
+		idx, err := SelectOption("Choose action:", []string{
+			"Commit safely (check email & secrets)",
+			"Push safely (pre-check & 403 rescue)",
+			"Switch Git account for this folder",
+			"Sync branch (pull --rebase --autostash)",
+			"Initialize repo with chosen account",
+			"Fix 403 / undo last commit / accounts",
+			"Open Desktop Workbench (GUI)",
+			"Show command help",
 		}, 0)
 		if err != nil {
 			if IsInterrupt(err) {
@@ -58,17 +52,25 @@ For more information, visit: https://gitmultiverse.com`,
 			}
 			return err
 		}
-		children := []*cobra.Command{
-			initCmd, commitCmd, pushCmd, syncCmd, undoCmd, guiCmd,
-			rescueCmd, accountCmd, useCmd, detectCmd, cloneCmd, ruleCmd, commitCmd, fixCmd,
-			sshKeyCmd, backupCmd, hookCmd, authCmd, statusCmd, doctorCmd,
-		}
-		if idx == len(children) {
-			return cmd.Help()
-		}
-		// For backup, we have backup+restore; show submenu
-		if children[idx] == backupCmd {
-			subIdx, subErr := SelectOption("Backup or Restore?", []string{"Backup", "Restore"}, 0)
+
+		switch idx {
+		case 0:
+			return commitCmd.RunE(commitCmd, nil)
+		case 1:
+			return pushCmd.RunE(pushCmd, nil)
+		case 2:
+			return useCmd.RunE(useCmd, nil)
+		case 3:
+			return syncCmd.RunE(syncCmd, nil)
+		case 4:
+			return initCmd.RunE(initCmd, nil)
+		case 5:
+			subIdx, subErr := SelectOption("Rescue, Undo, or Accounts:", []string{
+				"Rescue 403 / identity mismatch",
+				"Undo last commit / reflog recovery (Ctrl+Z)",
+				"Manage saved accounts & logins",
+				"Run system doctor",
+			}, 0)
 			if subErr != nil {
 				if IsInterrupt(subErr) {
 					fmt.Println("\n  Cancelled.")
@@ -76,33 +78,58 @@ For more information, visit: https://gitmultiverse.com`,
 				}
 				return subErr
 			}
-			if subIdx == 1 {
-				return restoreCmd.RunE(restoreCmd, nil)
+			switch subIdx {
+			case 0:
+				return rescueCmd.RunE(rescueCmd, nil)
+			case 1:
+				return undoCmd.RunE(undoCmd, nil)
+			case 2:
+				return accountCmd.RunE(accountCmd, nil)
+			default:
+				return doctorCmd.RunE(doctorCmd, nil)
 			}
-			return backupCmd.RunE(backupCmd, nil)
+		case 6:
+			return guiCmd.RunE(guiCmd, nil)
+		default:
+			return cmd.Help()
 		}
-		// Commands with subcommands: show their menu
-		if children[idx] == accountCmd {
-			return accountCmd.RunE(accountCmd, nil)
-		}
-		if children[idx] == sshKeyCmd {
-			return sshKeyCmd.RunE(sshKeyCmd, nil)
-		}
-		if children[idx] == ruleCmd {
-			return ruleCmd.RunE(ruleCmd, nil)
-		}
-		if children[idx] == commitCmd {
-			return commitCmd.RunE(commitCmd, nil)
-		}
-		if children[idx] == authCmd {
-			return authCmd.RunE(authCmd, nil)
-		}
-		if children[idx] == hookCmd {
-			return hookCmd.RunE(hookCmd, nil)
-		}
-		// Leaf commands: run directly
-		return children[idx].RunE(children[idx], nil)
 	},
+}
+
+func printCurrentRepoBanner() {
+	wd, err := os.Getwd()
+	if err != nil {
+		wd = "."
+	}
+	fmt.Println("\n────────────────────────────────────────────────────────────")
+	if !services.IsGitRepositoryDir(wd) {
+		fmt.Printf("  Folder: %s  (not a Git repo — choose 'Initialize' below)\n", wd)
+		fmt.Println("────────────────────────────────────────────────────────────")
+		return
+	}
+	branch := "HEAD"
+	changesSummary := "clean"
+	if wt, wErr := services.GetRepoWorkingTree(wd); wErr == nil && wt != nil {
+		if wt.CurrentBranch != "" {
+			branch = wt.CurrentBranch
+		}
+		changesSummary = fmt.Sprintf("%d changed · %d ahead", len(wt.Files), wt.AheadCount)
+	}
+	nameOut, _ := services.HiddenCmd("git", "-C", wd, "config", "user.name").Output()
+	emailOut, _ := services.HiddenCmd("git", "-C", wd, "config", "user.email").Output()
+	helperOut, _ := services.HiddenCmd("git", "-C", wd, "config", "--get-all", "credential.helper").Output()
+	authorName := strings.TrimSpace(string(nameOut))
+	authorEmail := strings.TrimSpace(string(emailOut))
+	if authorEmail == "" {
+		authorEmail = "unset"
+	}
+	authLabel := "OS Default"
+	if strings.Contains(string(helperOut), "gitm credential") {
+		authLabel = "Isolated (gitm)"
+	}
+	fmt.Printf("  Repo:   %s  [%s | %s]\n", filepath.Base(wd), branch, changesSummary)
+	fmt.Printf("  Author: %s <%s>  |  Auth: %s\n", authorName, authorEmail, authLabel)
+	fmt.Println("────────────────────────────────────────────────────────────")
 }
 
 func Execute() error {
@@ -113,6 +140,19 @@ func init() {
 	RootCmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose output")
 	RootCmd.PersistentFlags().BoolP("quiet", "q", false, "Suppress non-essential output")
 	RootCmd.PersistentFlags().StringP("config", "c", "", "Config file path")
+
+	// Keep --help laser-focused on the core daily workflow while leaving all
+	// plumbing & power-user commands 100% runnable by name.
+	for _, hidden := range []*cobra.Command{
+		credentialCmd, promptCmd, hookCmd, installCmd, uninstallCmd,
+		patternCmd, detectCmd, repoCmd, reportCmd, ruleCmd,
+		backupCmd, restoreCmd, sshKeyCmd, authCmd, fixCmd,
+		whoamiCmd, importCmd, scanCmd, updateCmd,
+	} {
+		if hidden != nil {
+			hidden.Hidden = true
+		}
+	}
 }
 
 func getConfigDir() string {

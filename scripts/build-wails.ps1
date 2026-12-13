@@ -19,13 +19,11 @@ npm run build
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Frontend build failed" }
 Pop-Location
 
-# Step 3: Build CLI, Server, Interceptor
-Write-Host "[3/6] Building CLI, server & interceptor..." -ForegroundColor Yellow
+# Step 3: Build CLI & Interceptor
+Write-Host "[3/6] Building CLI & interceptor..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Path bin -Force | Out-Null
 go build -ldflags "-s -w" -o bin/gitm.exe ./cmd/cli
 if ($LASTEXITCODE -ne 0) { throw "gitm build failed" }
-go build -ldflags "-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
-if ($LASTEXITCODE -ne 0) { throw "server build failed" }
 go build -ldflags "-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
 if ($LASTEXITCODE -ne 0) { throw "interceptor build failed" }
 
@@ -34,7 +32,6 @@ Write-Host "[4/6] Staging embedded binaries..." -ForegroundColor Yellow
 $embedDir = "cmd/GitMultiverse/bin"
 New-Item -ItemType Directory -Path $embedDir -Force | Out-Null
 Copy-Item "bin/gitm.exe" "$embedDir/gitm.exe" -Force
-Copy-Item "bin/gitmultiverse-server.exe" "$embedDir/gitmultiverse-server.exe" -Force
 Copy-Item "bin/git-interceptor.exe" "$embedDir/git-interceptor.exe" -Force
 
 # Step 5: Embed Windows resources
@@ -50,7 +47,7 @@ if (Get-Command rsrc -ErrorAction SilentlyContinue) {
 
 # Step 6: Build Wails v2 application natively via Go
 Write-Host "[6/6] Building Wails v2 desktop binary..." -ForegroundColor Yellow
-go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.3.0 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.3.0" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.4.0 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.4.0" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 if ($LASTEXITCODE -ne 0) { throw "Wails desktop build failed" }
 
 Write-Host "Build Complete: bin/GitMultiverse.exe" -ForegroundColor Green

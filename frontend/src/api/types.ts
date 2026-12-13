@@ -8,6 +8,9 @@ export interface Account {
   provider: string;
   account_type: string;
   ssh_key_id: string | null;
+  ssh_ready?: boolean;
+  ssh_key_name?: string;
+  auth_summary?: string;
   gpg_key_id: string;
   has_token: boolean;
   is_active: boolean;
@@ -526,4 +529,61 @@ export interface UpdateApplyResult {
   installedPath: string;
   checksumVerified: boolean;
   message: string;
+}
+
+export interface WorkingTreeFile {
+  path: string;
+  origPath?: string;
+  code: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  sensitive: boolean;
+  oversized: boolean;
+}
+
+export interface WorkingTreeStatus {
+  repoPath: string;
+  currentBranch: string;
+  upstream?: string;
+  aheadCount: number;
+  behindCount: number;
+  detachedHead: boolean;
+  files: WorkingTreeFile[];
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  conflictedCount: number;
+  clean: boolean;
+  canUndoCommit: boolean;
+}
+
+export interface RepoBranchInfo {
+  name: string;
+  current: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+}
+
+export interface SafeCommitResult {
+  success: boolean;
+  commitHash?: string;
+  summary: string;
+  authorName?: string;
+  authorEmail?: string;
+  blockedBy?: string;
+}
+
+export interface SafePushResult {
+  success: boolean;
+  summary: string;
+  blockedBy?: string;
+  inspection?: RepoConfigInspection;
+}
+
+export interface SafeSyncResult {
+  success: boolean;
+  summary: string;
+  conflict: boolean;
 }

@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownUp,
   ArrowLeftRight,
   Check,
+  CheckCircle2,
   Code2,
   Copy,
   Edit3,
   ExternalLink,
   FolderOpen,
+  GitBranch,
   GitCommitHorizontal,
   KeyRound,
   Loader2,
   Lock,
+  Minus,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Terminal,
   Trash2,
+  Upload,
   UserCheck,
   UserCog,
   Wrench,
@@ -26,15 +33,20 @@ import ConfirmModal from '../components/ConfirmModal';
 import ConfigPreviewModal from '../components/ConfigPreviewModal';
 import StatusPill from '../components/StatusPill';
 import {
+  addFileToGitignore,
   applyRescueFix,
   bulkReauthor,
   clearRepoIndexLock,
+  discardRepoFiles,
   findMismatchedCommits,
   fixMismatchedCommits,
   getCommitFullMessage,
+  getFileDiff,
+  getWorkingTree,
   inspectRepoSafety,
   installHook,
   listCommits,
+  listRepoBranches,
   openInEditor,
   openInFileExplorer,
   openInTerminal,
@@ -42,9 +54,16 @@ import {
   removeHook,
   reauthorCommit,
   rewordCommit,
+  safeCommitRepo,
+  safePushRepo,
+  safeSyncRepo,
   scrubRepoUnpushedFile,
+  stageRepoFiles,
+  switchOrCreateBranch,
   testRepoAuth,
   toggleRepoSSHSigning,
+  undoLastCommitSoft,
+  unstageRepoFiles,
 } from '../api';
 import type {
   Account,
@@ -54,8 +73,12 @@ import type {
   DirectoryRule,
   MismatchedCommit,
   RepoAuthTestResult,
+  RepoBranchInfo,
   RepoConfigInspection,
   RepoSafetyReport,
+  SafePushResult,
+  WorkingTreeFile,
+  WorkingTreeStatus,
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
@@ -110,7 +133,7 @@ export default function WorkspaceView({
   onImportAccounts,
 }: WorkspaceViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'identity' | 'commits' | 'config'>('identity');
+  const [subTab, setSubTab] = useState<'changes' | 'identity' | 'history'>('changes');
   const [selectedAcct, setSelectedAcct] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
   const [busyAction, setBusyAction] = useState('');
@@ -124,6 +147,20 @@ export default function WorkspaceView({
   } | null>(null);
   const [confirmUnset, setConfirmUnset] = useState<{ scope: string; key: string } | null>(null);
   const [confirmUnpushedOpen, setConfirmUnpushedOpen] = useState(false);
+
+  // Changes & Ship daily cockpit state
+  const [workingTree, setWorkingTree] = useState<WorkingTreeStatus | null>(null);
+  const [wtLoading, setWtLoading] = useState(false);
+  const [branches, setBranches] = useState<RepoBranchInfo[]>([]);
+  const [newBranchOpen, setNewBranchOpen] = useState(false);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [selectedFile, setSelectedFile] = useState<{ path: string; staged: boolean } | null>(null);
+  const [diffText, setDiffText] = useState('');
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [commitMsg, setCommitMsg] = useState('');
+  const [shipAlert, setShipAlert] = useState<{ tone: 'warn' | 'err'; message: string; blockedBy?: string; pushResult?: SafePushResult } | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<WorkingTreeFile | null>(null);
+  const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
 
   // Commits state
   const [commits, setCommits] = useState<CommitInfo[]>([]);
@@ -144,11 +181,62 @@ export default function WorkspaceView({
 
   const effectiveRepo = inspection?.repoPath || repoPath || '';
 
+  const loadWorkingTree = async (target = effectiveRepo, autoPickTab = false) => {
+    if (!target.trim()) {
+      setWorkingTree(null);
+      setBranches([]);
+      setDiffText('');
+      return;
+    }
+    setWtLoading(true);
+    try {
+      const [wt, br] = await Promise.all([
+        getWorkingTree(target).catch(() => null),
+        listRepoBranches(target).catch(() => []),
+      ]);
+      setWorkingTree(wt);
+      setBranches(br);
+      if (wt && wt.files.length > 0) {
+        const keepCurrent =
+          selectedFile && wt.files.find((f) => f.path === selectedFile.path && f.staged === selectedFile.staged);
+        const targetFile = keepCurrent || wt.files.find((f) => f.staged) || wt.files[0];
+        if (targetFile) {
+          setSelectedFile({ path: targetFile.path, staged: targetFile.staged });
+          setDiffLoading(true);
+          try {
+            setDiffText(await getFileDiff(target, targetFile.path, targetFile.staged));
+          } catch (e) {
+            setDiffText(String(e));
+          } finally {
+            setDiffLoading(false);
+          }
+        }
+      } else {
+        setSelectedFile(null);
+        setDiffText('');
+      }
+      if (autoPickTab) {
+        const hasDirtyOrAhead = Boolean(wt && (wt.files.length > 0 || wt.aheadCount > 0));
+        const hasIssues = (inspection?.issues?.length || 0) > 0;
+        setSubTab(hasDirtyOrAhead ? 'changes' : hasIssues ? 'identity' : 'changes');
+      }
+    } finally {
+      setWtLoading(false);
+    }
+  };
+
   useEffect(() => {
     setSelectedAcct('');
     setAuthTestRes(null);
     setSafetyRes(null);
     setForcePushTip('');
+    setShipAlert(null);
+    setSelectedFile(null);
+    setDiffText('');
+    setNewBranchOpen(false);
+    setNewBranchName('');
+    void loadWorkingTree(effectiveRepo, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveRepo]);
 
   useEffect(() => {
@@ -448,14 +536,21 @@ export default function WorkspaceView({
           </div>
         </div>
 
-        {/* 3-Layer Mental Model Strip + Sub-Tabs (kept strictly single-line at desktop widths) */}
+        {/* 3 crisp single-line tabs: Daily Cockpit -> Identity & Auth -> History & Config */}
         <div className="flex flex-col gap-2 pt-1">
           <div className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit overflow-x-auto max-w-full">
             {(
               [
-                ['identity', 'Identity & Auth'],
-                ['commits', `Commit History${alertCommitCount > 0 ? ` (${alertCommitCount})` : ''}`],
-                ['config', `Remotes & Config (${waterfall.length})`],
+                [
+                  'changes',
+                  `Changes & Ship${
+                    workingTree && (workingTree.files.length > 0 || workingTree.aheadCount > 0)
+                      ? ` (${workingTree.files.length}${workingTree.aheadCount > 0 ? ` · ↑${workingTree.aheadCount}` : ''})`
+                      : ''
+                  }`,
+                ],
+                ['identity', `Identity & Auth${issues.length > 0 ? ` (${issues.length})` : ''}`],
+                ['history', `History & Config${alertCommitCount > 0 ? ` (${alertCommitCount})` : ''}`],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -482,7 +577,7 @@ export default function WorkspaceView({
             <StatusPill
               tone={pushAuthReady ? 'ok' : 'warn'}
               withIcon={false}
-              label={`Push: ${isSSHRemote ? 'SSH' : credIsolated ? 'Per-Repo PAT' : 'OS Cached'}`}
+              label={`Push Login: ${isSSHRemote ? 'SSH' : credIsolated ? 'Isolated' : 'OS Cached'}`}
             />
             <StatusPill tone="info" withIcon={false} label={`Scope: ${emailScopeLabel}`} />
           </div>
@@ -530,7 +625,604 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* SUB-TAB 1: IDENTITY & AUTH */}
+      {/* SUB-TAB 1: DAILY WORKING TREE COCKPIT (CHANGES & SHIP) */}
+      {subTab === 'changes' && (
+        <div className="space-y-4">
+          {/* Identity Lock + Branch + Sync/Push/Undo Bar */}
+          <div className="surface p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <div className="flex items-center gap-1.5 text-xs">
+                <Lock className={`w-3.5 h-3.5 shrink-0 ${isPlaceholderEmail(inspection?.effectiveEmail || '') ? 'text-app-warn' : 'text-app-ok'}`} />
+                <span className="text-app-muted">Locked Author:</span>
+                <span className="font-mono font-medium text-app-text truncate">
+                  {inspection?.effectiveName || 'Unset'} &lt;{inspection?.effectiveEmail || 'unset'}&gt;
+                </span>
+              </div>
+
+              {accounts.length > 0 && (
+                <select
+                  aria-label="Quick switch locked account"
+                  title="Switch locked account for this repo"
+                  value={activeAcctChoice}
+                  onChange={async (e) => {
+                    const next = e.target.value;
+                    setSelectedAcct(next);
+                    if (next) {
+                      await onSwitchProfile(next, 'local');
+                      await loadWorkingTree(effectiveRepo);
+                    }
+                  }}
+                  className="input py-1 px-2 text-xs w-auto max-w-[145px]"
+                >
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.name}>
+                      Switch: {a.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              {/* Branch switcher */}
+              <div className="inline-flex items-center gap-1">
+                <GitBranch className="w-3.5 h-3.5 text-app-accent-soft" />
+                <select
+                  aria-label="Active branch"
+                  value={workingTree?.currentBranch || ''}
+                  onChange={async (e) => {
+                    const br = e.target.value;
+                    if (!br || br === workingTree?.currentBranch) return;
+                    setBusyAction('branch');
+                    try {
+                      await switchOrCreateBranch(effectiveRepo, br, false);
+                      await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo)]);
+                      toast(`Switched to branch '${br}'`, 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusyAction('');
+                    }
+                  }}
+                  className="input py-1 px-2 text-xs font-mono w-auto max-w-[160px]"
+                >
+                  {branches.length === 0 && (
+                    <option value={workingTree?.currentBranch || 'main'}>
+                      {workingTree?.currentBranch || 'main'}
+                    </option>
+                  )}
+                  {branches.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}{b.ahead > 0 ? ` (↑${b.ahead})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setNewBranchOpen((v) => !v)}
+                  className="btn-ghost px-1.5 py-1"
+                  title="Create new branch"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={async () => {
+                  setBusyAction('sync');
+                  setShipAlert(null);
+                  try {
+                    const res = await safeSyncRepo(effectiveRepo);
+                    if (!res.success) {
+                      setShipAlert({ tone: 'warn', message: res.summary });
+                    } else {
+                      toast(res.summary, 'success');
+                    }
+                    await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusyAction('');
+                  }
+                }}
+                className="btn-secondary py-1 px-2.5"
+                title="Safely pull latest changes (pull --rebase --autostash)"
+              >
+                {busyAction === 'sync' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowDownUp className="w-3.5 h-3.5" />}
+                Sync{workingTree && workingTree.behindCount > 0 ? ` (↓${workingTree.behindCount})` : ''}
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={async () => {
+                  setBusyAction('push');
+                  setShipAlert(null);
+                  try {
+                    const res = await safePushRepo(effectiveRepo, false);
+                    if (res.success) {
+                      toast(res.summary, 'success');
+                      await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                    } else {
+                      setShipAlert({ tone: 'err', message: res.summary, blockedBy: res.blockedBy, pushResult: res });
+                    }
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusyAction('');
+                  }
+                }}
+                className={workingTree && workingTree.aheadCount > 0 ? 'btn-primary py-1 px-2.5' : 'btn-secondary py-1 px-2.5'}
+              >
+                {busyAction === 'push' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                Push{workingTree && workingTree.aheadCount > 0 ? ` (${workingTree.aheadCount})` : ''}
+              </button>
+
+              {workingTree?.canUndoCommit && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => setConfirmUndoOpen(true)}
+                  className="btn-ghost py-1 px-2"
+                  title="Undo last commit safely (keeps all edits staged)"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Undo Commit
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={wtLoading}
+                onClick={() => void loadWorkingTree(effectiveRepo)}
+                className="btn-ghost px-2 py-1"
+                title="Refresh working tree"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${wtLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Inline New Branch Prompt */}
+          {newBranchOpen && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newBranchName.trim()) return;
+                setBusyAction('branch');
+                try {
+                  await switchOrCreateBranch(effectiveRepo, newBranchName.trim(), true);
+                  toast(`Created & switched to '${newBranchName.trim()}'`, 'success');
+                  setNewBranchOpen(false);
+                  setNewBranchName('');
+                  await loadWorkingTree(effectiveRepo);
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+              className="surface p-3 flex items-center gap-2 text-xs"
+            >
+              <GitBranch className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+              <input
+                value={newBranchName}
+                onChange={(e) => setNewBranchName(e.target.value)}
+                placeholder="feat/new-branch-name"
+                className="input font-mono flex-1"
+                autoFocus
+              />
+              <button type="submit" disabled={!newBranchName.trim() || busyAction === 'branch'} className="btn-primary py-1">
+                Create Branch
+              </button>
+              <button type="button" onClick={() => setNewBranchOpen(false)} className="btn-ghost py-1">
+                Cancel
+              </button>
+            </form>
+          )}
+
+          {/* Inline Safety / Push Blocker Remediation Banner */}
+          {shipAlert && (
+            <div className={`surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${shipAlert.tone === 'err' ? 'border-app-err/50' : 'border-app-warn/50'}`}>
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold text-app-text flex items-center gap-1.5">
+                  <ShieldAlert className={`w-4 h-4 shrink-0 ${shipAlert.tone === 'err' ? 'text-app-err' : 'text-app-warn'}`} />
+                  <span>{shipAlert.blockedBy ? `Action Blocked (${shipAlert.blockedBy})` : 'Needs Attention'}</span>
+                </div>
+                <div className="text-app-muted break-words font-mono text-[11px]">{shipAlert.message}</div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {shipAlert.blockedBy === 'auth-403' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubTab('identity');
+                      onOpenDiagnose(shipAlert.message);
+                    }}
+                    className="btn-primary py-1"
+                  >
+                    Fix 403 / Auth
+                  </button>
+                )}
+                {shipAlert.blockedBy === 'identity' && (
+                  <button type="button" onClick={() => setSubTab('identity')} className="btn-primary py-1">
+                    Open Identity &amp; Auth
+                  </button>
+                )}
+                <button type="button" onClick={() => setShipAlert(null)} className="btn-ghost py-1">
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Modified Working Tree Split Pane (Left: Files | Right: Diff + Commit Box) */}
+          {wtLoading && !workingTree ? (
+            <div className="surface p-8 text-center text-xs text-app-muted">Inspecting working tree...</div>
+          ) : !workingTree || workingTree.clean ? (
+            <div className="surface p-7 text-center space-y-3">
+              <CheckCircle2 className="w-8 h-8 text-app-ok mx-auto" />
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-app-text">
+                  Working tree clean on <code className="font-mono text-app-accent-soft">{workingTree?.currentBranch || 'HEAD'}</code>
+                </div>
+                <p className="text-xs text-app-muted">
+                  {workingTree && workingTree.aheadCount > 0
+                    ? `${workingTree.aheadCount} local commit(s) ready to push under ${inspection?.effectiveEmail || 'your active profile'}.`
+                    : 'No uncommitted changes waiting. Edit files in your IDE or switch branches above.'}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                {workingTree && workingTree.aheadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBusyAction('push');
+                      try {
+                        const res = await safePushRepo(effectiveRepo, false);
+                        if (res.success) toast(res.summary, 'success');
+                        else setShipAlert({ tone: 'err', message: res.summary, blockedBy: res.blockedBy, pushResult: res });
+                        await loadWorkingTree(effectiveRepo);
+                      } finally {
+                        setBusyAction('');
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Push {workingTree.aheadCount} Commit(s)
+                  </button>
+                )}
+                <button type="button" onClick={() => openInEditor(effectiveRepo).catch(() => {})} className="btn-secondary">
+                  <Code2 className="w-3.5 h-3.5" /> Open in VS Code
+                </button>
+                <button type="button" onClick={() => openInTerminal(effectiveRepo).catch(() => {})} className="btn-secondary">
+                  <Terminal className="w-3.5 h-3.5" /> Open Terminal
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Left Pane: Staged & Modified File Lists */}
+              <div className="lg:col-span-5 surface overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-app-border flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-app-text">
+                    Changed Files ({workingTree.files.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={async () => {
+                        setBusyAction('stage-all');
+                        try {
+                          await stageRepoFiles(effectiveRepo, []);
+                          await loadWorkingTree(effectiveRepo);
+                        } finally {
+                          setBusyAction('');
+                        }
+                      }}
+                      className="btn-ghost py-0.5 px-2 text-[11px]"
+                    >
+                      Stage All
+                    </button>
+                    {workingTree.stagedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={async () => {
+                          setBusyAction('unstage-all');
+                          try {
+                            await unstageRepoFiles(effectiveRepo, []);
+                            await loadWorkingTree(effectiveRepo);
+                          } finally {
+                            setBusyAction('');
+                          }
+                        }}
+                        className="btn-ghost py-0.5 px-2 text-[11px]"
+                      >
+                        Unstage All
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Staged Section */}
+                {workingTree.files.some((f) => f.staged) && (
+                  <div>
+                    <div className="px-3.5 py-1.5 bg-app-input/70 border-b border-app-border text-[11px] font-semibold text-app-ok flex items-center justify-between">
+                      <span>STAGED ({workingTree.files.filter((f) => f.staged).length})</span>
+                    </div>
+                    <div className="divide-y divide-app-border">
+                      {workingTree.files
+                        .filter((f) => f.staged)
+                        .map((f) => {
+                          const isSel = selectedFile?.path === f.path && selectedFile?.staged;
+                          return (
+                            <div
+                              key={`s:${f.path}`}
+                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                isSel ? 'bg-app-selected/40' : 'hover:bg-app-hover/40'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setSelectedFile({ path: f.path, staged: true });
+                                  setDiffLoading(true);
+                                  try {
+                                    setDiffText(await getFileDiff(effectiveRepo, f.path, true));
+                                  } finally {
+                                    setDiffLoading(false);
+                                  }
+                                }}
+                                className="min-w-0 flex-1 text-left flex items-center gap-1.5"
+                              >
+                                <span className="pill-ok font-mono text-[10px] shrink-0">{f.code.trim() || 'M'}</span>
+                                <span className="font-mono text-app-text truncate">{f.path}</span>
+                                {f.sensitive && <StatusPill tone="critical" label=".env/Secret" />}
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {f.sensitive && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await addFileToGitignore(effectiveRepo, f.path);
+                                      toast(`Added ${f.path} to .gitignore & unstaged safely`, 'success');
+                                      await loadWorkingTree(effectiveRepo);
+                                    }}
+                                    className="btn-secondary py-0.5 px-1.5 text-[11px]"
+                                    title="Unstage and add to .gitignore without deleting file"
+                                  >
+                                    Ignore
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await unstageRepoFiles(effectiveRepo, [f.path]);
+                                    await loadWorkingTree(effectiveRepo);
+                                  }}
+                                  className="btn-ghost p-1"
+                                  title="Unstage file"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Unstaged / Untracked Section */}
+                {workingTree.files.some((f) => f.unstaged) && (
+                  <div>
+                    <div className="px-3.5 py-1.5 bg-app-input/70 border-y border-app-border text-[11px] font-semibold text-app-muted">
+                      CHANGES ({workingTree.files.filter((f) => f.unstaged).length})
+                    </div>
+                    <div className="divide-y divide-app-border">
+                      {workingTree.files
+                        .filter((f) => f.unstaged)
+                        .map((f) => {
+                          const isSel = selectedFile?.path === f.path && !selectedFile?.staged;
+                          return (
+                            <div
+                              key={`u:${f.path}`}
+                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                isSel ? 'bg-app-selected/40' : 'hover:bg-app-hover/40'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setSelectedFile({ path: f.path, staged: false });
+                                  setDiffLoading(true);
+                                  try {
+                                    setDiffText(await getFileDiff(effectiveRepo, f.path, false));
+                                  } finally {
+                                    setDiffLoading(false);
+                                  }
+                                }}
+                                className="min-w-0 flex-1 text-left flex items-center gap-1.5"
+                              >
+                                <span className={`${f.sensitive ? 'pill-warn' : 'pill-muted'} font-mono text-[10px] shrink-0`}>
+                                  {f.code.trim() || '?'}
+                                </span>
+                                <span className="font-mono text-app-text truncate">{f.path}</span>
+                                {f.sensitive && <StatusPill tone="warn" label="Secret Risk" />}
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {f.sensitive && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await addFileToGitignore(effectiveRepo, f.path);
+                                      toast(`Added ${f.path} to .gitignore cleanly`, 'success');
+                                      await loadWorkingTree(effectiveRepo);
+                                    }}
+                                    className="btn-secondary py-0.5 px-1.5 text-[11px]"
+                                    title="Ignore in .gitignore (keeps local disk file)"
+                                  >
+                                    Ignore
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await stageRepoFiles(effectiveRepo, [f.path]);
+                                    await loadWorkingTree(effectiveRepo);
+                                  }}
+                                  className="btn-ghost p-1"
+                                  title="Stage file"
+                                >
+                                  <Plus className="w-3.5 h-3.5 text-app-ok" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDiscardTarget(f)}
+                                  className="btn-ghost p-1 text-app-err"
+                                  title="Discard local changes"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Pane: Diff Preview & Safe Commit Box */}
+              <div className="lg:col-span-7 space-y-3 min-w-0">
+                <div className="surface overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-app-border flex items-center justify-between text-xs bg-app-input/40">
+                    <span className="font-mono text-app-text truncate">
+                      {selectedFile
+                        ? `${selectedFile.staged ? 'Staged Diff' : 'Working Diff'}: ${selectedFile.path}`
+                        : 'Select a modified file to inspect diff'}
+                    </span>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto bg-app-input/30 p-3 font-mono text-[11px] leading-relaxed select-text">
+                    {diffLoading ? (
+                      <div className="text-app-muted">Loading diff...</div>
+                    ) : !diffText ? (
+                      <div className="text-app-dim">Select any file on the left to review changes line by line.</div>
+                    ) : (
+                      diffText.split('\n').map((line, i) => {
+                        const cls = line.startsWith('+') && !line.startsWith('+++')
+                          ? 'text-app-ok bg-app-ok/10 px-1 rounded-xs'
+                          : line.startsWith('-') && !line.startsWith('---')
+                          ? 'text-app-err bg-app-err/10 px-1 rounded-xs'
+                          : line.startsWith('@@')
+                          ? 'text-app-accent-soft'
+                          : 'text-app-muted';
+                        return (
+                          <div key={i} className={`whitespace-pre-wrap break-all ${cls}`}>
+                            {line || ' '}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Safe Commit Box */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!commitMsg.trim()) return;
+                    setBusyAction('commit');
+                    setShipAlert(null);
+                    try {
+                      const stageAllIfNoneStaged = workingTree.stagedCount === 0;
+                      const res = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
+                      if (!res.success) {
+                        setShipAlert({ tone: 'warn', message: res.summary, blockedBy: res.blockedBy });
+                        return;
+                      }
+                      setCommitMsg('');
+                      toast(res.summary, 'success');
+                      await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusyAction('');
+                    }
+                  }}
+                  className="surface p-3.5 space-y-2.5"
+                >
+                  <textarea
+                    rows={2}
+                    value={commitMsg}
+                    onChange={(e) => setCommitMsg(e.target.value)}
+                    placeholder="Commit message (checks locked author & blocks staged .env secrets)..."
+                    className="input font-mono text-xs resize-none"
+                  />
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] text-app-muted truncate">
+                      Commits as <code className="font-mono text-app-text">{inspection?.effectiveEmail || 'unset'}</code>
+                      {workingTree.stagedCount === 0 ? ' (will stage non-secret edits)' : ` · ${workingTree.stagedCount} staged`}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={!commitMsg.trim() || Boolean(busyAction)}
+                        className="btn-secondary py-1.5"
+                      >
+                        {busyAction === 'commit' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {workingTree.stagedCount > 0 ? `Commit Staged (${workingTree.stagedCount})` : 'Stage & Commit'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!commitMsg.trim() || Boolean(busyAction)}
+                        onClick={async () => {
+                          if (!commitMsg.trim()) return;
+                          setBusyAction('commit-push');
+                          setShipAlert(null);
+                          try {
+                            const stageAllIfNoneStaged = workingTree.stagedCount === 0;
+                            const cRes = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
+                            if (!cRes.success) {
+                              setShipAlert({ tone: 'warn', message: cRes.summary, blockedBy: cRes.blockedBy });
+                              return;
+                            }
+                            setCommitMsg('');
+                            const pRes = await safePushRepo(effectiveRepo, false);
+                            if (!pRes.success) {
+                              setShipAlert({ tone: 'err', message: pRes.summary, blockedBy: pRes.blockedBy, pushResult: pRes });
+                              toast(`${cRes.summary} — push needs review`, 'warning');
+                            } else {
+                              toast(`${cRes.summary} & pushed cleanly`, 'success');
+                            }
+                            await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          } finally {
+                            setBusyAction('');
+                          }
+                        }}
+                        className="btn-primary py-1.5"
+                      >
+                        {busyAction === 'commit-push' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <Upload className="w-3.5 h-3.5" />
+                        Commit &amp; Push
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: IDENTITY & AUTH */}
       {subTab === 'identity' && (
         <div className="space-y-4">
           {overriddenEntries.length > 0 && (
@@ -545,7 +1237,7 @@ export default function WorkspaceView({
               </div>
               <button
                 type="button"
-                onClick={() => setSubTab('config')}
+                onClick={() => setSubTab('history')}
                 className="btn-secondary py-1 shrink-0"
               >
                 Inspect Settings
@@ -921,9 +1613,9 @@ export default function WorkspaceView({
                 {primaryRemote && accounts.length > 0 && activeAcctChoice && (
                   <button
                     type="button"
-                    disabled={Boolean(busyAction) || (!isSSHRemote && !activeAcctObj?.ssh_key_id)}
+                    disabled={Boolean(busyAction) || (!isSSHRemote && !activeAcctObj?.ssh_key_id && !activeAcctObj?.ssh_ready)}
                     title={
-                      !isSSHRemote && !activeAcctObj?.ssh_key_id
+                      !isSSHRemote && !activeAcctObj?.ssh_key_id && !activeAcctObj?.ssh_ready
                         ? `Link an SSH key to ${activeAcctChoice} under Accounts & Rules first`
                         : undefined
                     }
@@ -980,8 +1672,8 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* SUB-TAB 2: COMMIT HISTORY */}
-      {subTab === 'commits' && (
+      {/* SUB-TAB 3: HISTORY & CONFIG (Commits + Remotes + Precedence Source) */}
+      {subTab === 'history' && (
         <div className="space-y-4">
           {forcePushTip && (
             <div className="surface p-3.5 border-app-warn/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -1138,12 +1830,7 @@ export default function WorkspaceView({
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* SUB-TAB 3: REMOTES & CONFIG PRECEDENCE WATERFALL */}
-      {subTab === 'config' && (
-        <div className="space-y-4">
+          {/* REMOTES & CONFIG SOURCES */}
           {remotes.length > 0 && (
             <div className="surface overflow-hidden">
               <div className="px-4 py-2.5 border-b border-app-border text-xs font-semibold text-app-text">
@@ -1165,7 +1852,7 @@ export default function WorkspaceView({
                     {accounts.length > 0 && activeAcctChoice && (
                       <button
                         type="button"
-                        disabled={r.protocol === 'https' && !activeAcctObj?.ssh_key_id}
+                        disabled={r.protocol === 'https' && !activeAcctObj?.ssh_key_id && !activeAcctObj?.ssh_ready}
                         onClick={() => {
                           const fixId = r.protocol === 'ssh' ? 'switch-remote-https' : 'switch-remote-ssh';
                           void previewAndRun(fixId, fixId, activeAcctChoice, '', async () => {
@@ -1250,6 +1937,57 @@ export default function WorkspaceView({
           </div>
         </div>
       )}
+
+      {/* Confirm Discard Working Tree Changes */}
+      <ConfirmModal
+        open={Boolean(discardTarget)}
+        onClose={() => setDiscardTarget(null)}
+        onConfirm={async () => {
+          if (!discardTarget) return;
+          const target = discardTarget;
+          setDiscardTarget(null);
+          setBusyAction('discard');
+          try {
+            await discardRepoFiles(effectiveRepo, [target.path]);
+            toast(`Discarded changes in ${target.path}`, 'info');
+            await Promise.all([loadWorkingTree(effectiveRepo), onRefresh()]);
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusyAction('');
+          }
+        }}
+        danger
+        title={`Discard changes in ${discardTarget?.path || 'file'}?`}
+        description={
+          discardTarget?.status === 'untracked'
+            ? 'This permanently removes the untracked file from disk.'
+            : 'This reverts uncommitted edits in this file back to the last commit.'
+        }
+        confirmLabel="Discard Changes"
+      />
+
+      {/* Confirm Soft Undo Last Commit */}
+      <ConfirmModal
+        open={confirmUndoOpen}
+        onClose={() => setConfirmUndoOpen(false)}
+        onConfirm={async () => {
+          setConfirmUndoOpen(false);
+          setBusyAction('undo');
+          try {
+            const msg = await undoLastCommitSoft(effectiveRepo);
+            toast(msg, 'success');
+            await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusyAction('');
+          }
+        }}
+        title="Undo Last Commit (Keep Changes Staged)?"
+        description="Creates a safety snapshot ref (refs/gitm-undo) and resets HEAD~1 softly. None of your code changes will be lost."
+        confirmLabel="Undo Last Commit"
+      />
 
       {/* Config Change Preview Modal */}
       <ConfigPreviewModal

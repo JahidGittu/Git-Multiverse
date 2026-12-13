@@ -138,7 +138,7 @@ func platformDesktopBinaryName() string {
 }
 
 func platformCLIBinaryNames() []string {
-	return []string{"gitm", "gitmultiverse-server", "git-interceptor"}
+	return []string{"gitm", "git-interceptor"}
 }
 
 func platformAddToPATH(dir string) {
@@ -203,11 +203,13 @@ func platformBroadcastEnvChange() {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.3.0"
+			version = "2.4.0"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}
 }
+
+func platformBringWindowToFront(_ string) {}
 
 func platformShowFatalError(msg string) {
 	log.Print(msg)

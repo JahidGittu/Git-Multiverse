@@ -27,7 +27,7 @@ var embeddedBinaries embed.FS
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.3.0"
+var appVersion = "2.4.0"
 
 var (
 	db  *gorm.DB
@@ -206,6 +206,7 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 					}
 					wailsRuntime.WindowUnminimise(app.ctx)
 					wailsRuntime.WindowShow(app.ctx)
+					platformBringWindowToFront(appName)
 				}
 			},
 		}

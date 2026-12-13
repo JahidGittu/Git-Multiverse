@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -918,5 +919,358 @@ func TestCommitFixes_UpstreamlessRemoteBranchMarkedPushed(t *testing.T) {
 	}
 	if !foundPushed || !foundUnpushed {
 		t.Fatalf("expected remote-ref pushed detection without @{u}: %+v", mismatched)
+	}
+}
+
+func TestWorkingTree_StageDiffCommitPushUndoAndGitignore(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	bare := filepath.Join(tmpHome, "origin.git")
+	work := filepath.Join(tmpHome, "proj")
+	runGitTestCmd(t, "", "init", "--bare", bare)
+	runGitTestCmd(t, "", "init", "-b", "main", work)
+	runGitTestCmd(t, work, "remote", "add", "origin", bare)
+	runGitTestCmd(t, work, "config", "--local", "user.name", "JahidGittu")
+	runGitTestCmd(t, work, "config", "--local", "user.email", "jahid@example.com")
+	_ = os.WriteFile(filepath.Join(work, "main.go"), []byte("package main\nfunc main() {}\n"), 0644)
+	runGitTestCmd(t, work, "add", ".")
+	runGitTestCmd(t, work, "commit", "-m", "init commit")
+	runGitTestCmd(t, work, "push", "-u", "origin", "main")
+
+	if err := db.Create(&models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "JahidGittu",
+		Email:    "jahid@example.com",
+		Username: "JahidGittu",
+		Provider: models.ProviderGitHub,
+		IsActive: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify main.go and add sensitive .env.local
+	_ = os.WriteFile(filepath.Join(work, "main.go"), []byte("package main\nfunc main() { println(\"hi\") }\n"), 0644)
+	_ = os.WriteFile(filepath.Join(work, ".env.local"), []byte("API_SECRET=123456\n"), 0644)
+
+	wt, err := GetRepoWorkingTree(work)
+	if err != nil {
+		t.Fatalf("GetRepoWorkingTree: %v", err)
+	}
+	if wt.Clean || len(wt.Files) != 2 || wt.CurrentBranch != "main" {
+		t.Fatalf("unexpected working tree status: %+v", wt)
+	}
+	var sawSensitive bool
+	for _, f := range wt.Files {
+		if f.Path == ".env.local" && f.Sensitive {
+			sawSensitive = true
+		}
+	}
+	if !sawSensitive {
+		t.Fatalf("expected .env.local marked sensitive: %+v", wt.Files)
+	}
+
+	diffOut, err := GetRepoFileDiff(work, "main.go", false)
+	if err != nil || !strings.Contains(diffOut, "+func main()") {
+		t.Fatalf("expected unified diff for main.go, got %q err=%v", diffOut, err)
+	}
+
+	// Staging .env.local -> SafeCommitRepo must block with secret reason
+	if err := StageRepoFiles(work, []string{".env.local", "main.go"}); err != nil {
+		t.Fatalf("StageRepoFiles: %v", err)
+	}
+	blockedSec, err := SafeCommitRepo(db, ctx, userID, work, "should block", false, false)
+	if err != nil || blockedSec.Success || blockedSec.BlockedBy != "secret" {
+		t.Fatalf("expected secret block on .env.local commit, got %+v err=%v", blockedSec, err)
+	}
+
+	// AddFileToRepoGitignore keeps disk file intact and unstages .env.local
+	if err := AddFileToRepoGitignore(work, ".env.local"); err != nil {
+		t.Fatalf("AddFileToRepoGitignore: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, ".env.local")); statErr != nil {
+		t.Fatalf("expected .env.local to remain on disk: %v", statErr)
+	}
+
+	// Placeholder identity must block commit cleanly
+	runGitTestCmd(t, work, "config", "--local", "user.email", "your.email@example.com")
+	blockedID, err := SafeCommitRepo(db, ctx, userID, work, "blocked id", true, false)
+	if err != nil || blockedID.Success || blockedID.BlockedBy != "identity" {
+		t.Fatalf("expected placeholder identity block, got %+v err=%v", blockedID, err)
+	}
+
+	// Valid identity commits cleanly (with stageAll=true staging main.go & .gitignore)
+	runGitTestCmd(t, work, "config", "--local", "user.email", "jahid@example.com")
+	okCommit, err := SafeCommitRepo(db, ctx, userID, work, "feat: add greeting", true, false)
+	if err != nil || !okCommit.Success || okCommit.CommitHash == "" {
+		t.Fatalf("SafeCommitRepo failed: %+v err=%v", okCommit, err)
+	}
+
+	// UndoLastCommitSoft snapshots refs/gitm-undo/ and resets HEAD~1 keeping edits staged
+	undoMsg, err := UndoLastCommitSoft(work)
+	if err != nil || undoMsg == "" {
+		t.Fatalf("UndoLastCommitSoft failed: %v", err)
+	}
+	refsCmd := HiddenCmd("git", "-C", work, "for-each-ref", "refs/gitm-undo/")
+	if refsOut, rErr := refsCmd.Output(); rErr != nil || strings.TrimSpace(string(refsOut)) == "" {
+		t.Fatalf("expected safety ref under refs/gitm-undo/, got %q err=%v", string(refsOut), rErr)
+	}
+
+	// Commit again and push safely to bare origin
+	if ok2, err := SafeCommitRepo(db, ctx, userID, work, "feat: recommit", false, false); err != nil || !ok2.Success {
+		t.Fatalf("recommit failed: %+v err=%v", ok2, err)
+	}
+	pushRes, err := SafePushRepo(db, ctx, userID, work, false)
+	if err != nil || !pushRes.Success {
+		t.Fatalf("SafePushRepo failed: %+v err=%v", pushRes, err)
+	}
+
+	// Branch switching & creation
+	if err := SwitchOrCreateBranch(work, "feat/cockpit", true); err != nil {
+		t.Fatalf("SwitchOrCreateBranch: %v", err)
+	}
+	branches, err := ListRepoBranches(work)
+	if err != nil || len(branches) < 2 {
+		t.Fatalf("ListRepoBranches unexpected: %+v err=%v", branches, err)
+	}
+	var currentFeat bool
+	for _, b := range branches {
+		if b.Name == "feat/cockpit" && b.Current {
+			currentFeat = true
+		}
+	}
+	if !currentFeat {
+		t.Fatalf("expected feat/cockpit active, got %+v", branches)
+	}
+}
+
+func TestResolveAccountAuthReadiness_SSHConfigAndKeys(t *testing.T) {
+	_, userID, tmpHome := setupTestEnvAndDB(t)
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(sshDir, "id_ed25519_work"), []byte("PRIVATE"), 0600)
+	_ = os.WriteFile(filepath.Join(sshDir, "id_ed25519_work.pub"), []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey work@company.com\n"), 0644)
+	_ = os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host github.com-work\n  HostName github.com\n  User git\n  IdentityFile ~/.ssh/id_ed25519_work\n  IdentitiesOnly yes\n"), 0600)
+
+	acc := models.Account{
+		ID:       uuid.New(),
+		UserID:   userID,
+		Name:     "work",
+		Username: "work-user",
+		Email:    "work@company.com",
+		Provider: models.ProviderGitHub,
+	}
+	readiness := ResolveAccountAuthReadiness([]models.Account{acc}, nil, map[uuid.UUID]bool{})
+	got := readiness[acc.ID]
+	if !got.SSHReady || got.SSHKeyName != "id_ed25519_work" || !strings.Contains(got.AuthSummary, "SSH Ready") {
+		t.Fatalf("expected SSHReady for matched ssh config/key, got %+v", got)
+	}
+}
+
+func TestParseConfigWaterfall_MultiInsteadOfNotOverridden(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	cfgPath := filepath.Join(tmpHome, ".gitconfig")
+	content := `[user]
+	name = Dev
+	email = dev@example.com
+[url "git@github.com-work:WorkOrg/"]
+	insteadOf = https://github.com/WorkOrg/
+[url "git@github.com-pers:PersOrg/"]
+	insteadOf = https://github.com/PersOrg/
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(tmpHome, "repo")
+	runGitTestCmd(t, "", "init", repoDir)
+
+	insp, err := InspectRepoConfig(db, context.Background(), userID, repoDir)
+	if err != nil {
+		t.Fatalf("InspectRepoConfig: %v", err)
+	}
+	for _, entry := range insp.Waterfall {
+		if strings.Contains(strings.ToLower(entry.Key), ".insteadof") && entry.OverriddenBy != "" {
+			t.Fatalf("multi-valued insteadOf key incorrectly marked overridden: %+v", entry)
+		}
+	}
+}
+
+func TestDetectWrongFolderInit_StandaloneScriptsNoFalsePositive(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	standaloneScripts := filepath.Join(tmpHome, "ArchiveFolder", "scripts")
+	if err := os.MkdirAll(standaloneScripts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(standaloneScripts, "deploy.sh"), []byte("echo ok\n"), 0755)
+	runGitTestCmd(t, "", "init", standaloneScripts)
+
+	wf := detectWrongFolderInit(standaloneScripts)
+	if wf.Detected {
+		t.Fatalf("expected no wrong-folder warning for standalone scripts/ with empty parent project markers, got %+v", wf)
+	}
+}
+
+func TestNonTTY_AIFirewall_BlocksEnvUnlessCI(t *testing.T) {
+	db, _, tmpHome := setupTestEnvAndDB(t)
+	repoDir := filepath.Join(tmpHome, "ai-repo")
+	runGitTestCmd(t, "", "init", repoDir)
+	runGitTestCmd(t, repoDir, "config", "--local", "user.name", "Agent User")
+	runGitTestCmd(t, repoDir, "config", "--local", "user.email", "agent@company.com")
+	_ = os.WriteFile(filepath.Join(repoDir, ".env"), []byte("SECRET_KEY=topsecret\n"), 0644)
+	runGitTestCmd(t, repoDir, "add", ".env")
+
+	// Simulate headless AI agent: non-TTY prompt disabled, NOT running inside CI
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITM_CI", "")
+
+	gi := NewGitInterceptor(db, config.NewConfig())
+	err := gi.InterceptCommand([]string{"-C", repoDir, "commit", "-m", "oops leak"})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "blocked commit") {
+		t.Fatalf("expected headless AI-agent commit with staged .env to be blocked, got err=%v", err)
+	}
+
+	// Verify explicit CI mode bypasses interactive stall properly
+	t.Setenv("GITM_CI", "1")
+	if !IsCIEnv() {
+		t.Fatal("expected IsCIEnv() == true when GITM_CI=1")
+	}
+}
+
+func TestCleanup_RestoresDefaultHelperWhenSystemEmpty(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return
+	}
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(tmpHome, "no-such-system-config"))
+	runGitTestCmd(t, "", "config", "--global", "credential.helper", "")
+	runGitTestCmd(t, "", "config", "--global", "--add", "credential.helper", "!gitm credential")
+
+	_ = CleanupGitMultiverseArtifacts()
+	out, err := exec.Command("git", "config", "--global", "--get-all", "credential.helper").Output()
+	if err != nil {
+		t.Fatalf("git config get-all after cleanup: %v", err)
+	}
+	got := strings.TrimSpace(string(out))
+	if strings.Contains(got, "gitm") {
+		t.Fatalf("expected gitm helper removed, got %q", got)
+	}
+	if runtime.GOOS == "windows" && hasWindowsCredentialManager() && !strings.Contains(got, "manager") {
+		t.Fatalf("expected fallback manager restored when system config has no helper, got %q", got)
+	}
+}
+
+func TestDetectWrongFolderInit_IntentionalImagesRepoNoFalsePositive(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+
+	// Case 1: Parent has index.html, images/ has dedicated asset remote URL (site-images.git)
+	parent1 := filepath.Join(tmpHome, "Site1")
+	img1 := filepath.Join(parent1, "images")
+	_ = os.MkdirAll(img1, 0755)
+	_ = os.WriteFile(filepath.Join(parent1, "index.html"), []byte("<h1>Site1</h1>"), 0644)
+	runGitTestCmd(t, "", "init", img1)
+	runGitTestCmd(t, img1, "remote", "add", "origin", "https://github.com/JahidGittu/site-images.git")
+	if wf := detectWrongFolderInit(img1); wf.Detected {
+		t.Fatalf("expected no false wrong-folder alert for dedicated site-images remote, got %+v", wf)
+	}
+
+	// Case 2: Parent has index.html, images/ has already been pushed to bare origin
+	parent2 := filepath.Join(tmpHome, "Site2")
+	img2 := filepath.Join(parent2, "images")
+	bare := filepath.Join(tmpHome, "cdn.git")
+	_ = os.MkdirAll(img2, 0755)
+	_ = os.WriteFile(filepath.Join(parent2, "index.html"), []byte("<h1>Site2</h1>"), 0644)
+	runGitTestCmd(t, "", "init", "--bare", bare)
+	runGitTestCmd(t, "", "init", "-b", "main", img2)
+	runGitTestCmd(t, img2, "config", "--local", "user.name", "Designer")
+	runGitTestCmd(t, img2, "config", "--local", "user.email", "designer@company.com")
+	_ = os.WriteFile(filepath.Join(img2, "hero.png"), []byte("png"), 0644)
+	runGitTestCmd(t, img2, "add", ".")
+	runGitTestCmd(t, img2, "commit", "-m", "chore: upload cdn assets")
+	runGitTestCmd(t, img2, "remote", "add", "origin", bare)
+	runGitTestCmd(t, img2, "push", "-u", "origin", "main")
+	if wf := detectWrongFolderInit(img2); wf.Detected {
+		t.Fatalf("expected no wrong-folder alert for already-pushed images repo, got %+v", wf)
+	}
+
+	// Case 3: Subfolder has its own README.md (intentional standalone asset repo)
+	parent3 := filepath.Join(tmpHome, "Site3")
+	assets3 := filepath.Join(parent3, "assets")
+	_ = os.MkdirAll(assets3, 0755)
+	_ = os.WriteFile(filepath.Join(parent3, "package.json"), []byte(`{"name":"site3"}`), 0644)
+	_ = os.WriteFile(filepath.Join(assets3, "README.md"), []byte("# Brand Assets\n"), 0644)
+	runGitTestCmd(t, "", "init", assets3)
+	if wf := detectWrongFolderInit(assets3); wf.Detected {
+		t.Fatalf("expected no wrong-folder alert when assets/ contains own README.md, got %+v", wf)
+	}
+}
+
+func TestNoFalse403_SameGitHubUsernameMultiProfile(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	runGitTestCmd(t, "", "config", "--global", "user.name", "Jahid Hossen")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "jahid@real.dev")
+	runGitTestCmd(t, "", "config", "--global", "credential.helper", "manager")
+
+	// Two profiles sharing identical GitHub login username "JahidGittu" (personal + org)
+	_ = db.Create(&models.Account{
+		ID: uuid.New(), UserID: userID, Name: "JahidGittu", Username: "JahidGittu",
+		Email: "jahid@real.dev", Provider: models.ProviderGitHub, IsDefault: true, IsActive: true,
+	}).Error
+	_ = db.Create(&models.Account{
+		ID: uuid.New(), UserID: userID, Name: "github-PTTABD", Username: "JahidGittu",
+		Email: "jahid@real.dev", Provider: models.ProviderGitHub, IsActive: true,
+	}).Error
+
+	root := filepath.Join(tmpHome, "Workspace")
+	repoDir := filepath.Join(root, "my-project")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTestCmd(t, "", "init", repoDir)
+	runGitTestCmd(t, repoDir, "remote", "add", "origin", "https://github.com/JahidGittu/my-project.git")
+
+	scanRes, err := ScanRepositories(db, ctx, root)
+	if err != nil || len(scanRes) != 1 {
+		t.Fatalf("ScanRepositories failed: %+v err=%v", scanRes, err)
+	}
+	if scanRes[0].HasIssue || scanRes[0].Status != "ok" {
+		t.Fatalf("expected clean Status='ok' for same-username multi-profile HTTPS repo, got %+v", scanRes[0])
+	}
+
+	insp, err := InspectRepoConfig(db, ctx, userID, repoDir)
+	if err != nil {
+		t.Fatalf("InspectRepoConfig: %v", err)
+	}
+	for _, iss := range insp.Issues {
+		if iss.ID == "multi-account-https-risk" || iss.ID == "os-cached-credential" {
+			t.Fatalf("expected no false shared-login issue when all host logins match: %+v", insp.Issues)
+		}
+	}
+}
+
+func TestPlaceholderEmail_RealExampleDomainAllowed(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	runGitTestCmd(t, "", "config", "--global", "user.name", "Alice Dev")
+	runGitTestCmd(t, "", "config", "--global", "user.email", "alice@example.com")
+
+	_ = db.Create(&models.Account{
+		ID: uuid.New(), UserID: userID, Name: "Alice", Username: "alice",
+		Email: "alice@example.com", Provider: models.ProviderGitHub, IsDefault: true, IsActive: true,
+	}).Error
+
+	root := filepath.Join(tmpHome, "Projects")
+	repoDir := filepath.Join(root, "alice-app")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTestCmd(t, "", "init", repoDir)
+
+	scanRes, err := ScanRepositories(db, ctx, root)
+	if err != nil || len(scanRes) != 1 || scanRes[0].HasIssue {
+		t.Fatalf("expected alice@example.com matching saved account to stay green, got %+v err=%v", scanRes, err)
 	}
 }

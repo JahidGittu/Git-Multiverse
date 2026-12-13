@@ -125,6 +125,10 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 func (a *App) GetScanRoots() []string {
 	st := LoadWorkbenchUIState()
 	if len(st.ScanRoots) == 0 {
+		roots := services.ResolveDefaultWorkspaceRoots()
+		if len(roots) > 0 {
+			return roots
+		}
 		return []string{}
 	}
 	return st.ScanRoots
@@ -795,6 +799,59 @@ func (a *App) InitRepository(repoPath, accountName string) (*RepoStatusOverview,
 
 // --- Account CRUD & Credential Vault ---
 
+func (a *App) mergeAvailableSSHKeys(ctx context.Context, userID uuid.UUID) []models.SSHKey {
+	dbKeys, _ := repository.NewSSHKeyRepository(a.db).FindByUserID(ctx, userID)
+	diskKeys, _ := services.DiscoverSSHKeys()
+	merged := make([]models.SSHKey, 0, len(dbKeys)+len(diskKeys))
+	seenFP := make(map[string]bool)
+	seenName := make(map[string]bool)
+	for _, k := range dbKeys {
+		merged = append(merged, k)
+		if k.Fingerprint != "" {
+			seenFP[k.Fingerprint] = true
+		}
+		seenName[strings.ToLower(k.Name)] = true
+	}
+	for _, k := range diskKeys {
+		if (k.Fingerprint != "" && seenFP[k.Fingerprint]) || seenName[strings.ToLower(k.Name)] {
+			continue
+		}
+		merged = append(merged, k)
+	}
+	return merged
+}
+
+func (a *App) enrichAccountResponses(ctx context.Context, userID uuid.UUID, accounts []models.Account) []models.AccountResponse {
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc.ID != uuid.Nil {
+			ids = append(ids, acc.ID)
+		}
+	}
+	hasPAT := services.HasPATMap(a.db, ctx, ids)
+	sshKeys := a.mergeAvailableSSHKeys(ctx, userID)
+	readiness := services.ResolveAccountAuthReadiness(accounts, sshKeys, hasPAT)
+
+	responses := make([]models.AccountResponse, len(accounts))
+	for i, acc := range accounts {
+		resp := acc.ToResponse()
+		if r, ok := readiness[acc.ID]; ok {
+			resp.HasToken = r.HasToken
+			resp.SSHReady = r.SSHReady
+			resp.SSHKeyName = r.SSHKeyName
+			resp.AuthSummary = r.AuthSummary
+			if resp.SSHKeyID == nil && r.SSHKeyID != nil {
+				idCopy := *r.SSHKeyID
+				resp.SSHKeyID = &idCopy
+			}
+		} else {
+			resp.HasToken = hasPAT[acc.ID]
+		}
+		responses[i] = resp
+	}
+	return responses
+}
+
 func (a *App) GetAccounts() ([]models.AccountResponse, error) {
 	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
@@ -805,19 +862,7 @@ func (a *App) GetAccounts() ([]models.AccountResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(accounts))
-	for _, acc := range accounts {
-		ids = append(ids, acc.ID)
-	}
-	hasPAT := services.HasPATMap(a.db, ctx, ids)
-
-	responses := make([]models.AccountResponse, len(accounts))
-	for i, acc := range accounts {
-		resp := acc.ToResponse()
-		resp.HasToken = hasPAT[acc.ID]
-		responses[i] = resp
-	}
-	return responses, nil
+	return a.enrichAccountResponses(ctx, user.ID, accounts), nil
 }
 
 func (a *App) CreateAccount(input models.CreateAccountInput) (*models.AccountResponse, error) {
@@ -1777,14 +1822,16 @@ func (a *App) DiscoverSetupAccounts() ([]models.AccountResponse, error) {
 
 	existing, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
 	discovered, _ := services.ImportGitAccounts(user.ID)
+	existingEnriched := a.enrichAccountResponses(ctx, user.ID, existing)
+	discoveredEnriched := a.enrichAccountResponses(ctx, user.ID, discovered)
 
 	seenEmail := make(map[string]bool)
 	seenUser := make(map[string]bool)
 	result := make([]models.AccountResponse, 0, len(existing)+len(discovered))
 
-	addAccount := func(acc models.Account, alreadySaved bool) {
-		em := strings.ToLower(strings.TrimSpace(acc.Email))
-		un := strings.ToLower(strings.TrimSpace(acc.Username))
+	addAccount := func(resp models.AccountResponse, alreadySaved bool) {
+		em := strings.ToLower(strings.TrimSpace(resp.Email))
+		un := strings.ToLower(strings.TrimSpace(resp.Username))
 		if em != "" && seenEmail[em] {
 			return
 		}
@@ -1800,7 +1847,6 @@ func (a *App) DiscoverSetupAccounts() ([]models.AccountResponse, error) {
 		if un != "" {
 			seenUser[un] = true
 		}
-		resp := acc.ToResponse()
 		if resp.Settings == nil {
 			resp.Settings = models.MapJSON{}
 		}
@@ -1813,11 +1859,11 @@ func (a *App) DiscoverSetupAccounts() ([]models.AccountResponse, error) {
 		result = append(result, resp)
 	}
 
-	for _, acc := range existing {
-		addAccount(acc, true)
+	for _, resp := range existingEnriched {
+		addAccount(resp, true)
 	}
-	for _, acc := range discovered {
-		addAccount(acc, false)
+	for _, resp := range discoveredEnriched {
+		addAccount(resp, false)
 	}
 	return result, nil
 }
@@ -2265,10 +2311,20 @@ func (a *App) saveSetupAccountSelection(ctx context.Context, userID uuid.UUID, s
 		Settings:    settings,
 	}
 	added := a.saveImportedAccountIfNew(ctx, userID, acc)
-	if tok := strings.TrimSpace(sel.Token); tok != "" {
+	tok := strings.TrimSpace(sel.Token)
+	if tok == "" && os.Getenv("GITM_SKIP_OS_CRED_SCAN") != "1" && strings.EqualFold(acc.Provider, models.ProviderGitHub) && acc.Username != "" {
+		if ghTok, gErr := services.ImportGHTokenForHostAndUser("github.com", acc.Username); gErr == nil && strings.TrimSpace(ghTok) != "" {
+			tok = strings.TrimSpace(ghTok)
+		}
+	}
+	if tok != "" {
 		var saved models.Account
 		if a.db.WithContext(ctx).Where("user_id = ? AND (LOWER(email) = LOWER(?) OR LOWER(name) = LOWER(?))", userID, sel.Email, sel.Name).First(&saved).Error == nil {
-			_ = services.StorePAT(a.db, ctx, userID, saved.ID, saved.Provider, saved.Username, tok, "pat")
+			source := "pat"
+			if strings.TrimSpace(sel.Token) == "" {
+				source = "gh-cli"
+			}
+			_ = services.StorePAT(a.db, ctx, userID, saved.ID, saved.Provider, saved.Username, tok, source)
 		}
 	}
 	return added
@@ -2371,6 +2427,66 @@ func (a *App) ToggleRepoSSHSigning(repoPath string, enable bool, accountName str
 		params["account"] = accountName
 	}
 	return a.ApplyRescueFix(repoPath, fixID, params)
+}
+
+// --- Working Tree & Daily Git Cockpit ---
+
+func (a *App) GetWorkingTree(repoPath string) (*services.WorkingTreeStatus, error) {
+	return services.GetRepoWorkingTree(repoPath)
+}
+
+func (a *App) GetFileDiff(repoPath, relPath string, staged bool) (string, error) {
+	return services.GetRepoFileDiff(repoPath, relPath, staged)
+}
+
+func (a *App) StageRepoFiles(repoPath string, relPaths []string) error {
+	return services.StageRepoFiles(repoPath, relPaths)
+}
+
+func (a *App) UnstageRepoFiles(repoPath string, relPaths []string) error {
+	return services.UnstageRepoFiles(repoPath, relPaths)
+}
+
+func (a *App) DiscardRepoFiles(repoPath string, relPaths []string) (int, error) {
+	return services.DiscardRepoFiles(repoPath, relPaths)
+}
+
+func (a *App) AddFileToGitignore(repoPath, relPath string) error {
+	return services.AddFileToRepoGitignore(repoPath, relPath)
+}
+
+func (a *App) SafeCommitRepo(repoPath, message string, stageAll, allowMismatch bool) (*services.SafeCommitResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.SafeCommitRepo(a.db, ctx, user.ID, repoPath, message, stageAll, allowMismatch)
+}
+
+func (a *App) SafePushRepo(repoPath string, allowOverride bool) (*services.SafePushResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.SafePushRepo(a.db, ctx, user.ID, repoPath, allowOverride)
+}
+
+func (a *App) SafeSyncRepo(repoPath string) (*services.SafeSyncResult, error) {
+	return services.SafeSyncRepo(repoPath)
+}
+
+func (a *App) ListRepoBranches(repoPath string) ([]services.RepoBranchInfo, error) {
+	return services.ListRepoBranches(repoPath)
+}
+
+func (a *App) SwitchOrCreateBranch(repoPath, branchName string, createNew bool) error {
+	return services.SwitchOrCreateBranch(repoPath, branchName, createNew)
+}
+
+func (a *App) UndoLastCommitSoft(repoPath string) (string, error) {
+	return services.UndoLastCommitSoft(repoPath)
 }
 
 // --- Helpers ---

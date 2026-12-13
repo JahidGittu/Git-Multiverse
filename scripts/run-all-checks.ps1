@@ -35,13 +35,11 @@ try {
 }
 
 # 3. Build CLI (required before full test on Windows)
-Write-Host "[3/6] Build CLI, Server, Interceptor..." -ForegroundColor Yellow
+Write-Host "[3/6] Build CLI & Interceptor..." -ForegroundColor Yellow
 try {
     New-Item -ItemType Directory -Path bin -Force | Out-Null
     go build -o bin/gitm.exe ./cmd/cli
     if ($LASTEXITCODE -ne 0) { throw "gitm build failed ($LASTEXITCODE)" }
-    go build -o bin/gitmultiverse-server.exe ./cmd/backend
-    if ($LASTEXITCODE -ne 0) { throw "server build failed ($LASTEXITCODE)" }
     go build -o bin/git-interceptor.exe ./cmd/git-interceptor
     if ($LASTEXITCODE -ne 0) { throw "interceptor build failed ($LASTEXITCODE)" }
     Write-Host "  PASS" -ForegroundColor Green
@@ -66,7 +64,6 @@ try {
 
     New-Item -ItemType Directory -Path cmd/GitMultiverse/bin -Force | Out-Null
     Copy-Item bin/gitm.exe cmd/GitMultiverse/bin/ -Force
-    Copy-Item bin/gitmultiverse-server.exe cmd/GitMultiverse/bin/ -Force
     Copy-Item bin/git-interceptor.exe cmd/GitMultiverse/bin/ -Force
     go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }

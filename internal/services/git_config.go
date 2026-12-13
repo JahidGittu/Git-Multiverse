@@ -766,3 +766,231 @@ func parseSSHPublicKeyMetadata(pubKey string) (keyType string, fingerprint strin
 	}
 	return keyType, fingerprint
 }
+
+// SSHPublicKeyCanonical normalizes an OpenSSH public key line to "<algo> <base64>"
+// so local keys match keys returned by provider APIs regardless of comment text.
+func SSHPublicKeyCanonical(pubKey string) string {
+	fields := strings.Fields(strings.TrimSpace(pubKey))
+	if len(fields) < 2 {
+		return ""
+	}
+	return fields[0] + " " + fields[1]
+}
+
+// SSHHostMapping represents an explicit host stanza discovered in ~/.ssh/config.
+type SSHHostMapping struct {
+	HostAlias      string
+	HostName       string
+	User           string
+	IdentityFile   string
+	IdentitiesOnly bool
+}
+
+// ParseSSHConfigHosts reads ~/.ssh/config host blocks cleanly without spawning ssh.
+func ParseSSHConfigHosts(home string) []SSHHostMapping {
+	if strings.TrimSpace(home) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil {
+		return nil
+	}
+	var out []SSHHostMapping
+	var current *SSHHostMapping
+	flush := func() {
+		if current != nil && strings.TrimSpace(current.HostAlias) != "" {
+			out = append(out, *current)
+		}
+		current = nil
+	}
+	expandPath := func(p string) string {
+		p = strings.Trim(strings.TrimSpace(p), `"`)
+		if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+			return filepath.Join(home, p[2:])
+		}
+		return p
+	}
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		key := strings.ToLower(fields[0])
+		val := strings.Join(fields[1:], " ")
+		if key == "host" {
+			flush()
+			current = &SSHHostMapping{HostAlias: val}
+			continue
+		}
+		if key == "match" {
+			flush()
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		switch key {
+		case "hostname":
+			current.HostName = strings.TrimSpace(val)
+		case "user":
+			current.User = strings.TrimSpace(val)
+		case "identityfile":
+			if current.IdentityFile == "" {
+				current.IdentityFile = expandPath(val)
+			}
+		case "identitiesonly":
+			current.IdentitiesOnly = strings.EqualFold(strings.TrimSpace(val), "yes")
+		}
+	}
+	flush()
+	return out
+}
+
+// AccountAuthReadiness accurately summarizes real usable auth paths (PAT, SSH, gh CLI)
+// so UI cards never display false "No Credentials" warnings on working SSH/gh accounts.
+type AccountAuthReadiness struct {
+	SSHReady    bool
+	SSHKeyID    *uuid.UUID
+	SSHKeyName  string
+	GHCLILinked bool
+	HasToken    bool
+	AuthSummary string
+}
+
+// ResolveAccountAuthReadiness inspects DB tokens, linked SSH keys, ~/.ssh/config mappings,
+// local ~/.ssh/*.pub key comments/names, and active GitHub CLI hosts.
+func ResolveAccountAuthReadiness(accounts []models.Account, sshKeys []models.SSHKey, hasPAT map[uuid.UUID]bool) map[uuid.UUID]AccountAuthReadiness {
+	home, _ := os.UserHomeDir()
+	if len(sshKeys) == 0 {
+		if discovered, err := DiscoverSSHKeys(); err == nil {
+			sshKeys = discovered
+		}
+	}
+	sshHosts := ParseSSHConfigHosts(home)
+	var ghUsers []discoveredAuthUser
+	if os.Getenv("GITM_SKIP_OS_CRED_SCAN") != "1" {
+		ghUsers = discoverGitHubCLIUsers(home)
+	}
+
+	keyByID := make(map[uuid.UUID]models.SSHKey, len(sshKeys))
+	keyByName := make(map[string]models.SSHKey, len(sshKeys))
+	for _, k := range sshKeys {
+		keyByID[k.ID] = k
+		keyByName[strings.ToLower(k.Name)] = k
+	}
+
+	sshPrivateExists := func(keyName string) bool {
+		if home == "" || keyName == "" {
+			return len(sshKeys) > 0
+		}
+		priv := filepath.Join(home, ".ssh", keyName)
+		if info, err := os.Stat(priv); err == nil && !info.IsDir() {
+			return true
+		}
+		return false
+	}
+
+	hasGHUser := func(acc models.Account) bool {
+		for _, gh := range ghUsers {
+			if strings.EqualFold(gh.user, acc.Username) || strings.EqualFold(gh.user, acc.Name) {
+				return true
+			}
+		}
+		return false
+	}
+
+	res := make(map[uuid.UUID]AccountAuthReadiness, len(accounts))
+	for _, acc := range accounts {
+		var r AccountAuthReadiness
+		r.HasToken = hasPAT[acc.ID]
+		r.GHCLILinked = hasGHUser(acc)
+
+		var matched *models.SSHKey
+		// 1. Explicit linked key
+		if acc.SSHKeyID != nil {
+			if k, ok := keyByID[*acc.SSHKeyID]; ok {
+				cp := k
+				matched = &cp
+			}
+		}
+		// 2. Custom SSH Host stanza in ~/.ssh/config mentioning account/username
+		if matched == nil {
+			for _, h := range sshHosts {
+				aliasLow := strings.ToLower(h.HostAlias)
+				idBase := strings.TrimSuffix(filepath.Base(h.IdentityFile), ".pub")
+				if (acc.Name != "" && strings.Contains(aliasLow, strings.ToLower(acc.Name))) ||
+					(acc.Username != "" && strings.Contains(aliasLow, strings.ToLower(acc.Username))) ||
+					(acc.Username != "" && strings.EqualFold(h.User, acc.Username)) ||
+					(acc.Name != "" && strings.Contains(strings.ToLower(idBase), strings.ToLower(acc.Name))) ||
+					(acc.Username != "" && strings.Contains(strings.ToLower(idBase), strings.ToLower(acc.Username))) {
+					if k, ok := keyByName[strings.ToLower(idBase)]; ok {
+						cp := k
+						matched = &cp
+						break
+					}
+					if h.IdentityFile != "" {
+						if _, err := os.Stat(h.IdentityFile); err == nil {
+							r.SSHReady = true
+							r.SSHKeyName = idBase
+							break
+						}
+					}
+				}
+			}
+		}
+		// 3. Key filename or public-key comment email matches account
+		if matched == nil && !r.SSHReady {
+			for _, k := range sshKeys {
+				nameLow := strings.ToLower(k.Name)
+				fields := strings.Fields(k.PublicKey)
+				commentEmail := ""
+				if len(fields) >= 3 {
+					commentEmail = fields[len(fields)-1]
+				}
+				if (acc.Email != "" && strings.EqualFold(commentEmail, acc.Email)) ||
+					(acc.Name != "" && (strings.EqualFold(nameLow, acc.Name) || strings.Contains(nameLow, strings.ToLower(acc.Name)))) ||
+					(acc.Username != "" && (strings.EqualFold(nameLow, acc.Username) || strings.Contains(nameLow, strings.ToLower(acc.Username)))) {
+					cp := k
+					matched = &cp
+					break
+				}
+			}
+		}
+		// 4. Single account + single SSH key on machine -> default key belongs to it
+		if matched == nil && !r.SSHReady && len(accounts) == 1 && len(sshKeys) == 1 && sshPrivateExists(sshKeys[0].Name) {
+			cp := sshKeys[0]
+			matched = &cp
+		}
+
+		if matched != nil {
+			r.SSHReady = true
+			idCopy := matched.ID
+			r.SSHKeyID = &idCopy
+			r.SSHKeyName = matched.Name
+		}
+
+		switch {
+		case r.HasToken && r.SSHReady:
+			r.AuthSummary = fmt.Sprintf("Token + SSH (%s)", r.SSHKeyName)
+		case r.HasToken:
+			r.AuthSummary = "Token Saved"
+		case r.SSHReady:
+			if r.SSHKeyName != "" {
+				r.AuthSummary = fmt.Sprintf("SSH Ready (%s)", r.SSHKeyName)
+			} else {
+				r.AuthSummary = "SSH Ready"
+			}
+		case r.GHCLILinked:
+			r.AuthSummary = "gh CLI Ready"
+		default:
+			r.AuthSummary = "Add PAT or SSH"
+		}
+		res[acc.ID] = r
+	}
+	return res
+}
