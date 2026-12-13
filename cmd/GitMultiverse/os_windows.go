@@ -200,12 +200,15 @@ func platformBringWindowToFront(title string) {
 	const swRestore = 9
 	user32 := syscall.NewLazyDLL("user32.dll")
 	findWindow := user32.NewProc("FindWindowW")
+	isIconic := user32.NewProc("IsIconic")
 	showWindow := user32.NewProc("ShowWindow")
 	setForeground := user32.NewProc("SetForegroundWindow")
 	tPtr, _ := syscall.UTF16PtrFromString(title)
 	hwnd, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(tPtr)))
 	if hwnd != 0 {
-		_, _, _ = showWindow.Call(hwnd, swRestore)
+		if iconic, _, _ := isIconic.Call(hwnd); iconic != 0 {
+			_, _, _ = showWindow.Call(hwnd, swRestore)
+		}
 		_, _, _ = setForeground.Call(hwnd)
 	}
 }

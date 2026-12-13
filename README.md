@@ -8,7 +8,7 @@
 
 ## Software Overview
 
-**GitMultiverse (v2.5.0)** is an enterprise multi-account Git identity, encrypted secret vault, and cross-device workspace manager that handles commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), `.env` post-quantum encryption, pre-AI safety checkpoints, and zero-knowledge `.gmshelf` laptop handoff without manual switching or HTTP `403` collisions. It provides:
+**GitMultiverse (v2.5.1)** is an enterprise multi-account Git identity, encrypted secret vault, and cross-device workspace manager that handles commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), `.env` post-quantum encryption, pre-AI safety checkpoints, and zero-knowledge `.gmshelf` laptop handoff without manual switching or HTTP `403` collisions. It provides:
 
 - **CLI** (`gitm`) — Full-featured command-line tool including `gitm env` (`lock`/`unlock`/`rotate`/`run`/`seal`/`open`/`share`), `gitm checkpoint`, `gitm shelf` (`export`/`import`/`receive`/`pair`), `gitm commit --suggest`, `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
 - **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Strict `.git`-Only Repository Guard, Changes & Ship cockpit with heuristic commit suggestions, `.env & Secrets` encrypted inspector, Pre-AI Checkpoints restore UI, Device Shelf & Office LAN PIN Sync drawer, Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, and `Ctrl+K` Command Palette
@@ -196,7 +196,7 @@ Every command includes **input/output demos** — both **flag-based** (non-inter
 ```
 $ gitm --version
 
-gitm version 2.5.0
+gitm version 2.5.1
 ```
 
 ```

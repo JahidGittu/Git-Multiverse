@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"os"
@@ -27,7 +28,7 @@ var embeddedBinaries embed.FS
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.5.0"
+var appVersion = "2.5.1"
 
 var (
 	db  *gorm.DB
@@ -226,7 +227,12 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 		AssetServer: &assetserver.Options{
 			Assets: frontendAssets,
 		},
-		OnStartup:     app.startup,
+		OnStartup: app.startup,
+		OnDomReady: func(ctx context.Context) {
+			if runtime.GOOS == "windows" && wailsRuntime.WindowIsMaximised(ctx) {
+				wailsRuntime.WindowExecJS(ctx, `if(window.wails&&window.wails.flags){window.wails.flags.enableResize=false;window.wails.flags.resizeEdge=undefined;}if(document.documentElement.style.cursor.includes('resize')){document.documentElement.style.cursor='';}`)
+			}
+		},
 		OnBeforeClose: app.beforeClose,
 		Bind: []interface{}{
 			app,

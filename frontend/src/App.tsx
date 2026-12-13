@@ -270,9 +270,12 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [accountFilter, setAccountFilter] = useState<string>('all');
   const [isMaximized, setIsMaximized] = useState(Boolean(initialState.maximized));
 
-  const [activeRepoPath, setActiveRepoPath] = useState(initialState.activeRepo || '');
-  const activeRepoRef = useRef(initialState.activeRepo || '');
+  const initialBootRepo = normalizePage(initialState.activeTab) === 'workspace' ? initialState.activeRepo || '' : '';
+  const [activeRepoPath, setActiveRepoPath] = useState(initialBootRepo);
+  const activeRepoRef = useRef(initialBootRepo);
   activeRepoRef.current = activeRepoPath;
+  const isMaximizedRef = useRef(isMaximized);
+  isMaximizedRef.current = isMaximized;
   const inspectSeqRef = useRef(0);
   const didInitRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -293,6 +296,16 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       document.documentElement.style.zoom = '1';
     };
   }, [zoomLevel]);
+
+  useEffect(() => {
+    if (
+      accountFilter !== 'all' &&
+      accounts.length > 0 &&
+      !accounts.some((a) => a.name.toLowerCase() === accountFilter.toLowerCase())
+    ) {
+      setAccountFilter('all');
+    }
+  }, [accounts, accountFilter]);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -416,16 +429,6 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       const raw = await scanRepositories('');
       const list = Array.isArray(raw) ? raw : [];
       setRepos(list);
-      if (list.length > 0 && !activeRepoRef.current) {
-        const pick =
-          list.find((r) => r.hasIssue) ||
-          list.find((r) => (r.dirtyCount || 0) > 0 || (r.unpushedCount || 0) > 0) ||
-          list[0];
-        activeRepoRef.current = pick.path;
-        setActiveRepoPath(pick.path);
-        const insp = await inspectRepoConfig(pick.path).catch(() => null);
-        if (insp) setInspection(insp);
-      }
     } catch (err) {
       addLog('scan', String(err), 'err');
       toast(String(err), 'error');
@@ -440,7 +443,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     refreshAll();
     (async () => {
       const initRepo = await getInitialRepo().catch(() => '');
-      const target = initRepo || initialState.activeRepo || '';
+      const target = initRepo || initialBootRepo;
       if (initRepo) {
         setPage('workspace');
       }
@@ -463,7 +466,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         void scanRepos();
       }
     })();
-  }, [initialState.activeRepo, refreshAll, scanRepos]);
+  }, [initialBootRepo, refreshAll, scanRepos]);
 
   useEffect(() => {
     const rt = (window as { runtime?: { EventsOn?: (event: string, cb: (data: string) => void) => () => void } }).runtime;
@@ -761,6 +764,116 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const zoomPercent = Math.round(zoomLevel * 100);
   const staleRulesCount = rules.filter((r) => r.exists === false).length;
 
+  useEffect(() => {
+    if (!isFramelessDesktop || isMacDesktop) return;
+    type WailsWindowExt = {
+      wails?: {
+        flags?: {
+          enableResize?: boolean;
+          resizeEdge?: string;
+          borderThickness?: number;
+        };
+      };
+    };
+
+    const applyMaxGuard = (max: boolean) => {
+      isMaximizedRef.current = max;
+      setIsMaximized(max);
+      const wFlags = (window as WailsWindowExt).wails?.flags;
+      if (wFlags) {
+        wFlags.enableResize = !max;
+        if (max) {
+          wFlags.resizeEdge = undefined;
+        }
+      }
+      if (max && document.documentElement.style.cursor.includes('resize')) {
+        document.documentElement.style.cursor = '';
+      }
+    };
+
+    const syncMax = () => {
+      windowIsMaximized()
+        .then((max) => applyMaxGuard(Boolean(max)))
+        .catch(() => {});
+    };
+
+    syncMax();
+    const t1 = window.setTimeout(syncMax, 150);
+    const t2 = window.setTimeout(syncMax, 500);
+    let resizeTimer: number | null = null;
+    const onResize = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(syncMax, 45);
+    };
+
+    const onMouseMoveCapture = (e: MouseEvent) => {
+      const wFlags = (window as WailsWindowExt).wails?.flags;
+      if (!wFlags) return;
+      if (isMaximizedRef.current) {
+        if (wFlags.enableResize) wFlags.enableResize = false;
+        if (wFlags.resizeEdge) wFlags.resizeEdge = undefined;
+        if (document.documentElement.style.cursor.includes('resize')) {
+          document.documentElement.style.cursor = '';
+        }
+        return;
+      }
+      // On restored windows, compute border hits in viewport CSS pixels so CSS zoom never breaks edges.
+      const pad = Math.max(4, Math.round((wFlags.borderThickness || 6) / zoomLevel));
+      const right = window.innerWidth - e.clientX < pad;
+      const left = e.clientX < pad;
+      const top = e.clientY < pad;
+      const bottom = window.innerHeight - e.clientY < pad;
+      let edge: string | undefined;
+      if (right && bottom) edge = 'se-resize';
+      else if (left && bottom) edge = 'sw-resize';
+      else if (left && top) edge = 'nw-resize';
+      else if (top && right) edge = 'ne-resize';
+      else if (left) edge = 'w-resize';
+      else if (top) edge = 'n-resize';
+      else if (bottom) edge = 's-resize';
+      else if (right) edge = 'e-resize';
+
+      // Defer to native Wails runtime only when zoom is 100%; otherwise manage edge cursor directly.
+      if (Math.abs(zoomLevel - 1) < 0.01) {
+        wFlags.enableResize = true;
+      } else {
+        wFlags.enableResize = false;
+        wFlags.resizeEdge = edge;
+        if (edge) {
+          document.documentElement.style.cursor = edge;
+        } else if (document.documentElement.style.cursor.includes('resize')) {
+          document.documentElement.style.cursor = '';
+        }
+      }
+    };
+
+    window.addEventListener('resize', onResize);
+    window.addEventListener('focus', syncMax);
+    document.addEventListener('mousemove', onMouseMoveCapture, true);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('focus', syncMax);
+      document.removeEventListener('mousemove', onMouseMoveCapture, true);
+    };
+  }, [isFramelessDesktop, isMacDesktop, zoomLevel]);
+
+  useEffect(() => {
+    if (!isFramelessDesktop || isMacDesktop) return;
+    const wFlags = (window as { wails?: { flags?: { enableResize?: boolean; resizeEdge?: string } } }).wails?.flags;
+    if (wFlags) {
+      wFlags.enableResize = !isMaximized && Math.abs(zoomLevel - 1) < 0.01;
+      if (isMaximized) {
+        wFlags.resizeEdge = undefined;
+      }
+    }
+    if (isMaximized && document.documentElement.style.cursor.includes('resize')) {
+      document.documentElement.style.cursor = '';
+    }
+  }, [isFramelessDesktop, isMacDesktop, isMaximized, zoomLevel]);
+
   return (
     <div className="h-full w-full flex flex-col bg-app-chrome text-app-text overflow-hidden">
       {/* Top Workbench Header */}
@@ -787,15 +900,44 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <span className="text-xs font-semibold tracking-tight text-app-text">GitMultiverse</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => (activeRepoPath ? setPage('workspace') : handleBrowseRepo())}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-app-surface hover:bg-app-hover border border-app-border-strong text-xs text-app-muted hover:text-app-text transition-colors max-w-[155px]"
-            title={activeRepoPath || 'Open Project Folder'}
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
-            <span className="truncate font-mono">{repoLabel}</span>
-          </button>
+          {activeRepoPath ? (
+            <div className="flex items-center rounded bg-app-surface border border-app-border-strong max-w-[175px] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setPage('workspace')}
+                className="flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 hover:bg-app-hover text-xs text-app-text transition-colors min-w-0"
+                title={`Active project: ${activeRepoPath}`}
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+                <span className="truncate font-mono">{repoLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Clear selected project"
+                onClick={() => {
+                  inspectSeqRef.current += 1;
+                  activeRepoRef.current = '';
+                  setActiveRepoPath('');
+                  setInspection(null);
+                  if (page === 'workspace') setPage('overview');
+                }}
+                className="px-1.5 py-1 text-app-dim hover:text-app-text hover:bg-app-hover transition-colors border-l border-app-border shrink-0"
+                title="Close active project"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleBrowseRepo}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-app-surface hover:bg-app-hover border border-app-border-strong text-xs text-app-muted hover:text-app-text transition-colors max-w-[155px]"
+              title="Open Project Folder"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+              <span className="truncate font-mono">Open Project</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 min-w-0 max-w-md mx-1 wails-no-drag">
@@ -1354,7 +1496,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.5.0</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.5.1</span>
         </div>
       </footer>
 
