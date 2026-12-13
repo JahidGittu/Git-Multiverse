@@ -638,3 +638,152 @@ func TestAppV22OverhaulRPCs(t *testing.T) {
 		t.Fatalf("expected ~/.gitconfig credential helper preserved when revertGitConfig=false, got %q err=%v", string(afterCfgBytes), err)
 	}
 }
+
+
+func TestAppStrictDotGitContainment_P0(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "p0gitonly")
+
+	// SetScanRoots must reject unsafe $HOME or Downloads roots
+	if err := app.SetScanRoots([]string{tmpHome}); err == nil {
+		t.Fatalf("expected SetScanRoots to reject user home root %s", tmpHome)
+	}
+	dlDir := filepath.Join(tmpHome, "Downloads")
+	_ = os.MkdirAll(dlDir, 0755)
+	if err := app.SetScanRoots([]string{dlDir}); err == nil {
+		t.Fatalf("expected SetScanRoots to reject Downloads root %s", dlDir)
+	}
+
+	// Valid subfolder root inside home succeeds
+	wsDir := filepath.Join(tmpHome, "Projects")
+	_ = os.MkdirAll(wsDir, 0755)
+	if err := app.SetScanRoots([]string{wsDir}); err != nil {
+		t.Fatalf("expected SetScanRoots(%s) to succeed, got %v", wsDir, err)
+	}
+
+	// Stale/plain ActiveRepo is automatically pruned when reading GetWorkbenchState
+	plainDir := filepath.Join(wsDir, "plain-not-git")
+	_ = os.MkdirAll(plainDir, 0755)
+	if err := app.SaveWorkbenchState(WorkbenchUIState{ActiveRepo: plainDir}); err != nil {
+		t.Fatalf("SaveWorkbenchState failed: %v", err)
+	}
+	if st := app.GetWorkbenchState(); st.ActiveRepo != "" {
+		t.Fatalf("expected stale plain folder ActiveRepo to be pruned, got %q", st.ActiveRepo)
+	}
+
+	// GetStatus rejects plain non-.git directory cleanly
+	if _, err := app.GetStatus(plainDir); err == nil {
+		t.Fatalf("expected GetStatus(%s) on plain non-.git dir to return error", plainDir)
+	}
+}
+
+
+func TestAppEnvVaultCheckpointsAndSuggest_RPC(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "envckpt")
+
+	repoDir := filepath.Join(tmpHome, "Projects", "rpc-env-ckpt")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTest(t, tmpHome, "init", repoDir)
+	runGitTest(t, repoDir, "config", "user.name", "RPC Tester")
+	runGitTest(t, repoDir, "config", "user.email", "rpc@real.dev")
+	_ = os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(repoDir, ".env"), []byte("API_SECRET=rpc_test_secret\n"), 0600)
+	runGitTest(t, repoDir, "add", "main.go")
+	runGitTest(t, repoDir, "commit", "-m", "init")
+
+	// 1. Inspect / Lock / Reveal / Unlock .env via App RPC
+	envs, err := app.InspectRepoEnvFiles(repoDir)
+	if err != nil || len(envs) != 1 || envs[0].Name != ".env" {
+		t.Fatalf("InspectRepoEnvFiles failed: %+v err=%v", envs, err)
+	}
+	if strings.Contains(envs[0].Keys[0].MaskedValue, "rpc_test_secret") {
+		t.Fatalf("InspectRepoEnvFiles leaked secret in masked preview")
+	}
+	lockRes, err := app.LockRepoEnvFile(repoDir, ".env", nil)
+	if err != nil || lockRes.VarCount != 1 {
+		t.Fatalf("LockRepoEnvFile failed: %+v err=%v", lockRes, err)
+	}
+	revealed, err := app.RevealRepoEnvFile(repoDir, ".env.gitm")
+	if err != nil || len(revealed) == 0 {
+		t.Fatalf("RevealRepoEnvFile failed: %+v err=%v", revealed, err)
+	}
+	if _, err := app.UnlockRepoEnvFile(repoDir, ".env.gitm", true); err != nil {
+		t.Fatalf("UnlockRepoEnvFile failed: %v", err)
+	}
+
+	// 2. Checkpoints Create / List / Restore via App RPC
+	cp, err := app.CreateCheckpoint(repoDir, "Before edit")
+	if err != nil || cp.ID == "" {
+		t.Fatalf("CreateCheckpoint failed: %+v err=%v", cp, err)
+	}
+	_ = os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n// broken edit\n"), 0644)
+	list, err := app.ListCheckpoints(repoDir)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListCheckpoints failed: %+v err=%v", list, err)
+	}
+	rRes, err := app.RestoreCheckpoint(repoDir, cp.ID)
+	if err != nil || rRes.SafetyUndoRef == "" {
+		t.Fatalf("RestoreCheckpoint failed: %+v err=%v", rRes, err)
+	}
+	restoredMain, _ := os.ReadFile(filepath.Join(repoDir, "main.go"))
+	if !strings.Contains(string(restoredMain), "func main()") {
+		t.Fatalf("expected restored main.go contents, got %q", string(restoredMain))
+	}
+
+	// 3. SuggestCommitMessage on staged edit
+	_ = os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\nfunc main() { println(1) }\n"), 0644)
+	runGitTest(t, repoDir, "add", "main.go")
+	sug, err := app.SuggestCommitMessage(repoDir)
+	if err != nil || sug.Message == "" {
+		t.Fatalf("SuggestCommitMessage failed: %+v err=%v", sug, err)
+	}
+}
+
+
+func TestAppDeviceShelfAndSyncConfig_RPC(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "shelf_rpc")
+
+	// Default routing policy is strictly Paused
+	cfg := app.GetSyncConfig()
+	if cfg.Policy != services.RoutingPolicyPaused {
+		t.Fatalf("expected default RoutingPolicy='paused', got %+v", cfg)
+	}
+
+	syncDir := filepath.Join(tmpHome, "CloudSync")
+	_ = os.MkdirAll(syncDir, 0755)
+	if err := app.SaveSyncConfig(services.SyncConfig{Policy: services.RoutingPolicyFolder, SyncFolder: syncDir}); err != nil {
+		t.Fatalf("SaveSyncConfig failed: %v", err)
+	}
+
+	repoDir := filepath.Join(tmpHome, "Projects", "shelf-app")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTest(t, tmpHome, "init", repoDir)
+	runGitTest(t, repoDir, "config", "user.name", "Shelf Tester")
+	runGitTest(t, repoDir, "config", "user.email", "shelf@real.dev")
+	_ = os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("hello shelf"), 0644)
+	runGitTest(t, repoDir, "add", "app.txt")
+	runGitTest(t, repoDir, "commit", "-m", "init")
+	_ = os.WriteFile(filepath.Join(repoDir, "draft.txt"), []byte("unsaved draft"), 0644)
+
+	// Export and Import .gmshelf bundle via App RPC
+	outBundle := filepath.Join(tmpHome, "export.gmshelf")
+	expRes, err := app.ExportRepoShelfBundle(repoDir, outBundle, "Pass#Shelf1", false)
+	if err != nil || expRes.SizeBytes == 0 {
+		t.Fatalf("ExportRepoShelfBundle failed: %+v err=%v", expRes, err)
+	}
+
+	destRepo := filepath.Join(tmpHome, "Projects", "shelf-app-restored")
+	impRes, err := app.ImportRepoShelfBundle(outBundle, destRepo, "Pass#Shelf1", true)
+	if err != nil || impRes.FilesRestored < 1 {
+		t.Fatalf("ImportRepoShelfBundle failed: %+v err=%v", impRes, err)
+	}
+
+	// SendSmartSync routes to mapped SyncFolder when policy == folder
+	syncRes, err := app.SendSmartSync(repoDir, "Pass#Shelf1", "", false)
+	if err != nil || syncRes.RouteUsed != "sync-folder" {
+		t.Fatalf("SendSmartSync folder route failed: %+v err=%v", syncRes, err)
+	}
+	snaps, err := app.ListSyncFolderSnapshots()
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("ListSyncFolderSnapshots failed: %+v err=%v", snaps, err)
+	}
+}

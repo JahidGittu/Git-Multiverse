@@ -7,6 +7,7 @@ import {
   GitBranch,
   HelpCircle,
   KeyRound,
+  Laptop,
   LayoutDashboard,
   Minus,
   Moon,
@@ -37,6 +38,7 @@ import SystemView from './views/SystemView';
 import SetupWizardView from './views/SetupWizardView';
 import UninstallWizardView from './views/UninstallWizardView';
 import AuthPickerView from './views/AuthPickerView';
+import DeviceShelfDrawer from './views/DeviceShelfDrawer';
 
 import {
   analyzeError,
@@ -247,6 +249,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [diagnoseInitialErr, setDiagnoseInitialErr] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
   const [quickAccountOpen, setQuickAccountOpen] = useState(false);
+  const [shelfDrawerOpen, setShelfDrawerOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(Boolean(initialState.outputOpen));
   const [explorerOpen, setExplorerOpen] = useState(
     initialState.explorerOpen !== undefined ? Boolean(initialState.explorerOpen) : true
@@ -373,21 +376,31 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   }, [addLog]);
 
   const inspectRepo = useCallback(
-    async (targetPath: string) => {
-      if (!targetPath) return;
+    async (targetPath: string, openWorkspace = false): Promise<boolean> => {
+      if (!targetPath) return false;
       const seq = ++inspectSeqRef.current;
       setInspecting(true);
       try {
         const res = await inspectRepoConfig(targetPath);
-        if (seq !== inspectSeqRef.current) return;
+        if (seq !== inspectSeqRef.current) return false;
+        if (!res || !res.isGitRepo || !res.repoPath) {
+          toast('Selected folder is not a valid Git repository (.git required).', 'warning');
+          addLog('inspect', `Ignored non-Git folder: ${targetPath}`, 'err');
+          return false;
+        }
         setInspection(res);
-        setActiveRepoPath(res.repoPath || targetPath);
+        setActiveRepoPath(res.repoPath);
+        if (openWorkspace) {
+          setPage('workspace');
+        }
         addLog('inspect', `Inspected ${res.repoPath} (${(res.issues || []).length} issue(s))`);
+        return true;
       } catch (err) {
         if (seq === inspectSeqRef.current) {
           toast(String(err), 'error');
           addLog('inspect', String(err), 'err');
         }
+        return false;
       } finally {
         if (seq === inspectSeqRef.current) {
           setInspecting(false);
@@ -438,10 +451,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             activeRepoRef.current = res.repoPath;
             setInspection((p) => p || res);
             setActiveRepoPath((p) => p || res.repoPath);
+          } else {
+            activeRepoRef.current = '';
+            setActiveRepoPath('');
           }
         }
       } catch {
-        // ignore missing fallback repo on first launch
+        activeRepoRef.current = '';
+        setActiveRepoPath('');
       } finally {
         void scanRepos();
       }
@@ -453,8 +470,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     if (!rt?.EventsOn) return;
     const unsub = rt.EventsOn('open-repo', (repoDir: string) => {
       if (repoDir) {
-        setPage('workspace');
-        void inspectRepo(repoDir);
+        void inspectRepo(repoDir, true);
       }
     });
     return () => {
@@ -513,8 +529,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const handleBrowseRepo = async () => {
     const dir = await selectDirectory('Select Project Folder');
     if (dir) {
-      await inspectRepo(dir);
-      setPage('workspace');
+      await inspectRepo(dir, true);
     }
   };
 
@@ -691,8 +706,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         detail: r.path,
         kind: r.hasIssue ? 'rescue' : 'repo',
         run: () => {
-          inspectRepo(r.path);
-          setPage('workspace');
+          void inspectRepo(r.path, true);
         },
       };
     });
@@ -816,6 +830,15 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           >
             <Wrench className="w-3.5 h-3.5" />
             <span>Diagnose</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShelfDrawerOpen(true)}
+            className="btn-ghost h-7 px-2 hidden sm:inline-flex text-app-muted hover:text-app-text"
+            title="Device Shelf, Export/Import & Office LAN Sync"
+          >
+            <Laptop className="w-3.5 h-3.5 text-app-accent-soft" />
+            <span className="hidden md:inline">Devices</span>
           </button>
           <button
             type="button"
@@ -1020,8 +1043,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                         key={repo.path}
                         type="button"
                         onClick={() => {
-                          inspectRepo(repo.path);
-                          setPage('workspace');
+                          void inspectRepo(repo.path, true);
                         }}
                         title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueTag || 'Warning'}` : ' — Healthy'}`}
                         className={`w-full px-2.5 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
@@ -1136,8 +1158,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   importingFromPC={importingFromPC}
                   onNavigate={setPage}
                   onInspectRepo={async (p) => {
-                    await inspectRepo(p);
-                    setPage('workspace');
+                    await inspectRepo(p, true);
                   }}
                   onScanRepos={scanRepos}
                   onOpenAccounts={() => openAccountsTab('profiles')}
@@ -1333,7 +1354,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.4.0</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.5.0</span>
         </div>
       </footer>
 
@@ -1345,8 +1366,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         accounts={accounts}
         history={history}
         onSelectRepo={(p) => {
-          inspectRepo(p);
-          setPage('workspace');
+          void inspectRepo(p, true);
         }}
         onRefresh={refreshAll}
         onScan={scanRepos}
@@ -1363,6 +1383,17 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         initialErrorText={diagnoseInitialErr}
         onAnalyze={handleAnalyzeError}
         onApplyFix={handleApplyFix}
+      />
+
+      <DeviceShelfDrawer
+        open={shelfDrawerOpen}
+        onClose={() => setShelfDrawerOpen(false)}
+        activeRepoPath={activeRepoPath}
+        onImportedRepo={async (repoDir) => {
+          setShelfDrawerOpen(false);
+          await scanRepos();
+          await inspectRepo(repoDir, true);
+        }}
       />
 
       {/* Focused Quick Profile Switch Popover Modal */}

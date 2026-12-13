@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 )
 
 // SecretMatch represents a redacted secret candidate discovered in staged or unpushed changes.
@@ -72,19 +74,38 @@ func isSensitiveEnvOrKeyPath(relPath string) bool {
 	return strings.HasSuffix(low, ".pem") || strings.HasSuffix(low, ".p12") || strings.HasSuffix(low, ".pfx")
 }
 
-// IsGitRepositoryDir reports whether dir is inside a valid Git repository working tree.
-func IsGitRepositoryDir(dir string) bool {
-	if strings.TrimSpace(dir) == "" {
+// isSensitiveRepoPath verifies whether a repo-relative file carries sensitive plaintext secrets,
+// allowing .env.gitm / .env.sealed ONLY when their contents prove cryptographic encryption.
+func isSensitiveRepoPath(repoDir, relPath string, preferStaged bool) bool {
+	if !isSensitiveEnvOrKeyPath(relPath) {
 		return false
 	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return false
-	}
-	if _, statErr := os.Stat(filepath.Join(absDir, ".git")); statErr == nil {
+	low := strings.ToLower(filepath.Base(strings.TrimSpace(relPath)))
+	if !strings.HasSuffix(low, ".gitm") && !strings.HasSuffix(low, ".sealed") {
 		return true
 	}
-	return HiddenCmd("git", "-C", absDir, "rev-parse", "--git-dir").Run() == nil
+	slash := filepath.ToSlash(strings.TrimSpace(relPath))
+	if repoDir != "" && preferStaged {
+		if out, err := HiddenCmd("git", "-C", repoDir, "show", ":"+slash).Output(); err == nil {
+			return !IsVerifiedEncryptedVaultContent(out)
+		}
+	}
+	if repoDir != "" {
+		diskPath := filepath.Join(repoDir, filepath.FromSlash(slash))
+		if IsVerifiedEncryptedVaultFile(diskPath) {
+			return false
+		}
+		if out, err := HiddenCmd("git", "-C", repoDir, "show", "HEAD:"+slash).Output(); err == nil {
+			return !IsVerifiedEncryptedVaultContent(out)
+		}
+	}
+	return true
+}
+
+// IsGitRepositoryDir strictly reports whether dir itself is an intact Git working tree root.
+// It delegates to pkg/git.IsValidGitWorktree so plain subdirectories, broken stubs, and bare archives return false.
+func IsGitRepositoryDir(dir string) bool {
+	return pkgGit.IsValidGitWorktree(dir)
 }
 
 // IsGitProcessRunning checks whether a live `git` process is currently executing on this OS.
@@ -158,7 +179,7 @@ func InspectRepoPreCommitSafety(repoPath string) (*RepoSafetyReport, error) {
 			if rel == "" {
 				continue
 			}
-			if isSensitiveEnvOrKeyPath(rel) {
+			if isSensitiveRepoPath(absPath, rel, true) {
 				rep.EnvFiles = append(rep.EnvFiles, rel)
 			}
 			if sz := stagedOrDiskSize(absPath, rel); sz >= largeBlobWarningBytes {
@@ -255,7 +276,7 @@ func InspectRepoPrePushSafety(repoPath string) (*RepoSafetyReport, error) {
 				continue
 			}
 			seenFiles[f] = true
-			if isSensitiveEnvOrKeyPath(f) {
+			if isSensitiveRepoPath(absPath, f, false) {
 				rep.EnvFiles = append(rep.EnvFiles, f)
 			}
 			if sz := stagedOrDiskSize(absPath, f); sz >= largeBlobWarningBytes {

@@ -34,6 +34,24 @@ Examples:
 		amendFlag, _ := cmd.Flags().GetBool("amend")
 		noVerify, _ := cmd.Flags().GetBool("no-verify")
 		yesFlag, _ := cmd.Flags().GetBool("yes")
+		suggestFlag, _ := cmd.Flags().GetBool("suggest")
+
+		if suggestFlag && msgFlag == "" {
+			sug, sErr := services.SuggestCommitMessage(cmd.Context(), ".")
+			if sErr != nil {
+				return sErr
+			}
+			fmt.Printf("\n  Suggested message [%s]: %s\n", sug.Provider, sug.Message)
+			if services.IsNonInteractiveEnv() || yesFlag {
+				msgFlag = sug.Message
+			} else {
+				edited, iErr := InputString("Confirm/edit commit message:", sug.Message, true)
+				if iErr != nil {
+					return iErr
+				}
+				msgFlag = edited
+			}
+		}
 
 		if msgFlag != "" || allFlag || amendFlag {
 			return runSafeCommitCLI(msgFlag, allFlag, amendFlag, noVerify, yesFlag)
@@ -504,6 +522,7 @@ func init() {
 	commitCmd.Flags().Bool("amend", false, "Amend the previous commit")
 	commitCmd.Flags().Bool("no-verify", false, "Skip pre-commit guards")
 	commitCmd.Flags().BoolP("yes", "y", false, "Skip interactive confirmations")
+	commitCmd.Flags().Bool("suggest", false, "Draft a redacted commit message via local Ollama/BYOK or file heuristic")
 
 	commitListCmd.Flags().Int("last", 50, "Number of commits to show")
 	commitListCmd.Flags().String("repo", "", "Repository path (default: current directory)")

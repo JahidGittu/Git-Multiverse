@@ -44,6 +44,19 @@ import type {
   SafeCommitResult,
   SafePushResult,
   SafeSyncResult,
+  EnvFileSummary,
+  EnvEntry,
+  EnvLockResult,
+  CheckpointInfo,
+  CheckpointRestoreResult,
+  CommitSuggestResult,
+  SyncConfig,
+  PairedDevice,
+  ShelfExportResult,
+  ShelfImportResult,
+  FolderSnapshotSummary,
+  SmartSyncResult,
+  LANReceiveStatus,
 } from './types';
 
 declare global {
@@ -884,7 +897,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.4.0',
+        appVersion: '2.5.0',
         installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -944,9 +957,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.4.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.5.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.4.0',
+        appVersion: '2.5.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -957,8 +970,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '2.4.0',
-        latestVersion: '2.4.0',
+        currentVersion: '2.5.0',
+        latestVersion: '2.5.0',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1259,6 +1272,177 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       if (wt && wt.aheadCount > 0) wt.aheadCount -= 1;
       return 'Undid last commit cleanly — your file changes remain staged.' as T;
     }
+    case 'InspectRepoEnvFiles':
+      return [
+        {
+          name: '.env',
+          kind: 'plaintext',
+          gitIgnored: true,
+          sizeBytes: 128,
+          varCount: 2,
+          encryptedCount: 0,
+          hasVaultMate: true,
+          keys: [
+            { key: 'DATABASE_URL', maskedValue: '•••• (28 chars)', encrypted: false },
+            { key: 'STRIPE_KEY', maskedValue: '•••• (24 chars)', encrypted: false },
+          ],
+        },
+        {
+          name: '.env.gitm',
+          kind: 'vault',
+          gitIgnored: false,
+          sizeBytes: 420,
+          varCount: 2,
+          encryptedCount: 2,
+          hasVaultMate: false,
+          keys: [
+            { key: 'DATABASE_URL', maskedValue: 'enc:v1:••••', encrypted: true },
+            { key: 'STRIPE_KEY', maskedValue: 'enc:v1:••••', encrypted: true },
+          ],
+        },
+      ] satisfies EnvFileSummary[] as T;
+    case 'LockRepoEnvFile':
+      return {
+        sourceFile: '.env',
+        vaultFile: '.env.gitm',
+        varCount: 2,
+        recipientCount: 1,
+        recipients: ['age1pq...local'],
+        gitignoreAdded: false,
+      } satisfies EnvLockResult as T;
+    case 'UnlockRepoEnvFile':
+      return 'Decrypted 2 variable(s) -> .env' as T;
+    case 'RotateRepoEnvFile':
+      return {
+        sourceFile: '.env.gitm',
+        vaultFile: '.env.gitm',
+        varCount: 2,
+        recipientCount: 1,
+        recipients: ['age1pq...rotated'],
+        gitignoreAdded: false,
+      } satisfies EnvLockResult as T;
+    case 'SealRepoEnvForGitHub':
+      return '-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3Yx...\n-----END AGE ENCRYPTED FILE-----\n' as T;
+    case 'RevealRepoEnvFile':
+      return [
+        { kind: 'var', key: 'DATABASE_URL', value: 'postgres://localhost:5432/app', encrypted: false },
+        { kind: 'var', key: 'STRIPE_KEY', value: 'sk_test_preview_masked_example', encrypted: false },
+      ] satisfies EnvEntry[] as T;
+    case 'ListCheckpoints':
+      return [
+        {
+          id: '1797009100-a1b2',
+          ref: 'refs/gitm-checkpoints/1797009100-a1b2',
+          commit: 'c06e264',
+          message: 'Before AI refactor',
+          branch: 'main',
+          createdAt: new Date(Date.now() - 12 * 60000).toISOString(),
+          beforeRestore: false,
+        },
+      ] satisfies CheckpointInfo[] as T;
+    case 'CreateCheckpoint':
+      return {
+        id: '1797009999-c3d4',
+        ref: 'refs/gitm-checkpoints/1797009999-c3d4',
+        commit: 'd12f890',
+        message: String(args[1] || 'Manual safety checkpoint'),
+        branch: 'main',
+        createdAt: new Date().toISOString(),
+        beforeRestore: false,
+      } satisfies CheckpointInfo as T;
+    case 'RestoreCheckpoint':
+      return {
+        restoredRef: String(args[1] || '1797009100-a1b2'),
+        restoredMessage: 'Before AI refactor',
+        safetyUndoRef: '1797009999-undo',
+        removedUntracked: 1,
+      } satisfies CheckpointRestoreResult as T;
+    case 'SuggestCommitMessage':
+      return {
+        message: 'feat(workspace): wire encrypted env vault and checkpoints',
+        provider: 'heuristic',
+        redactedDiffPreview: 'Modified files only (secrets scrubbed)',
+        changedFiles: ['frontend/src/views/WorkspaceView.tsx'],
+      } satisfies CommitSuggestResult as T;
+    case 'GetSyncConfig':
+      return { policy: 'paused', syncFolder: '' } satisfies SyncConfig as T;
+    case 'SaveSyncConfig':
+    case 'StopLANReceiveSession':
+      return undefined as T;
+    case 'ListPairedDevices':
+      return [] satisfies PairedDevice[] as T;
+    case 'ListSyncFolderSnapshots':
+      return [] satisfies FolderSnapshotSummary[] as T;
+    case 'ExportRepoShelfBundle':
+      return {
+        manifest: {
+          formatVersion: 'gmshelf/1',
+          snapshotId: 'a1b2c3d4',
+          repoFingerprint: 'f9e8d7c6',
+          repoName: 'Git-Multiverse',
+          branch: 'main',
+          deviceId: 'dev-preview',
+          deviceName: 'Office-PC',
+          hasBundle: true,
+          untrackedFiles: 2,
+          createdAt: new Date().toISOString(),
+        },
+        outPath: String(args[1] || 'C:\\Users\\USAMA\\Git-Multiverse.gmshelf'),
+        sizeBytes: 18432,
+      } satisfies ShelfExportResult as T;
+    case 'ImportRepoShelfBundle':
+      return {
+        manifest: {
+          formatVersion: 'gmshelf/1',
+          snapshotId: 'a1b2c3d4',
+          repoFingerprint: 'f9e8d7c6',
+          repoName: 'Git-Multiverse',
+          branch: 'main',
+          deviceId: 'dev-preview',
+          deviceName: 'Office-PC',
+          hasBundle: true,
+          untrackedFiles: 2,
+          createdAt: new Date().toISOString(),
+        },
+        targetRepoDir: String(args[1] || defaultPath),
+        filesRestored: 2,
+        envRestored: 0,
+        hasConflict: false,
+      } satisfies ShelfImportResult as T;
+    case 'SendSmartSync':
+      return {
+        routeUsed: 'lan-direct',
+        manifest: {
+          formatVersion: 'gmshelf/1',
+          snapshotId: 'a1b2c3d4',
+          repoFingerprint: 'f9e8d7c6',
+          repoName: 'Git-Multiverse',
+          branch: 'main',
+          deviceId: 'dev-preview',
+          deviceName: 'Office-PC',
+          hasBundle: true,
+          untrackedFiles: 2,
+          createdAt: new Date().toISOString(),
+        },
+        detail: 'Delivered directly over Office LAN (18.0 KB)',
+      } satisfies SmartSyncResult as T;
+    case 'StartLANReceiveSession':
+      return {
+        active: true,
+        address: '192.168.1.24:54321',
+        pairingPin: '482913',
+        expiresAt: new Date(Date.now() + 120000).toISOString(),
+        received: [],
+      } satisfies LANReceiveStatus as T;
+    case 'PairLANDevice':
+      return {
+        deviceId: 'peer-1',
+        deviceName: 'Home-Laptop',
+        ageRecipient: 'age1pq...peer',
+        tlsSpkiHash: 'deadbeef0123456789',
+        lastAddr: String(args[0] || ''),
+        pairedAt: new Date().toISOString(),
+      } satisfies PairedDevice as T;
     default:
       return undefined as T;
   }
@@ -1497,3 +1681,59 @@ export const switchOrCreateBranch = (repoPath: string, branchName: string, creat
   callGo<void>('SwitchOrCreateBranch', repoPath, branchName, createNew);
 export const undoLastCommitSoft = (repoPath: string) =>
   callGo<string>('UndoLastCommitSoft', repoPath);
+
+// Encrypted .env Vault, Teammate Sharing, Checkpoints & Commit Suggest
+export const inspectRepoEnvFiles = (repoPath: string) =>
+  asList(callGo<EnvFileSummary[]>('InspectRepoEnvFiles', repoPath));
+export const lockRepoEnvFile = (repoPath: string, fileName: string, recipients: string[] = []) =>
+  callGo<EnvLockResult>('LockRepoEnvFile', repoPath, fileName, recipients);
+export const unlockRepoEnvFile = (repoPath: string, fileName: string, overwrite = true) =>
+  callGo<string>('UnlockRepoEnvFile', repoPath, fileName, overwrite);
+export const rotateRepoEnvFile = (repoPath: string, fileName: string, recipients: string[] = []) =>
+  callGo<EnvLockResult>('RotateRepoEnvFile', repoPath, fileName, recipients);
+export const sealRepoEnvForGitHub = (
+  repoPath: string,
+  fileName: string,
+  githubUser: string,
+  allowRSA = false
+) => callGo<string>('SealRepoEnvForGitHub', repoPath, fileName, githubUser, allowRSA);
+export const revealRepoEnvFile = (repoPath: string, fileName: string) =>
+  asList(callGo<EnvEntry[]>('RevealRepoEnvFile', repoPath, fileName));
+export const listCheckpoints = (repoPath: string) =>
+  asList(callGo<CheckpointInfo[]>('ListCheckpoints', repoPath));
+export const createCheckpoint = (repoPath: string, label = '') =>
+  callGo<CheckpointInfo>('CreateCheckpoint', repoPath, label);
+export const restoreCheckpoint = (repoPath: string, idOrRef: string) =>
+  callGo<CheckpointRestoreResult>('RestoreCheckpoint', repoPath, idOrRef);
+export const suggestCommitMessage = (repoPath: string) =>
+  callGo<CommitSuggestResult>('SuggestCommitMessage', repoPath);
+
+// Smart Device Shelf, Export/Import & LAN Pairing
+export const getSyncConfig = () => callGo<SyncConfig>('GetSyncConfig');
+export const saveSyncConfig = (cfg: SyncConfig) => callGo<void>('SaveSyncConfig', cfg);
+export const listPairedDevices = () => asList(callGo<PairedDevice[]>('ListPairedDevices'));
+export const exportRepoShelfBundle = (
+  repoPath: string,
+  outPath: string,
+  passphrase = '',
+  includeEnv = false
+) => callGo<ShelfExportResult>('ExportRepoShelfBundle', repoPath, outPath, passphrase, includeEnv);
+export const importRepoShelfBundle = (
+  bundlePath: string,
+  targetDir: string,
+  passphrase = '',
+  applyWorktree = true
+) => callGo<ShelfImportResult>('ImportRepoShelfBundle', bundlePath, targetDir, passphrase, applyWorktree);
+export const listSyncFolderSnapshots = () =>
+  asList(callGo<FolderSnapshotSummary[]>('ListSyncFolderSnapshots'));
+export const sendSmartSync = (
+  repoPath: string,
+  passphrase = '',
+  targetPeerAddr = '',
+  includeEnv = false
+) => callGo<SmartSyncResult>('SendSmartSync', repoPath, passphrase, targetPeerAddr, includeEnv);
+export const startLANReceiveSession = (destRootDir = '', passphrase = '') =>
+  callGo<LANReceiveStatus>('StartLANReceiveSession', destRootDir, passphrase);
+export const stopLANReceiveSession = () => callGo<void>('StopLANReceiveSession');
+export const pairLANDevice = (peerAddr: string, pin: string) =>
+  callGo<PairedDevice>('PairLANDevice', peerAddr, pin);

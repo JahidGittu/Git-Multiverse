@@ -253,7 +253,7 @@ func GetRepoWorkingTree(repoPath string) (*WorkingTreeStatus, error) {
 				Status:    statusLabel,
 				Staged:    staged,
 				Unstaged:  unstaged,
-				Sensitive: isSensitiveEnvOrKeyPath(slashRel),
+				Sensitive: isSensitiveRepoPath(absPath, slashRel, staged),
 				Oversized: stagedOrDiskSize(absPath, slashRel) >= largeBlobWarningBytes,
 			})
 		}

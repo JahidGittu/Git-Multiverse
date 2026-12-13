@@ -169,11 +169,29 @@ Examples:
 
 var syncCmd = &cobra.Command{
 	Use:   "sync",
-	Short: "Safely pull remote changes cleanly with rebase + auto-stash (and optional fork upstream)",
+	Short: "Safely pull remote changes or route encrypted work to paired devices",
 	Long: `Runs 'git pull --rebase --autostash' cleanly after verifying there is no stale
 .git/index.lock, preserving dirty uncommitted edits automatically. Optionally syncs
-with an 'upstream' remote when working on open-source forks.`,
+with an 'upstream' remote when working on open-source forks, or pass --device to run
+smart adaptive peer/shelf routing (Direct LAN first -> mapped Sync Folder).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		toDevice, _ := cmd.Flags().GetBool("device")
+		if toDevice {
+			peerAddr, _ := cmd.Flags().GetString("addr")
+			includeEnv, _ := cmd.Flags().GetBool("include-env")
+			passphrase, _ := cmd.Flags().GetString("passphrase")
+			cfg := services.LoadSyncConfig()
+			res, err := services.RouteSmartSync(cmd.Context(), services.ShelfExportOptions{
+				RepoDir:    ".",
+				Passphrase: passphrase,
+				IncludeEnv: includeEnv,
+			}, cfg, peerAddr)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("  Synced via [%s]: %s\n", res.RouteUsed, res.Detail)
+			return nil
+		}
 		upstream, _ := cmd.Flags().GetBool("upstream")
 		return runSafeSync(".", upstream)
 	},
@@ -353,6 +371,10 @@ func init() {
 	pushCmd.Flags().Bool("no-verify", false, "Skip GitMultiverse pre-push safety checks")
 
 	syncCmd.Flags().Bool("upstream", false, "Pull/rebase directly from 'upstream' fork remote")
+	syncCmd.Flags().Bool("device", false, "Sync repository snapshot cleanly via smart LAN/Sync-Folder router")
+	syncCmd.Flags().String("addr", "", "Optional target LAN peer address (ip:port) when using --device")
+	syncCmd.Flags().Bool("include-env", false, "Carry encrypted .env pocket when syncing via --device")
+	syncCmd.Flags().String("passphrase", "", "Optional encryption passphrase for portable --device sync")
 	undoCmd.Flags().String("move", "", "Move current unpushed work immediately onto a new branch")
 
 	RootCmd.AddCommand(pushCmd)

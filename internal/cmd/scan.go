@@ -15,12 +15,15 @@ var scanCmd = &cobra.Command{
 	Long:  "Walk a directory tree, find all Git repositories, and check if their identity configuration matches your GitMultiverse accounts.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		rootPath := ""
-		if len(args) > 0 {
-			rootPath = args[0]
-		}
-		if rootPath == "" {
-			rootPath = "."
+		var roots []string
+		if len(args) > 0 && args[0] != "" {
+			roots = []string{args[0]}
+		} else {
+			if _, err := services.ValidateSafeDirectoryPath("."); err == nil {
+				roots = []string{"."}
+			} else {
+				roots = services.ResolveDefaultWorkspaceRoots()
+			}
 		}
 
 		cfg := config.NewConfig()
@@ -29,7 +32,7 @@ var scanCmd = &cobra.Command{
 			return fmt.Errorf("database init failed: %w", err)
 		}
 
-		results, err := services.ScanRepositories(db, context.Background(), rootPath)
+		results, err := services.ScanRepositoriesMulti(db, context.Background(), roots)
 		if err != nil {
 			return fmt.Errorf("scan failed: %w", err)
 		}

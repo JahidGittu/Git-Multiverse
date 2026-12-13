@@ -1274,3 +1274,89 @@ func TestPlaceholderEmail_RealExampleDomainAllowed(t *testing.T) {
 		t.Fatalf("expected alice@example.com matching saved account to stay green, got %+v err=%v", scanRes, err)
 	}
 }
+
+
+func TestStrictDotGitContainment_P0Hardening(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	// 1. ResolveDefaultWorkspaceRoots must NOT fall back to scanning raw $HOME
+	if roots := ResolveDefaultWorkspaceRoots(); len(roots) != 0 {
+		t.Fatalf("expected empty ResolveDefaultWorkspaceRoots on empty home without $HOME fallback, got %+v", roots)
+	}
+	// Put a real repo directly under tmpHome AND verify ScanRepositories(db, ctx, "") skips tmpHome wild-walk
+	rogueHomeRepo := filepath.Join(tmpHome, "stray-home-repo")
+	runGitTestCmd(t, "", "init", rogueHomeRepo)
+	emptyScan, err := ScanRepositories(db, ctx, "")
+	if err != nil || len(emptyScan) != 0 {
+		t.Fatalf("expected no $HOME fallback scan when no workspace dirs exist, got %+v err=%v", emptyScan, err)
+	}
+
+	// 2. Inside valid workspace root, admit ONLY intact .git repos (block plain dirs, fake stubs, dangling pointers, bare archives, and hidden/cache dirs)
+	wsRoot := filepath.Join(tmpHome, "Projects")
+	validRepo := filepath.Join(wsRoot, "good-app")
+	runGitTestCmd(t, "", "init", validRepo)
+
+	// Non-git plain folder + subdirectory inside valid repo
+	plainDir := filepath.Join(wsRoot, "notes-no-git")
+	_ = os.MkdirAll(plainDir, 0755)
+	_ = os.WriteFile(filepath.Join(plainDir, "todo.txt"), []byte("hi"), 0644)
+	validSubdir := filepath.Join(validRepo, "src", "pages")
+	_ = os.MkdirAll(validSubdir, 0755)
+
+	// Fake empty .git stub
+	fakeStub := filepath.Join(wsRoot, "broken-stub")
+	_ = os.MkdirAll(filepath.Join(fakeStub, ".git"), 0755)
+
+	// Dangling .git pointer file
+	dangling := filepath.Join(wsRoot, "dangling-wt")
+	_ = os.MkdirAll(dangling, 0755)
+	_ = os.WriteFile(filepath.Join(dangling, ".git"), []byte("gitdir: ./missing-target\n"), 0644)
+
+	// Bare archive mirror
+	bareMirror := filepath.Join(wsRoot, "archive-mirror.git")
+	runGitTestCmd(t, wsRoot, "init", "--bare", bareMirror)
+
+	// Clones hidden inside .vscode / .antigravity / Downloads / node_modules
+	for _, hiddenSub := range []string{".vscode", ".antigravity", "Downloads", "node_modules"} {
+		clutterRepo := filepath.Join(wsRoot, hiddenSub, "clutter-clone")
+		runGitTestCmd(t, "", "init", clutterRepo)
+	}
+
+	// Wrong-folder subfolder .git with NO local/global email (must NOT mask behind "Missing Email")
+	_ = HiddenCmd("git", "config", "--global", "--unset-all", "user.email").Run()
+	parentSite := filepath.Join(wsRoot, "landing-site")
+	_ = os.MkdirAll(parentSite, 0755)
+	_ = os.WriteFile(filepath.Join(parentSite, "index.html"), []byte("<h1>Site</h1>"), 0644)
+	imgSubRepo := filepath.Join(parentSite, "images")
+	runGitTestCmd(t, "", "init", imgSubRepo)
+
+	results, err := ScanRepositories(db, ctx, wsRoot)
+	if err != nil {
+		t.Fatalf("ScanRepositories failed: %v", err)
+	}
+	found := map[string]RepoScanResult{}
+	for _, r := range results {
+		found[filepath.Base(r.Path)] = r
+	}
+	if len(found) != 2 {
+		t.Fatalf("expected strictly [good-app, images], got %d results: %+v", len(found), results)
+	}
+	if _, ok := found["good-app"]; !ok {
+		t.Fatalf("expected good-app in results, got %+v", found)
+	}
+	if imgRes, ok := found["images"]; !ok || imgRes.Status != "wrong-folder" || imgRes.IssueTag != "Subfolder .git" {
+		t.Fatalf("expected subfolder images/ to surface wrong-folder instead of masking as no-identity, got %+v", imgRes)
+	}
+
+	// IsGitRepositoryDir and InspectRepoConfig must reject plain folders, fake stubs, bare mirrors, and non-.git subdirs
+	if IsGitRepositoryDir(plainDir) || IsGitRepositoryDir(validSubdir) || IsGitRepositoryDir(fakeStub) || IsGitRepositoryDir(dangling) || IsGitRepositoryDir(bareMirror) {
+		t.Fatalf("IsGitRepositoryDir unexpectedly accepted invalid directory")
+	}
+	for _, bad := range []string{plainDir, fakeStub, dangling, bareMirror} {
+		insp, iErr := InspectRepoConfig(db, ctx, userID, bad)
+		if iErr != nil || insp.IsGitRepo {
+			t.Fatalf("expected IsGitRepo=false for %s, got %+v err=%v", bad, insp, iErr)
+		}
+	}
+}

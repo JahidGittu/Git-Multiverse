@@ -35,6 +35,7 @@ type App struct {
 	uninstallChan   chan UninstallProgress
 	selfCleanupDirs []string
 	mu              sync.RWMutex
+	lanRecv         *services.LANReceiverSession
 	isInstalling    atomic.Bool
 	isUninstalling  atomic.Bool
 }
@@ -75,6 +76,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if a.BootMode == "uninstaller" && len(cleanupDirs) > 0 {
 		platformFinalizeSelfUninstall(cleanupDirs)
 	}
+	_ = a.StopLANReceiveSession()
 	a.captureAndSaveWindowBounds()
 	return false
 }
@@ -96,7 +98,11 @@ func (a *App) captureAndSaveWindowBounds() {
 }
 
 func (a *App) GetWorkbenchState() WorkbenchUIState {
-	return LoadWorkbenchUIState()
+	st := LoadWorkbenchUIState()
+	if st.ActiveRepo != "" && !pkgGit.IsValidGitWorktree(st.ActiveRepo) {
+		st.ActiveRepo = ""
+	}
+	return st
 }
 
 func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
@@ -109,6 +115,9 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 	}
 	if state.ScanRoots == nil {
 		state.ScanRoots = existing.ScanRoots
+	}
+	if state.ActiveRepo != "" && !pkgGit.IsValidGitWorktree(state.ActiveRepo) {
+		state.ActiveRepo = ""
 	}
 	if a.ctx != nil && a.BootMode != "installer" && a.BootMode != "uninstaller" {
 		state.Maximized = wailsRuntime.WindowIsMaximised(a.ctx)
@@ -124,14 +133,26 @@ func (a *App) SaveWorkbenchState(state WorkbenchUIState) error {
 
 func (a *App) GetScanRoots() []string {
 	st := LoadWorkbenchUIState()
-	if len(st.ScanRoots) == 0 {
-		roots := services.ResolveDefaultWorkspaceRoots()
-		if len(roots) > 0 {
-			return roots
+	if len(st.ScanRoots) > 0 {
+		valid := make([]string, 0, len(st.ScanRoots))
+		for _, r := range st.ScanRoots {
+			safe, err := services.ValidateSafeDirectoryPath(r)
+			if err != nil {
+				continue
+			}
+			if info, sErr := os.Stat(safe); sErr == nil && info.IsDir() {
+				valid = append(valid, safe)
+			}
 		}
-		return []string{}
+		if len(valid) > 0 {
+			return valid
+		}
 	}
-	return st.ScanRoots
+	roots := services.ResolveDefaultWorkspaceRoots()
+	if len(roots) > 0 {
+		return roots
+	}
+	return []string{}
 }
 
 func (a *App) SetScanRoots(roots []string) error {
@@ -142,16 +163,14 @@ func (a *App) SetScanRoots(roots []string) error {
 		if trimmed == "" {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) || trimmed == "~" {
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				if trimmed == "~" {
-					trimmed = home
-				} else {
-					trimmed = filepath.Join(home, trimmed[2:])
-				}
-			}
+		safe, err := services.ValidateSafeDirectoryPath(trimmed)
+		if err != nil {
+			return err
 		}
-		cleaned = append(cleaned, filepath.Clean(trimmed))
+		if info, sErr := os.Stat(safe); sErr != nil || !info.IsDir() {
+			return fmt.Errorf("scan folder does not exist or is not a directory: %s", safe)
+		}
+		cleaned = append(cleaned, safe)
 	}
 	st.ScanRoots = cleaned
 	return SaveWorkbenchUIState(st)
@@ -548,6 +567,9 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 	var cloneHistories []models.CloneHistory
 	a.db.Where("user_id = ?", user.ID).Order("created_at desc").Limit(10).Preload("Account").Find(&cloneHistories)
 	for _, ch := range cloneHistories {
+		if ch.LocalPath != nil && strings.TrimSpace(*ch.LocalPath) != "" && !pkgGit.IsValidGitWorktree(*ch.LocalPath) {
+			continue
+		}
 		entry := CloneEntry{
 			ID:        ch.ID.String(),
 			URL:       ch.URL,
@@ -597,6 +619,9 @@ func (a *App) GetStatus(repoPath string) (*RepoStatusOverview, error) {
 	insp, err := services.InspectRepoConfig(a.db, ctx, user.ID, repoPath)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(repoPath) != "" && !insp.IsGitRepo {
+		return nil, fmt.Errorf("not a valid Git repository (.git missing): %s", repoPath)
 	}
 	rules, _ := services.ListDirectoryRules()
 	accounts, _ := repository.NewAccountRepository(a.db).FindByUserID(ctx, user.ID)
@@ -692,9 +717,11 @@ func (a *App) SubmitAuthPickerSelection(repoPath, host, accountName, patToken st
 		return fmt.Errorf("account '%s' still has no saved PAT token for HTTPS push", acc.Name)
 	}
 
-	if strings.TrimSpace(repoPath) != "" && services.IsGitRepositoryDir(repoPath) {
-		if _, err := services.SwitchProfile(a.db, ctx, user.ID, acc.Name, services.ScopeLocal, repoPath); err != nil {
-			return err
+	if strings.TrimSpace(repoPath) != "" {
+		if rootDir, ok := pkgGit.ResolveGitWorktreeRoot(repoPath); ok {
+			if _, err := services.SwitchProfile(a.db, ctx, user.ID, acc.Name, services.ScopeLocal, rootDir); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1426,12 +1453,11 @@ func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, erro
 	var list []services.RepoScanResult
 	var err error
 	if strings.TrimSpace(rootPath) == "" {
-		st := LoadWorkbenchUIState()
-		if len(st.ScanRoots) > 0 {
-			list, err = services.ScanRepositoriesMulti(a.db, a.safeCtx(), st.ScanRoots)
-		} else {
-			list, err = services.ScanRepositories(a.db, a.safeCtx(), "")
+		roots := a.GetScanRoots()
+		if len(roots) == 0 {
+			return []services.RepoScanResult{}, nil
 		}
+		list, err = services.ScanRepositoriesMulti(a.db, a.safeCtx(), roots)
 	} else {
 		list, err = services.ScanRepositories(a.db, a.safeCtx(), rootPath)
 	}
@@ -1710,28 +1736,32 @@ func (a *App) GetCloneHistory() ([]CloneEntry, error) {
 	}
 	var histories []models.CloneHistory
 	a.db.WithContext(ctx).Where("user_id = ?", user.ID).Order("created_at desc").Limit(50).Preload("Account").Find(&histories)
-	entries := make([]CloneEntry, len(histories))
-	for i, ch := range histories {
-		entries[i] = CloneEntry{
+	entries := make([]CloneEntry, 0, len(histories))
+	for _, ch := range histories {
+		if ch.LocalPath != nil && strings.TrimSpace(*ch.LocalPath) != "" && !pkgGit.IsValidGitWorktree(*ch.LocalPath) {
+			continue
+		}
+		entry := CloneEntry{
 			ID:        ch.ID.String(),
 			URL:       ch.URL,
 			CreatedAt: ch.CreatedAt.Format(time.RFC3339),
 		}
 		if ch.RepositoryName != nil {
-			entries[i].RepositoryName = *ch.RepositoryName
+			entry.RepositoryName = *ch.RepositoryName
 		}
 		if ch.Provider != nil {
-			entries[i].Provider = *ch.Provider
+			entry.Provider = *ch.Provider
 		}
 		if ch.Account != nil {
-			entries[i].AccountName = ch.Account.Name
+			entry.AccountName = ch.Account.Name
 		}
 		if ch.LocalPath != nil {
-			entries[i].LocalPath = *ch.LocalPath
+			entry.LocalPath = *ch.LocalPath
 		}
 		if ch.ConfidenceScore != nil {
-			entries[i].Confidence = *ch.ConfidenceScore
+			entry.Confidence = *ch.ConfidenceScore
 		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -2487,6 +2517,299 @@ func (a *App) SwitchOrCreateBranch(repoPath, branchName string, createNew bool) 
 
 func (a *App) UndoLastCommitSoft(repoPath string) (string, error) {
 	return services.UndoLastCommitSoft(repoPath)
+}
+
+// --- Encrypted .env Vault, Teammate Sharing, Checkpoints & Commit Suggest ---
+
+func sanitizeEnvFileInRepo(repoPath, fileName string) (string, string, error) {
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoPath)
+	if !ok {
+		return "", "", fmt.Errorf("not a valid Git repository (.git required): %s", repoPath)
+	}
+	trimmed := strings.TrimSpace(fileName)
+	base := filepath.Base(trimmed)
+	if trimmed == "" || base != trimmed || strings.Contains(base, "..") {
+		return "", "", fmt.Errorf("invalid env filename %q", fileName)
+	}
+	low := strings.ToLower(base)
+	if low != ".env" && !strings.HasPrefix(low, ".env.") {
+		return "", "", fmt.Errorf("file %q must be a .env* file", base)
+	}
+	full := filepath.Join(root, base)
+	return root, full, nil
+}
+
+func resolveGitHubSSHKeysForApp(ctx context.Context, handles []string, allowRSA bool) ([]string, error) {
+	var specs []string
+	for _, raw := range handles {
+		h := strings.TrimSpace(raw)
+		if h == "" {
+			continue
+		}
+		if strings.HasPrefix(h, "ssh-") || strings.HasPrefix(h, "age1") {
+			specs = append(specs, h)
+			continue
+		}
+		cands, err := services.FetchGitHubSSHRecipients(ctx, h, allowRSA)
+		if err != nil {
+			return nil, err
+		}
+		if len(cands) == 0 {
+			return nil, fmt.Errorf("no usable SSH Ed25519 keys found for %s", h)
+		}
+		for _, c := range cands {
+			specs = append(specs, c.PublicKey)
+		}
+	}
+	return specs, nil
+}
+
+func (a *App) InspectRepoEnvFiles(repoPath string) ([]services.EnvFileSummary, error) {
+	return services.InspectRepoEnvFiles(repoPath)
+}
+
+func (a *App) LockRepoEnvFile(repoPath, fileName string, recipients []string) (*services.EnvLockResult, error) {
+	root, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := resolveGitHubSSHKeysForApp(a.safeCtx(), recipients, false)
+	if err != nil {
+		return nil, err
+	}
+	return services.LockEnvFile(root, full, "", specs, true)
+}
+
+func (a *App) UnlockRepoEnvFile(repoPath, fileName string, overwrite bool) (string, error) {
+	_, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return "", err
+	}
+	outPath, n, err := services.UnlockEnvFile(full, "", overwrite, nil)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Decrypted %d variable(s) -> %s", n, filepath.Base(outPath)), nil
+}
+
+func (a *App) RotateRepoEnvFile(repoPath, fileName string, recipients []string) (*services.EnvLockResult, error) {
+	root, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := resolveGitHubSSHKeysForApp(a.safeCtx(), recipients, false)
+	if err != nil {
+		return nil, err
+	}
+	return services.RotateEnvFile(root, full, specs, true, nil)
+}
+
+func (a *App) SealRepoEnvForGitHub(repoPath, fileName, githubUser string, allowRSA bool) (string, error) {
+	_, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return "", err
+	}
+	if _, err := services.EnsureRegularSafeFile(full, true); err != nil {
+		return "", err
+	}
+	var plain []byte
+	if services.IsVerifiedEncryptedVaultFile(full) {
+		entries, eol, dek, dErr := services.DecryptVaultEntries(full, nil)
+		if dErr != nil {
+			return "", dErr
+		}
+		for i := range dek {
+			dek[i] = 0
+		}
+		plain = []byte(services.SerializeDotEnv(entries, eol))
+	} else {
+		plain, err = os.ReadFile(full)
+		if err != nil {
+			return "", err
+		}
+	}
+	specs, err := resolveGitHubSSHKeysForApp(a.safeCtx(), []string{githubUser}, allowRSA)
+	if err != nil {
+		return "", err
+	}
+	armored, _, err := services.SealEnvToRecipients(plain, specs)
+	if err != nil {
+		return "", err
+	}
+	return armored, nil
+}
+
+func (a *App) RevealRepoEnvFile(repoPath, fileName string) ([]services.EnvEntry, error) {
+	_, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := services.EnsureRegularSafeFile(full, true); err != nil {
+		return nil, err
+	}
+	if services.IsVerifiedEncryptedVaultFile(full) {
+		entries, _, dek, dErr := services.DecryptVaultEntries(full, nil)
+		if dErr != nil {
+			return nil, dErr
+		}
+		for i := range dek {
+			dek[i] = 0
+		}
+		return entries, nil
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		return nil, err
+	}
+	entries, _, err := services.ParseDotEnv(raw)
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (a *App) ListCheckpoints(repoPath string) ([]services.CheckpointInfo, error) {
+	return services.ListCheckpoints(repoPath)
+}
+
+func (a *App) CreateCheckpoint(repoPath, label string) (*services.CheckpointInfo, error) {
+	return services.CreateCheckpoint(repoPath, label, false)
+}
+
+func (a *App) RestoreCheckpoint(repoPath, idOrRef string) (*services.CheckpointRestoreResult, error) {
+	return services.RestoreCheckpoint(repoPath, idOrRef)
+}
+
+func (a *App) SuggestCommitMessage(repoPath string) (*services.CommitSuggestResult, error) {
+	return services.SuggestCommitMessage(a.safeCtx(), repoPath)
+}
+
+// --- Smart Device Shelf, Export/Import & Mutual-TLS LAN Sync ---
+
+type LANReceiveStatus struct {
+	Active     bool                     `json:"active"`
+	Address    string                   `json:"address,omitempty"`
+	PairingPIN string                   `json:"pairingPin,omitempty"`
+	ExpiresAt  string                   `json:"expiresAt,omitempty"`
+	Received   []services.ShelfManifest `json:"received,omitempty"`
+}
+
+func (a *App) GetSyncConfig() services.SyncConfig {
+	return services.LoadSyncConfig()
+}
+
+func (a *App) SaveSyncConfig(cfg services.SyncConfig) error {
+	return services.SaveSyncConfig(cfg)
+}
+
+func (a *App) ListPairedDevices() ([]services.PairedDevice, error) {
+	return services.ListPairedDevices()
+}
+
+func (a *App) ExportRepoShelfBundle(repoPath, outPath, passphrase string, includeEnv bool) (*services.ShelfExportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	var userID uuid.UUID
+	if err == nil && user != nil {
+		userID = user.ID
+	}
+	return services.ExportRepoShelfBundle(ctx, services.ShelfExportOptions{
+		RepoDir:    repoPath,
+		OutPath:    outPath,
+		Passphrase: passphrase,
+		IncludeEnv: includeEnv,
+		DB:         a.db,
+		UserID:     userID,
+	})
+}
+
+func (a *App) ImportRepoShelfBundle(bundlePath, targetDir, passphrase string, applyWorktree bool) (*services.ShelfImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ImportRepoShelfBundle(ctx, a.db, user.ID, bundlePath, targetDir, passphrase, applyWorktree)
+}
+
+func (a *App) ListSyncFolderSnapshots() ([]services.FolderSnapshotSummary, error) {
+	cfg := services.LoadSyncConfig()
+	if strings.TrimSpace(cfg.SyncFolder) == "" {
+		return []services.FolderSnapshotSummary{}, nil
+	}
+	return services.ListSyncFolderSnapshots(cfg.SyncFolder)
+}
+
+func (a *App) SendSmartSync(repoPath, passphrase, targetPeerAddr string, includeEnv bool) (*services.SmartSyncResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	var userID uuid.UUID
+	if err == nil && user != nil {
+		userID = user.ID
+	}
+	cfg := services.LoadSyncConfig()
+	return services.RouteSmartSync(ctx, services.ShelfExportOptions{
+		RepoDir:    repoPath,
+		Passphrase: passphrase,
+		IncludeEnv: includeEnv,
+		DB:         a.db,
+		UserID:     userID,
+	}, cfg, targetPeerAddr)
+}
+
+func (a *App) StartLANReceiveSession(destRootDir, passphrase string) (*LANReceiveStatus, error) {
+	a.mu.Lock()
+	if a.lanRecv != nil {
+		old := a.lanRecv
+		a.lanRecv = nil
+		a.mu.Unlock()
+		_ = old.Close()
+		a.mu.Lock()
+	}
+	a.mu.Unlock()
+
+	if strings.TrimSpace(destRootDir) == "" {
+		roots := a.GetScanRoots()
+		if len(roots) > 0 {
+			destRootDir = roots[0]
+		} else {
+			destRootDir, _ = os.Getwd()
+		}
+	}
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	sess, err := services.StartLANReceiver(ctx, a.db, user.ID, destRootDir, passphrase, false)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	a.lanRecv = sess
+	a.mu.Unlock()
+	return &LANReceiveStatus{
+		Active:     true,
+		Address:    sess.Address,
+		PairingPIN: sess.PairingPIN,
+		ExpiresAt:  sess.ExpiresAt.Format(time.RFC3339),
+		Received:   sess.Received(),
+	}, nil
+}
+
+func (a *App) StopLANReceiveSession() error {
+	a.mu.Lock()
+	sess := a.lanRecv
+	a.lanRecv = nil
+	a.mu.Unlock()
+	if sess != nil {
+		return sess.Close()
+	}
+	return nil
+}
+
+func (a *App) PairLANDevice(peerAddr, pin string) (*services.PairedDevice, error) {
+	return services.PairWithLANPeer(a.safeCtx(), peerAddr, pin)
 }
 
 // --- Helpers ---

@@ -13,6 +13,7 @@ import (
 	"github.com/gitmultiverse/gitmultiverse/internal/models"
 	"github.com/gitmultiverse/gitmultiverse/internal/repository"
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -364,8 +365,10 @@ func resolveLiveCredentialInteractive(
 			}
 			if n >= 1 && n <= len(accounts) {
 				chosenAcc = &accounts[n-1]
-				if repoDir != "" && services.IsGitRepositoryDir(repoDir) {
-					_, _ = services.SwitchProfile(db, ctx, user.ID, chosenAcc.Name, services.ScopeLocal, repoDir)
+				if repoDir != "" {
+					if rootDir, ok := pkgGit.ResolveGitWorktreeRoot(repoDir); ok {
+						_, _ = services.SwitchProfile(db, ctx, user.ID, chosenAcc.Name, services.ScopeLocal, rootDir)
+					}
 				}
 			}
 		}

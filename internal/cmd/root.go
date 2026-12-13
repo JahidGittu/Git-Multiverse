@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
-var Version = "2.4.0"
+var Version = "2.5.0"
 
 var RootCmd = &cobra.Command{
 	Use:   "gitm",
@@ -25,6 +26,9 @@ Quick Daily Workflow:
   gitm push                 Pre-checked push with live 403 rescue
   gitm sync                 Safe pull --rebase --autostash
   gitm undo                 Friendly Ctrl+Z for unpushed mistakes
+  gitm env                  Encrypt .env vault, run in RAM, or share safely
+  gitm checkpoint           Save/restore pre-AI snapshots outside branches
+  gitm shelf                Export/import .gmshelf & pair LAN devices
   gitm rescue               Diagnose & auto-fix 403 push errors
   gitm gui                  Open the Desktop Workbench
 
@@ -102,11 +106,13 @@ func printCurrentRepoBanner() {
 		wd = "."
 	}
 	fmt.Println("\n────────────────────────────────────────────────────────────")
-	if !services.IsGitRepositoryDir(wd) {
+	resolvedRoot, ok := pkgGit.ResolveGitWorktreeRoot(wd)
+	if !ok {
 		fmt.Printf("  Folder: %s  (not a Git repo — choose 'Initialize' below)\n", wd)
 		fmt.Println("────────────────────────────────────────────────────────────")
 		return
 	}
+	wd = resolvedRoot
 	branch := "HEAD"
 	changesSummary := "clean"
 	if wt, wErr := services.GetRepoWorkingTree(wd); wErr == nil && wt != nil {
@@ -147,7 +153,7 @@ func init() {
 		credentialCmd, promptCmd, hookCmd, installCmd, uninstallCmd,
 		patternCmd, detectCmd, repoCmd, reportCmd, ruleCmd,
 		backupCmd, restoreCmd, sshKeyCmd, authCmd, fixCmd,
-		whoamiCmd, importCmd, scanCmd, updateCmd,
+		whoamiCmd, importCmd, scanCmd, updateCmd, agentCmd,
 	} {
 		if hidden != nil {
 			hidden.Hidden = true

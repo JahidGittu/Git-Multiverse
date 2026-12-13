@@ -64,6 +64,11 @@ func CleanupGitMultiverseArtifactsWithOptions(keepConfigVault bool) UninstallCle
 				res.RemainingPaths = append(res.RemainingPaths, fmt.Sprintf("%s (%v)", dir, err))
 			}
 		}
+		if matches, gErr := filepath.Glob(filepath.Join(os.TempDir(), "gitm-*")); gErr == nil {
+			for _, m := range matches {
+				_ = os.RemoveAll(m)
+			}
+		}
 	}
 
 	return res

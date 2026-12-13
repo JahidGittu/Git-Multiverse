@@ -120,14 +120,10 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 		Issues:              []RescueDiagnosis{},
 	}
 
-	// Resolve git repository root if inside a repo (supports normal repos, worktrees, submodules, and bare repos)
-	if topOut, err := HiddenCmd("git", "-C", absPath, "rev-parse", "--show-toplevel").Output(); err == nil {
+	// Resolve intact Git worktree root cleanly (never admit bare archives, broken stubs, or non-.git folders).
+	if root, ok := pkgGit.ResolveGitWorktreeRoot(absPath); ok {
 		out.IsGitRepo = true
-		out.RepoPath = filepath.Clean(strings.TrimSpace(string(topOut)))
-		out.HooksInstalled = IsRepoHookInstalled(out.RepoPath)
-	} else if bareOut, bErr := HiddenCmd("git", "-C", absPath, "rev-parse", "--is-bare-repository").Output(); bErr == nil && strings.TrimSpace(string(bareOut)) == "true" {
-		out.IsGitRepo = true
-		out.RepoPath = filepath.Clean(absPath)
+		out.RepoPath = root
 		out.HooksInstalled = IsRepoHookInstalled(out.RepoPath)
 	}
 
@@ -447,7 +443,7 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	assetDirs := map[string]bool{
 		"images": true, "img": true, "assets": true, "css": true, "styles": true,
 		"js": true, "scripts": true, "fonts": true, "media": true, "icons": true,
-		"static": true, "public": true, "resources": true,
+		"static": true, "public": true, "resources": true, "uploads": true, "docs": true,
 	}
 	parent := filepath.Dir(repoRoot)
 	if parent == "" || parent == repoRoot {

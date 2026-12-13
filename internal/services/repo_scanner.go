@@ -26,21 +26,43 @@ var scannerSkipDirs = map[string]bool{
 	"system volume information": true, ".tmp": true, ".codex": true, ".gemini": true,
 	".npm": true, ".cargo": true, ".rustup": true, ".gradle": true, ".pub-cache": true,
 	".pyenv": true, ".conda": true, ".venv": true, "venv": true, ".dart_tool": true,
-	"windows": true, "program files": true, "program files (x86)": true,
+	".vscode": true, ".antigravity": true, ".cursor": true, ".idea": true,
+	"windows": true, "program files": true, "program files (x86)": true, "programdata": true,
+	"downloads": true, "onedrivetemp": true, "$sysreset": true, "chocolatey": true,
 	".nuget": true, ".m2": true, ".oh-my-zsh": true, "scoop": true,
+	"temp": true, "tmp": true, "dist": true, "build": true, "target": true, "pods": true,
 }
 
-func isBareRepoDir(dirPath string) bool {
-	if _, err := os.Stat(filepath.Join(dirPath, "HEAD")); err != nil {
+func isGoModuleCacheDir(dirPath string) bool {
+	if st, err := os.Stat(filepath.Join(dirPath, "pkg", "mod")); err == nil && st.IsDir() {
+		return true
+	}
+	return false
+}
+
+// IsExcludedScanPath enforces consistent hidden/OS/IDE/SDK/cache/junction directory exclusions
+// shared across repository scanning and local Git config discovery.
+func IsExcludedScanPath(name, fullPath string) bool {
+	if name == "" || name == ".git" {
 		return false
 	}
-	if st, err := os.Stat(filepath.Join(dirPath, "objects")); err != nil || !st.IsDir() {
-		return false
+	if strings.HasPrefix(name, ".") {
+		return true
 	}
-	if _, err := os.Stat(filepath.Join(dirPath, "config")); err != nil {
-		return false
+	lowerName := strings.ToLower(name)
+	if scannerSkipDirs[lowerName] || semverDirRegex.MatchString(name) {
+		return true
 	}
-	return true
+	if lowerName == "flutter" && isFlutterSDKDir(fullPath) {
+		return true
+	}
+	if lowerName == "go" && isGoModuleCacheDir(fullPath) {
+		return true
+	}
+	if pkgGit.IsSymlinkOrJunction(fullPath) {
+		return true
+	}
+	return false
 }
 
 func isFlutterSDKDir(dirPath string) bool {
@@ -120,9 +142,6 @@ func ResolveDefaultWorkspaceRoots() []string {
 		seen[key] = true
 		found = append(found, clean)
 	}
-	if len(found) == 0 {
-		return []string{home}
-	}
 	return found
 }
 
@@ -130,13 +149,9 @@ func ResolveDefaultWorkspaceRoots() []string {
 func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]RepoScanResult, error) {
 	if len(roots) == 0 {
 		roots = ResolveDefaultWorkspaceRoots()
-		if len(roots) == 0 {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-			roots = []string{home}
-		}
+	}
+	if len(roots) == 0 {
+		return []RepoScanResult{}, nil
 	}
 
 	var repoPaths []string
@@ -220,11 +235,12 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 				}
 			}
 			if hasDotGit {
-				addRepo(cur.path)
+				if pkgGit.IsValidGitWorktree(cur.path) {
+					addRepo(cur.path)
+				}
 				continue
 			}
-			if strings.HasSuffix(strings.ToLower(cur.path), ".git") && isBareRepoDir(cur.path) {
-				addRepo(cur.path)
+			if strings.HasSuffix(strings.ToLower(cur.path), ".git") {
 				continue
 			}
 			if cur.depth >= maxDepth {
@@ -235,25 +251,10 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 				name := ent.Name()
 				lowerName := strings.ToLower(name)
 				full := filepath.Join(cur.path, name)
-				isDir := ent.IsDir()
-				if !isDir && ent.Type()&os.ModeSymlink != 0 {
-					if st, stErr := os.Stat(full); stErr == nil && st.IsDir() {
-						isDir = true
-					}
-				}
-				if !isDir {
-					continue
-				}
-				if scannerSkipDirs[lowerName] || semverDirRegex.MatchString(name) {
-					continue
-				}
-				if lowerName == "flutter" && isFlutterSDKDir(full) {
+				if !ent.IsDir() || IsExcludedScanPath(name, full) {
 					continue
 				}
 				if strings.HasSuffix(lowerName, ".git") {
-					if isBareRepoDir(full) {
-						addRepo(full)
-					}
 					continue
 				}
 				queue = append(queue, walkNode{path: full, depth: cur.depth + 1})
@@ -505,6 +506,15 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name))
 
 	switch {
+	case wrongFolder.Detected:
+		result.Status = "wrong-folder"
+		result.HasIssue = true
+		result.IssueTag = "Subfolder .git"
+		result.IssueReason = "Git initialized inside asset subfolder '" + filepath.Base(repoPath) + "/' instead of project root"
+		result.FixID = "move-repo-up"
+		result.FixLabel = "Move .git Up"
+		result.SecondaryFixID = "ignore-wrong-folder"
+		result.SecondaryFixLabel = "Trust Folder"
 	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
@@ -525,15 +535,6 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		result.IssueReason = "Fake placeholder 'Your Name' overrides your real Git account"
 		result.FixID = "unset-local-identity"
 		result.FixLabel = "Remove Placeholder"
-	case wrongFolder.Detected:
-		result.Status = "wrong-folder"
-		result.HasIssue = true
-		result.IssueTag = "Subfolder .git"
-		result.IssueReason = "Git initialized inside asset subfolder '" + filepath.Base(repoPath) + "/' instead of project root"
-		result.FixID = "move-repo-up"
-		result.FixLabel = "Move .git Up"
-		result.SecondaryFixID = "ignore-wrong-folder"
-		result.SecondaryFixLabel = "Trust Folder"
 	case len(accounts) > 0 && patternExpected != nil && matchedAccount != nil && patternExpected.ID != matchedAccount.ID && !isMismatchIgnored:
 		result.Status = "remote-mismatch"
 		result.HasIssue = true
@@ -623,7 +624,7 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 					rel = strings.TrimSpace(parts[1])
 				}
 				rel = strings.Trim(rel, `"`)
-				if isSensitiveEnvOrKeyPath(rel) {
+				if isSensitiveRepoPath(repoPath, rel, true) {
 					result.StagedSensitiveCount++
 				}
 				if stagedOrDiskSize(repoPath, rel) >= largeBlobWarningBytes {

@@ -385,7 +385,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
               </div>
               <div className="space-y-1 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 2.4.0</div>
+                <div>Version 2.5.0</div>
                 <div className="text-slate-300 font-medium pt-1">Step {step} of 4</div>
               </div>
             </div>

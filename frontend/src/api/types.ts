@@ -587,3 +587,134 @@ export interface SafeSyncResult {
   summary: string;
   conflict: boolean;
 }
+
+export interface EnvKeyPreview {
+  key: string;
+  maskedValue: string;
+  encrypted: boolean;
+}
+
+export interface EnvFileSummary {
+  name: string;
+  kind: 'plaintext' | 'vault' | 'sealed' | 'template';
+  gitIgnored: boolean;
+  sizeBytes: number;
+  varCount: number;
+  encryptedCount: number;
+  hasVaultMate: boolean;
+  keys: EnvKeyPreview[];
+}
+
+export interface EnvEntry {
+  kind: string;
+  hasExport?: boolean;
+  key?: string;
+  value?: string;
+  inlineComment?: string;
+  encrypted: boolean;
+}
+
+export interface EnvLockResult {
+  sourceFile: string;
+  vaultFile: string;
+  varCount: number;
+  recipientCount: number;
+  recipients: string[];
+  gitignoreAdded: boolean;
+}
+
+export interface CheckpointInfo {
+  id: string;
+  ref: string;
+  commit: string;
+  message: string;
+  branch: string;
+  createdAt: string;
+  beforeRestore: boolean;
+}
+
+export interface CheckpointRestoreResult {
+  restoredRef: string;
+  restoredMessage: string;
+  safetyUndoRef?: string;
+  removedUntracked: number;
+}
+
+export interface CommitSuggestResult {
+  message: string;
+  provider: 'ollama' | 'byok' | 'heuristic';
+  redactedDiffPreview: string;
+  changedFiles: string[];
+  timedOut?: boolean;
+}
+
+export type SyncRoutingPolicy = 'paused' | 'auto' | 'lan-only' | 'folder';
+
+export interface SyncConfig {
+  policy: SyncRoutingPolicy;
+  syncFolder?: string;
+}
+
+export interface PairedDevice {
+  deviceId: string;
+  deviceName: string;
+  ageRecipient: string;
+  tlsSpkiHash: string;
+  lastAddr?: string;
+  pairedAt: string;
+}
+
+export interface ShelfManifest {
+  formatVersion: string;
+  snapshotId: string;
+  repoFingerprint: string;
+  repoName: string;
+  branch: string;
+  accountHint?: string;
+  accountEmail?: string;
+  deviceId: string;
+  deviceName: string;
+  hasBundle: boolean;
+  untrackedFiles: number;
+  createdAt: string;
+}
+
+export interface ShelfExportResult {
+  manifest: ShelfManifest;
+  outPath: string;
+  sizeBytes: number;
+}
+
+export interface ShelfImportResult {
+  manifest: ShelfManifest;
+  targetRepoDir: string;
+  importedRef?: string;
+  filesRestored: number;
+  envRestored: number;
+  accountBound?: string;
+  hasConflict: boolean;
+  conflictDetail?: string;
+}
+
+export interface FolderSnapshotSummary {
+  fileName: string;
+  path: string;
+  repoName: string;
+  snapshotId: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface SmartSyncResult {
+  routeUsed: string;
+  manifest: ShelfManifest;
+  detail: string;
+}
+
+export interface LANReceiveStatus {
+  active: boolean;
+  address?: string;
+  pairingPin?: string;
+  expiresAt?: string;
+  received?: ShelfManifest[];
+}

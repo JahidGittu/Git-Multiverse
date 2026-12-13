@@ -99,10 +99,24 @@ if [ "$ALLOW_SENSITIVE" != "true" ]; then
             .env|.env.*)
                 case "$BASE" in
                     *.example|*.sample|*.template) ;;
+                    *.gitm|*.sealed)
+                        BLOB=$(git show ":$f" 2>/dev/null || true)
+                        case "$BLOB" in
+                            *"GITM-VAULT-VER=1"*|*"BEGIN AGE ENCRYPTED FILE"*) ;;
+                            *)
+                                echo ""
+                                echo "  [GitMultiverse] ERROR: Unencrypted '$f' staged! Encrypt cleanly first: gitm env lock"
+                                echo "  Unstage: git rm --cached \"$f\"  |  Bypass once: git commit --no-verify"
+                                echo ""
+                                IFS="$OLD_IFS"
+                                exit 1
+                                ;;
+                        esac
+                        ;;
                     *)
                         echo ""
                         echo "  [GitMultiverse] WARNING: Sensitive .env file staged: $f"
-                        echo "  Unstage: git rm --cached \"$f\"  |  Bypass once: git commit --no-verify"
+                        echo "  Encrypt safely: gitm env lock  |  Unstage: git rm --cached \"$f\"  |  Bypass once: git commit --no-verify"
                         echo "  Allow permanently: git config --local gitmultiverse.allowSensitive true"
                         echo ""
                         IFS="$OLD_IFS"

@@ -21,6 +21,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -32,11 +33,13 @@ import Modal from '../components/Modal';
 import ConfirmModal from '../components/ConfirmModal';
 import ConfigPreviewModal from '../components/ConfigPreviewModal';
 import StatusPill from '../components/StatusPill';
+import EnvPanel from './EnvPanel';
 import {
   addFileToGitignore,
   applyRescueFix,
   bulkReauthor,
   clearRepoIndexLock,
+  createCheckpoint,
   discardRepoFiles,
   findMismatchedCommits,
   fixMismatchedCommits,
@@ -45,6 +48,7 @@ import {
   getWorkingTree,
   inspectRepoSafety,
   installHook,
+  listCheckpoints,
   listCommits,
   listRepoBranches,
   openInEditor,
@@ -53,12 +57,14 @@ import {
   previewConfigAction,
   removeHook,
   reauthorCommit,
+  restoreCheckpoint,
   rewordCommit,
   safeCommitRepo,
   safePushRepo,
   safeSyncRepo,
   scrubRepoUnpushedFile,
   stageRepoFiles,
+  suggestCommitMessage,
   switchOrCreateBranch,
   testRepoAuth,
   toggleRepoSSHSigning,
@@ -67,6 +73,7 @@ import {
 } from '../api';
 import type {
   Account,
+  CheckpointInfo,
   CommitInfo,
   ConfigPreviewResult,
   DashboardStats,
@@ -133,7 +140,9 @@ export default function WorkspaceView({
   onImportAccounts,
 }: WorkspaceViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'changes' | 'identity' | 'history'>('changes');
+  const [subTab, setSubTab] = useState<'changes' | 'env' | 'identity' | 'history'>('changes');
+  const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
   const [selectedAcct, setSelectedAcct] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
   const [busyAction, setBusyAction] = useState('');
@@ -247,12 +256,17 @@ export default function WorkspaceView({
     if (!target.trim()) {
       setCommits([]);
       setMismatched([]);
+      setCheckpoints([]);
       return;
     }
     setCommitsLoading(true);
     try {
-      const list = await listCommits(target, 20);
+      const [list, ckpts] = await Promise.all([
+        listCommits(target, 20),
+        listCheckpoints(target).catch(() => []),
+      ]);
       setCommits(list);
+      setCheckpoints(ckpts);
       try {
         setMismatched(await findMismatchedCommits(target, 30));
       } catch {
@@ -549,6 +563,7 @@ export default function WorkspaceView({
                       : ''
                   }`,
                 ],
+                ['env', '.env & Secrets'],
                 ['identity', `Identity & Auth${issues.length > 0 ? ` (${issues.length})` : ''}`],
                 ['history', `History & Config${alertCommitCount > 0 ? ` (${alertCommitCount})` : ''}`],
               ] as const
@@ -1171,6 +1186,34 @@ export default function WorkspaceView({
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={async () => {
+                          setBusyAction('suggest');
+                          try {
+                            const sug = await suggestCommitMessage(effectiveRepo);
+                            setCommitMsg(sug.message);
+                            toast(
+                              `Drafted via ${sug.provider}${sug.timedOut ? ' (timeout fallback)' : ''}`,
+                              'info'
+                            );
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          } finally {
+                            setBusyAction('');
+                          }
+                        }}
+                        className="btn-ghost py-1.5"
+                        title="Draft commit message from scrubbed staged diff (never sends .env)"
+                      >
+                        {busyAction === 'suggest' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-app-accent-soft" />
+                        )}
+                        Suggest
+                      </button>
+                      <button
                         type="submit"
                         disabled={!commitMsg.trim() || Boolean(busyAction)}
                         className="btn-secondary py-1.5"
@@ -1221,6 +1264,9 @@ export default function WorkspaceView({
           )}
         </div>
       )}
+
+      {/* SUB-TAB: .ENV VAULT & TEAMMATE SSH SHARING */}
+      {subTab === 'env' && <EnvPanel repoPath={effectiveRepo} />}
 
       {/* SUB-TAB 2: IDENTITY & AUTH */}
       {subTab === 'identity' && (
@@ -1672,9 +1718,93 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* SUB-TAB 3: HISTORY & CONFIG (Commits + Remotes + Precedence Source) */}
+      {/* SUB-TAB 3: HISTORY & CONFIG (Checkpoints + Commits + Remotes + Precedence Source) */}
       {subTab === 'history' && (
         <div className="space-y-4">
+          {/* Invisible Pre-AI Safety Checkpoints */}
+          <div className="surface overflow-hidden">
+            <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-app-text flex items-center gap-2">
+                  <RotateCcw className="w-3.5 h-3.5 text-app-accent-soft" />
+                  Pre-AI Safety Checkpoints ({checkpoints.length}/20)
+                </div>
+                <p className="text-[11px] text-app-dim">
+                  Invisible restore points outside branch history (auto-pruned after 24h; never includes .env).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={checkpointLabel}
+                  onChange={(e) => setCheckpointLabel(e.target.value)}
+                  placeholder="Optional label (e.g., before refactor)"
+                  className="input py-1 text-xs w-48"
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={async () => {
+                    setBusyAction('ckpt-save');
+                    try {
+                      const cp = await createCheckpoint(effectiveRepo, checkpointLabel.trim());
+                      setCheckpointLabel('');
+                      toast(`Saved checkpoint ${cp.id}`, 'success');
+                      await loadCommits(effectiveRepo);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusyAction('');
+                    }
+                  }}
+                  className="btn-secondary py-1"
+                >
+                  Save Snapshot
+                </button>
+              </div>
+            </div>
+            {checkpoints.length > 0 && (
+              <div className="divide-y divide-app-border max-h-44 overflow-y-auto">
+                {checkpoints.map((cp) => (
+                  <div key={cp.id} className="px-4 py-2 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-[11px] text-app-accent-soft">{cp.id}</span>
+                        <span className="font-medium text-app-text truncate">{cp.message}</span>
+                        {cp.beforeRestore && <StatusPill tone="muted" withIcon={false} label="Undo Backup" />}
+                      </div>
+                      <div className="text-[11px] text-app-dim font-mono">
+                        {cp.branch} · {new Date(cp.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={async () => {
+                        setBusyAction(`ckpt-restore:${cp.id}`);
+                        try {
+                          const res = await restoreCheckpoint(effectiveRepo, cp.id);
+                          toast(
+                            `Restored ${res.restoredRef}${res.safetyUndoRef ? ` (undo backup: ${res.safetyUndoRef})` : ''}`,
+                            'success'
+                          );
+                          await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusyAction('');
+                        }
+                      }}
+                      className="btn-ghost py-1 shrink-0"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {forcePushTip && (
             <div className="surface p-3.5 border-app-warn/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="space-y-0.5">

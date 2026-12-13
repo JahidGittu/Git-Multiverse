@@ -380,13 +380,6 @@ func collectGitConfigPaths(home string) []string {
 
 func findLocalRepoGitConfigs(root string, maxDepth int) []string {
 	var cfgs []string
-	skipDirs := map[string]bool{
-		"node_modules": true, ".cache": true, "AppData": true,
-		"Library": true, ".local": true, "vendor": true,
-		"__pycache__": true, "$Recycle.Bin": true, "System Volume Information": true,
-		".cargo": true, ".gradle": true, ".npm": true, ".nuget": true, "go": true,
-		".vscode": true, ".nvm": true, ".rustup": true, ".android": true, ".m2": true, "scoop": true,
-	}
 
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -394,7 +387,7 @@ func findLocalRepoGitConfigs(root string, maxDepth int) []string {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] {
+			if path != root && IsExcludedScanPath(name, path) {
 				return filepath.SkipDir
 			}
 			if name == ".git" {

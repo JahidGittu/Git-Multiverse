@@ -306,11 +306,11 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 								return fmt.Errorf("commit cancelled by pre-commit safety check (unstage file or bypass with --no-verify)")
 							}
 						} else if !IsCIEnv() {
-							return fmt.Errorf("[GitMultiverse] blocked commit in non-TTY shell (%s). Unstage with 'git reset HEAD' or bypass intentionally with '--no-verify'", strings.Join(summaryLines, "; "))
+							return fmt.Errorf("[GitMultiverse] blocked commit in non-TTY shell (%s). Encrypt secrets with 'gitm env lock', unstage with 'git reset HEAD', or bypass intentionally with '--no-verify'", strings.Join(summaryLines, "; "))
 						}
 					} else if !IsCIEnv() {
 						// Fail closed for headless AI coding agents/scripts unless explicit CI/override
-						return fmt.Errorf("[GitMultiverse] blocked commit in non-interactive shell (%s). Unstage sensitive files or pass '--no-verify'", strings.Join(summaryLines, "; "))
+						return fmt.Errorf("[GitMultiverse] blocked commit in non-interactive shell (%s). Run 'gitm env lock' for .env files, unstage sensitive files, or pass '--no-verify'", strings.Join(summaryLines, "; "))
 					}
 				}
 			}
@@ -357,10 +357,10 @@ func (gi *GitInterceptor) handlePushCommand(fullArgs, pushArgs []string) error {
 								return fmt.Errorf("push cancelled by GitMultiverse safety check (use --no-verify to override)")
 							}
 						} else if !IsCIEnv() {
-							return fmt.Errorf("[GitMultiverse] blocked push in non-TTY shell: unpushed sensitive/large files detected (run 'gitm push' to scrub or pass '--no-verify')")
+							return fmt.Errorf("[GitMultiverse] blocked push in non-TTY shell: unpushed sensitive/large files detected (run 'gitm push' to scrub, 'gitm env lock' to encrypt .env, or pass '--no-verify')")
 						}
 					} else if !IsCIEnv() {
-						return fmt.Errorf("[GitMultiverse] blocked push in non-interactive shell: unpushed .env/secret or >95MB file detected (run 'gitm push' to scrub or pass '--no-verify')")
+						return fmt.Errorf("[GitMultiverse] blocked push in non-interactive shell: unpushed .env/secret or >95MB file detected (run 'gitm push' to scrub, 'gitm env lock' to encrypt .env, or pass '--no-verify')")
 					}
 				}
 			}

@@ -8,13 +8,13 @@
 
 ## Software Overview
 
-**GitMultiverse (v2.1.0)** is an enterprise multi-account Git identity & transport authentication manager that handles both commit authorship (`user.name`/`user.email`) and transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules) without manual switching or HTTP `403` collisions. It provides:
+**GitMultiverse (v2.5.0)** is an enterprise multi-account Git identity, encrypted secret vault, and cross-device workspace manager that handles commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), `.env` post-quantum encryption, pre-AI safety checkpoints, and zero-knowledge `.gmshelf` laptop handoff without manual switching or HTTP `403` collisions. It provides:
 
-- **CLI** (`gitm`) — Full-featured command-line tool including `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
-- **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, PAT Health Checks, 1-Click GitHub SSH Key Upload, Redacted Support Bundles, and `Ctrl+K` Command Palette
-- **Shared encrypted vault** — CLI and Desktop share the same SQLite vault (`~/.config/gitmultiverse/`, Win32 DPAPI-wrapped master key on Windows)
+- **CLI** (`gitm`) — Full-featured command-line tool including `gitm env` (`lock`/`unlock`/`rotate`/`run`/`seal`/`open`/`share`), `gitm checkpoint`, `gitm shelf` (`export`/`import`/`receive`/`pair`), `gitm commit --suggest`, `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
+- **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Strict `.git`-Only Repository Guard, Changes & Ship cockpit with heuristic commit suggestions, `.env & Secrets` encrypted inspector, Pre-AI Checkpoints restore UI, Device Shelf & Office LAN PIN Sync drawer, Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, and `Ctrl+K` Command Palette
+- **Shared encrypted vault** — CLI and Desktop share the same SQLite vault (`~/.config/gitmultiverse/`, Win32 DPAPI-wrapped master key on Windows) and post-quantum `age` (`mlkem768x25519` + SSH Ed25519) key slots
 
-Both interfaces support the complete feature set: account & PAT vault management, `403` push rescue, GitHub Device Flow OAuth, smart clone, guarded init, directory rules, commit fixing, SSH keys, hooks, PBKDF2-encrypted backup/restore, and diagnostics.
+Both interfaces support the complete feature set: account & PAT vault management, `403` push rescue, GitHub Device Flow OAuth, encrypted `.env.gitm` commits & RAM-only execution, ephemeral bot-proof secret links (`#fragment`), pre-AI git checkpoints, encrypted `.gmshelf` cross-device sync (LAN TLS 1.3 PIN + OneDrive/GDrive folder routing), smart clone, guarded init, directory rules, commit fixing, SSH keys, hooks, PBKDF2-encrypted backup/restore, and diagnostics.
 
 ---
 
@@ -79,6 +79,9 @@ GitMultiverse fixes this:
 
 | Task | Manual Way | With GitMultiverse |
 |------|------------|--------------------|
+| Protect & share `.env` secrets | Copy plaintext `.env` over chat or commit by mistake | `gitm env lock`, `gitm env run -- npm run dev`, `gitm env seal --to github:user`, `gitm env share` |
+| Sync unpushed repos across laptops | Zip folders with `node_modules` / plaintext `.env` into cloud drives | `gitm shelf export` / `gitm shelf receive` (`.git` only, TLS 1.3 LAN PIN or NDA `lan-only`) |
+| Recover from bad AI edits | `git reset --hard` destroys work or pollutes `git log` | `gitm checkpoint save` & `gitm checkpoint restore` (hidden `refs/gitm-checkpoints/`) |
 | Fix 403 push denied | Clear Windows Credential Manager, rewrite remotes & hunt local overrides | `gitm rescue` (or 1 click in Workbench) |
 | Isolate HTTPS push logins | Global cached login breaks org & multi-account repos | `gitm switch work` + `!gitm credential` (`useHttpPath=true`) |
 | Fix wrong-folder `git init` | Delete `.git` manually and re-init | `gitm repo move-up` |
@@ -193,7 +196,7 @@ Every command includes **input/output demos** — both **flag-based** (non-inter
 ```
 $ gitm --version
 
-gitm version 1.5.0
+gitm version 2.5.0
 ```
 
 ```
