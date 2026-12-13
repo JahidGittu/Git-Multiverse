@@ -73,8 +73,19 @@ func TestIsValidGitWorktree_StrictValidation(t *testing.T) {
 		t.Fatalf("expected plain subfolder %s inside repo to return false for strict IsValidGitWorktree", subDir)
 	}
 	resolved, ok := ResolveGitWorktreeRoot(subDir)
-	if !ok || filepath.Clean(resolved) != filepath.Clean(realRepo) {
-		t.Fatalf("expected ResolveGitWorktreeRoot(%s) == %s, got %q (ok=%v)", subDir, realRepo, resolved, ok)
+	wantRepo, wantErr := filepath.EvalSymlinks(realRepo)
+	if wantErr != nil {
+		wantRepo = realRepo
+	}
+	gotRepo, gotErr := filepath.EvalSymlinks(resolved)
+	if gotErr != nil {
+		gotRepo = resolved
+	}
+	fiGot, stGotErr := os.Stat(resolved)
+	fiWant, stWantErr := os.Stat(realRepo)
+	sameDir := stGotErr == nil && stWantErr == nil && os.SameFile(fiGot, fiWant)
+	if !ok || (!sameDir && filepath.Clean(gotRepo) != filepath.Clean(wantRepo)) {
+		t.Fatalf("expected ResolveGitWorktreeRoot(%s) == %s, got %q (ok=%v)", subDir, wantRepo, resolved, ok)
 	}
 
 	// 6. Real linked worktree (.git file pointing cleanly to .git/worktrees/...)
