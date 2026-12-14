@@ -573,12 +573,11 @@ func TestAppV22OverhaulRPCs(t *testing.T) {
 	}
 	past := time.Now().Add(-2 * time.Minute)
 	_ = os.Chtimes(lockFile, past, past)
-	if !services.IsGitProcessRunning() {
-		if cleared, err := app.ClearRepoIndexLock(repoDir); err != nil || cleared == "" {
-			t.Fatalf("ClearRepoIndexLock failed: %q err=%v", cleared, err)
-		}
-	} else {
-		_ = os.Remove(lockFile)
+	restoreGitCheck := services.SetGitProcessRunningCheckForTest(func() bool { return false })
+	cleared, err := app.ClearRepoIndexLock(repoDir)
+	restoreGitCheck()
+	if err != nil || cleared == "" {
+		t.Fatalf("ClearRepoIndexLock failed: %q err=%v", cleared, err)
 	}
 	if resSignOn, err := app.ToggleRepoSSHSigning(repoDir, true, "JahidGittu"); err != nil || !resSignOn.Success {
 		t.Fatalf("ToggleRepoSSHSigning(true) failed: %+v err=%v", resSignOn, err)

@@ -70,6 +70,9 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	if resolvedTmp, rErr := filepath.EvalSymlinks(tmpDir); rErr == nil && resolvedTmp != "" {
+		tmpDir = resolvedTmp
+	}
 	tempIdx := filepath.Join(tmpDir, "index")
 	// Seed temporary index from HEAD if repo has commits so staging stays deterministic
 	hasHEAD := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil
@@ -164,11 +167,26 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 		}
 	}
 
-	wtCmd := pkgGit.Safe(root, "write-tree")
-	wtCmd.Env = envIdx
-	treeOut, err := wtCmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("write checkpoint tree: %s (%w)", strings.TrimSpace(string(treeOut)), err)
+	var treeOut []byte
+	var wtErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		wtCmd := pkgGit.Safe(root, "write-tree")
+		wtCmd.Env = envIdx
+		out, errWT := wtCmd.CombinedOutput()
+		if errWT == nil {
+			treeOut = out
+			wtErr = nil
+			break
+		}
+		wtErr = fmt.Errorf("write checkpoint tree: %s (%w)", strings.TrimSpace(string(out)), errWT)
+		if attempt < 3 && (strings.Contains(string(out), "index.lock") || strings.Contains(string(out), "Unable to create")) {
+			time.Sleep(time.Duration(120*(attempt+1)) * time.Millisecond)
+			continue
+		}
+		break
+	}
+	if wtErr != nil {
+		return nil, wtErr
 	}
 	treeSHA := strings.TrimSpace(string(treeOut))
 

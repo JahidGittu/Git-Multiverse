@@ -165,6 +165,18 @@ func IsGitProcessRunning() bool {
 // isGitProcessRunningFn allows deterministic unit testing without parallel-package git TOCTOU races.
 var isGitProcessRunningFn = IsGitProcessRunning
 
+// SetGitProcessRunningCheckForTest overrides the git-process liveness check for deterministic tests
+// and returns a restore function.
+func SetGitProcessRunningCheckForTest(fn func() bool) func() {
+	prev := isGitProcessRunningFn
+	if fn == nil {
+		isGitProcessRunningFn = IsGitProcessRunning
+	} else {
+		isGitProcessRunningFn = fn
+	}
+	return func() { isGitProcessRunningFn = prev }
+}
+
 // CheckRepoIndexLock reports whether .git/index.lock exists and whether it is safe to auto-clear.
 func CheckRepoIndexLock(repoPath string) (locked bool, stale bool, lockPath string, age time.Duration) {
 	if strings.TrimSpace(repoPath) == "" {
