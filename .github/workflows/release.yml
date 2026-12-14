@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
+        os: [ubuntu-latest, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     needs: goreleaser
     steps:

@@ -2,6 +2,14 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.3] - 2026-12-14
+
+### Fixed
+- **macOS Keychain hang prevention (`master_key_unix.go`):** Bounded `security` / `secret-tool` keystore calls with a 3s timeout (`CommandContext` + `WaitDelay`) and skipped OS keystore prompts in headless CI, SSH sessions, and isolated `GITM_CONFIG_DIR` sandboxes.
+- **macOS SIP system symlinks (`env_vault.go`):** Allowed immutable macOS root symlinks (`/var` → `private/var`, `/tmp` → `private/tmp`, `/etc` → `private/etc`) in `EnsureRegularSafeFileWithLimit` while continuing to block all user-controlled symlink/junction ancestors.
+- **Windows NTFS checkpoint reliability (`checkpoint.go`):** Canonicalized checkpoint temp index paths and added retry backoff for transient NTFS/AV `index.lock` contention during `git write-tree`.
+- **Release & CI:** Added native Apple Silicon (`macos-15` / `arm64`) desktop builds to release & CI workflows and eliminated parallel `git.exe` test TOCTOU races.
+
 ## [2.5.2] - 2026-12-14
 
 ### Breaking Changes
