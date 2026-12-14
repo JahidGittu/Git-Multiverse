@@ -203,7 +203,7 @@ func platformBroadcastEnvChange() {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.5.6"
+			version = "2.5.7"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}

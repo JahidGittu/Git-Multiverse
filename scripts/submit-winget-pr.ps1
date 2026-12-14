@@ -1,11 +1,11 @@
-﻿# GitMultiverse — One-Command Microsoft WinGet Submission Script
+# GitMultiverse — One-Command Microsoft WinGet Submission Script
 # Prerequisites:
 #   1. GitHub CLI authenticated as JahidGittu:
 #        gh auth login   (choose GitHub.com -> HTTPS -> Login with web browser -> JahidGittu)
 #   2. Run from repository root:
 #        .\scripts\submit-winget-pr.ps1
 param(
-    [string]$Version = "2.5.6"
+    [string]$Version = "2.5.7"
 )
 
 $ErrorActionPreference = "Stop"

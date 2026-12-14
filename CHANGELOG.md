@@ -2,6 +2,13 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.7] - 2026-12-14
+
+### Added & Improved
+- **Multi-Arch Docker Publishing (`ghcr.io/jahidgittu/gitm`):** Automated non-root `linux/amd64` + `linux/arm64` container builds with embedded version metadata on every tagged release.
+- **Distribution Packaging & Automation:** Added validated Microsoft WinGet (`1.6.0`), Chocolatey, and Arch Linux AUR (`x86_64` + `aarch64`) manifests, a one-command WinGet PR helper (`scripts/submit-winget-pr.ps1`), optional WinGet release automation, and verified `go install ...@main` instructions.
+- **Open-Source Hygiene & Security Policy:** Updated `README.md`, `SECURITY.md` (`v2.5.x` cryptography), added `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, GitHub Issue/PR templates, and sanitized preview paths across docs and browser preview mocks.
+
 ## [2.5.6] - 2026-12-14
 
 ### Fixed

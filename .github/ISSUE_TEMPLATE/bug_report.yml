@@ -24,7 +24,7 @@ body:
     attributes:
       label: GitMultiverse Version & OS
       description: Output of `gitm version` and your OS (e.g., Windows 11 amd64, macOS 15 arm64, Ubuntu 24.04)
-      placeholder: "gitm version 2.5.6 — Windows 11 amd64"
+      placeholder: "gitm version 2.5.7 — Windows 11 amd64"
     validations:
       required: true
   - type: textarea

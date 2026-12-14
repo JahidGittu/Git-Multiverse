@@ -69,7 +69,7 @@ All release binaries are built in GitHub Actions and published with consolidated
   irm https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.ps1 | iex
   ```
 - **Portable CLI Zip (`amd64` / `arm64`):** Download `GitMultiverse-Windows-<arch>-<version>.zip` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
-- **WinGet:** Manifest ready in [`packaging/winget/`](packaging/winget/manifests/j/JahidGittu/GitMultiverse/2.5.6/) (submission to `microsoft/winget-pkgs` in progress).
+- **WinGet:** Manifest ready in [`packaging/winget/`](packaging/winget/) (submission to `microsoft/winget-pkgs` in progress).
 
 ### macOS & Linux
 
