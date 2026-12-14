@@ -1,4 +1,4 @@
-# GitMultiverse — One-Command Microsoft WinGet Submission Script
+﻿# GitMultiverse — One-Command Microsoft WinGet Submission Script
 # Prerequisites:
 #   1. GitHub CLI authenticated as JahidGittu:
 #        gh auth login   (choose GitHub.com -> HTTPS -> Login with web browser -> JahidGittu)
@@ -47,6 +47,13 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("winget-pkgs-" + [guid]:
 Write-Host "[3/5] Forking and sparse-cloning microsoft/winget-pkgs into $workDir..." -ForegroundColor Cyan
 gh repo fork microsoft/winget-pkgs --clone=false | Out-Null
 
+# Wait briefly if fork is freshly created
+for ($i = 0; $i -lt 15; $i++) {
+    gh api "repos/$ghUser/winget-pkgs" --jq ".full_name" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { break }
+    Start-Sleep -Seconds 2
+}
+
 git clone --depth 1 --filter=blob:none --sparse "https://github.com/$ghUser/winget-pkgs.git" $workDir
 if ($LASTEXITCODE -ne 0) { throw "Failed to clone $ghUser/winget-pkgs" }
 
@@ -54,16 +61,19 @@ Push-Location $workDir
 try {
     git remote add upstream https://github.com/microsoft/winget-pkgs.git 2>$null
     git fetch upstream master --depth 1
+    if ($LASTEXITCODE -ne 0) { throw "Failed to fetch upstream master" }
     $branch = "gitmultiverse-$Version"
     git checkout -B $branch upstream/master
+    if ($LASTEXITCODE -ne 0) { throw "Failed to checkout $branch" }
 
     # 4. Copy validated manifests into manifests/j/JahidGittu/GitMultiverse/<Version>
     Write-Host "[4/5] Copying manifests and pushing branch '$branch'..." -ForegroundColor Cyan
     $destDir = "manifests\j\JahidGittu\GitMultiverse\$Version"
+    git sparse-checkout add "manifests/j/JahidGittu" 2>$null
     New-Item -ItemType Directory -Path $destDir -Force | Out-Null
     Copy-Item (Join-Path $PSScriptRoot "..\$manifestRel\*") -Destination $destDir -Force
 
-    git add $destDir
+    git add --sparse $destDir
     git commit -m "New package: JahidGittu.GitMultiverse version $Version"
     if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
     git push -u origin $branch --force
@@ -71,12 +81,20 @@ try {
 
     # 5. Open Pull Request against microsoft/winget-pkgs
     Write-Host "[5/5] Opening Pull Request on microsoft/winget-pkgs..." -ForegroundColor Cyan
+    $prBody = @"
+Adds **GitMultiverse** (``gitm`` CLI) v$Version (portable x64 & arm64 archives with SHA-256 checksums verified against official GitHub Release ``v$Version``).
+
+- Project: https://github.com/JahidGittu/Git-Multiverse
+- Release: https://github.com/JahidGittu/Git-Multiverse/releases/tag/v$Version
+- Validated locally via ``winget validate --manifest``.
+"@
     gh pr create `
         --repo microsoft/winget-pkgs `
         --head "${ghUser}:${branch}" `
         --base master `
         --title "New package: JahidGittu.GitMultiverse version $Version" `
-        --body "Adds **GitMultiverse** (`gitm` CLI) v$Version (portable x64 & arm64 archives with SHA-256 checksums verified against official GitHub Release `v$Version`).`n`n- Project: https://github.com/JahidGittu/Git-Multiverse`n- Release: https://github.com/JahidGittu/Git-Multiverse/releases/tag/v$Version`n- Validated locally via ``winget validate --manifest``."
+        --body $prBody
+    if ($LASTEXITCODE -ne 0) { throw "gh pr create failed" }
 } finally {
     Pop-Location
 }
