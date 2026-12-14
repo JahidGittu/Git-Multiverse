@@ -93,7 +93,15 @@ func formatAccountPickerOptions(accounts []models.Account) []string {
 		if acc.IsDefault {
 			tag += " · default"
 		}
-		options[i] = fmt.Sprintf("%-18s %-30s [%s]", truncate(acc.Name, 18), truncate(acc.Email, 30), tag)
+		identity := strings.TrimSpace(acc.Email)
+		if u := strings.TrimSpace(strings.TrimPrefix(acc.Username, "@")); u != "" {
+			if identity != "" {
+				identity = "@" + u + " / " + identity
+			} else {
+				identity = "@" + u
+			}
+		}
+		options[i] = fmt.Sprintf("%-14s %-42s [%s]", truncate(acc.Name, 14), truncate(identity, 42), tag)
 	}
 	return options
 }
