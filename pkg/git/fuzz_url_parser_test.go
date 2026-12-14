@@ -13,6 +13,9 @@ func FuzzParseURL(f *testing.F) {
 	f.Add("file://server/share/repo")
 	f.Add("https://user:pass@github.com/org/repo.git")
 	f.Add("https://github.com.evil.invalid/org/repo.git")
+	f.Add("../0")
+	f.Add("git@github.com:../evil/repo.git")
+	f.Add("/tmp/../etc/repo")
 	f.Fuzz(func(t *testing.T, input string) {
 		parsed := ParseURL(input)
 		if parsed == nil || !parsed.IsValid {

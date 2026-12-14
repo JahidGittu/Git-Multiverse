@@ -85,6 +85,12 @@ func parseLocalPathURL(input string, result *GitURL) *GitURL {
 	slashPath := strings.TrimSuffix(strings.ReplaceAll(input, "\\", "/"), ".git")
 	slashPath = strings.TrimRight(slashPath, "/")
 	parts := strings.Split(slashPath, "/")
+	for _, seg := range parts {
+		if seg == ".." {
+			result.Error = fmt.Errorf("path traversal segment %q in local repository path", seg)
+			return result
+		}
+	}
 	repo := ""
 	if len(parts) > 0 {
 		repo = parts[len(parts)-1]
@@ -276,8 +282,14 @@ func parseSCPStyle(input string, result *GitURL) *GitURL {
 	}
 	result.Path = strings.TrimSuffix(strings.TrimPrefix(matches[3], "/"), ".git")
 
-	// Extract owner and repo (supports nested subgroups cleanly)
-	parts := strings.Split(result.Path, "/")
+	// Extract owner and repo (supports nested subgroups cleanly; reject traversal segments)
+	parts := strings.Split(strings.ReplaceAll(result.Path, "\\", "/"), "/")
+	for _, seg := range parts {
+		if seg == "." || seg == ".." {
+			result.Error = fmt.Errorf("path traversal segment %q in SSH repository URL", seg)
+			return result
+		}
+	}
 	if len(parts) >= 2 {
 		result.Owner = parts[0]
 		result.Repo = parts[len(parts)-1]

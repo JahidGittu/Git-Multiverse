@@ -197,6 +197,11 @@ func TestParseURL_SecurityRejections(t *testing.T) {
 		"fd::1/2",
 		"-u/tmp/evil",
 		"https://github.com/user/repo\nX-Injected: true",
+		"../0",
+		"../secret-repo",
+		"/tmp/../etc/repo",
+		"git@github.com:../evil/repo.git",
+		"git@github.com:org/../repo.git",
 	}
 	for _, raw := range badInputs {
 		res := ParseURL(raw)
