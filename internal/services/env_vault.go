@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -130,6 +131,33 @@ func EnsureRegularSafeFile(targetPath string, mustExist bool) (os.FileInfo, erro
 	return EnsureRegularSafeFileWithLimit(targetPath, mustExist, maxEnvFileBytes)
 }
 
+// isOSSystemSymlink allows immutable OS-level root symlinks such as macOS's
+// SIP-protected /var -> private/var, /tmp -> private/tmp, and /etc -> private/etc,
+// while still strictly blocking all user-controlled symlink/junction ancestors.
+func isOSSystemSymlink(dir string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	var expected string
+	switch clean {
+	case "/var":
+		expected = "private/var"
+	case "/tmp":
+		expected = "private/tmp"
+	case "/etc":
+		expected = "private/etc"
+	default:
+		return false
+	}
+	target, err := os.Readlink(clean)
+	if err != nil {
+		return false
+	}
+	target = strings.TrimPrefix(filepath.Clean(target), "/")
+	return target == expected
+}
+
 // EnsureRegularSafeFileWithLimit validates via os.Lstat that targetPath and all of its
 // existing ancestors are non-symlink/junction paths and that targetPath is a regular file
 // within maxBytes (when maxBytes > 0).
@@ -141,7 +169,7 @@ func EnsureRegularSafeFileWithLimit(targetPath string, mustExist bool, maxBytes 
 	// Walk ancestors up to root to catch symlink/junction parents cleanly.
 	cur := filepath.Dir(clean)
 	for {
-		if pkgGit.IsSymlinkOrJunction(cur) {
+		if pkgGit.IsSymlinkOrJunction(cur) && !isOSSystemSymlink(cur) {
 			return nil, fmt.Errorf("refusing symlink/junction ancestor directory %s for %s", cur, clean)
 		}
 		next := filepath.Dir(cur)
