@@ -2,6 +2,14 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.8] - 2026-12-14
+
+### Security
+- **Zero Dependabot Vulnerabilities:** Patched Go security advisories (`github.com/jackc/pgx/v5 v5.9.2`, `github.com/labstack/echo/v4 v4.16.3`), upgraded Desktop UI toolchain to Vite `8.4.2`, and removed unused `react-router-dom` (`npm audit`: `0` vulnerabilities).
+- **URL Path-Traversal Hardening (`pkg/git/url_parser.go`):** Strictly blocked `..` traversal segments across local and SCP-style SSH repository URLs (discovered & verified by `FuzzParseURL` across ~880k executions).
+- **CodeQL Security Hardening:** Added explicit minimal `permissions: contents: read` in CI, migrated frontend preview/log IDs to Web Crypto (`crypto.getRandomValues`), replaced email domain substring matching with exact domain verification, enforced minimum `2048`-bit RSA SSH keys, removed dead `HashPassword` helper, sanitized untrusted `.gmshelf` branch/snapshot refs before Git invocation, and enforced fail-closed TLS SPKI pinning inside `VerifyPeerCertificate` for LAN peer pushes.
+- **Fast Multi-Arch GHCR Docker Releases:** Fixed GHCR image naming (`ghcr.io/jahidgittu/git-multiverse`) and upgraded `Dockerfile.build` to native `$BUILDPLATFORM` Go cross-compilation (`linux/amd64` + `linux/arm64` in ~41s).
+
 ## [2.5.7] - 2026-12-14
 
 ### Added & Improved

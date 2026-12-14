@@ -28,7 +28,7 @@ var embeddedBinaries embed.FS
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.5.7"
+var appVersion = "2.5.8"
 
 var (
 	db  *gorm.DB
