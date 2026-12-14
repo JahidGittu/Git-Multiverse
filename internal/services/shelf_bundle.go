@@ -563,7 +563,10 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 		if safeDev == "" {
 			safeDev = "peer"
 		}
-		snapShort := env.Manifest.SnapshotID
+		snapShort := safeProfileFilenameSlug(env.Manifest.SnapshotID)
+		if snapShort == "" {
+			snapShort = "snap"
+		}
 		if len(snapShort) > 6 {
 			snapShort = snapShort[:6]
 		}
@@ -578,19 +581,19 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			return nil, fmt.Errorf("safe bundle fetch failed: %s (%w)", strings.TrimSpace(string(out)), fErr)
 		}
 
-		br := env.Manifest.Branch
-		if br == "" {
-			br = "main"
-		}
+		br := sanitizeShelfBranchName(env.Manifest.Branch)
 		importedRef := fmt.Sprintf("%s%s/%s-%s", shelfHiddenRefPrefix, safeDev, snapShort, br)
 		if pkgGit.SafeReadOnly(safeTarget, "rev-parse", "--verify", importedRef).Run() == nil {
 			res.ImportedRef = importedRef
 		} else if refsOut, rErr := pkgGit.SafeReadOnly(safeTarget, "for-each-ref", "--count=1", "--format=%(refname)", shelfHiddenRefPrefix).Output(); rErr == nil {
-			res.ImportedRef = strings.TrimSpace(string(refsOut))
+			cand := strings.TrimSpace(string(refsOut))
+			if isSafeShelfRef(cand) {
+				res.ImportedRef = cand
+			}
 		}
 
 		if isNewRepo && res.ImportedRef != "" {
-			_ = pkgGit.Safe(safeTarget, "branch", "-f", br, res.ImportedRef).Run()
+			_ = pkgGit.Safe(safeTarget, "branch", "-f", "--", br, res.ImportedRef).Run()
 			_ = pkgGit.Safe(safeTarget, "-c", "core.symlinks=false", "checkout", "-q", br).Run()
 		} else if !isNewRepo && res.ImportedRef != "" {
 			// T2-E: Day-2 re-import — fast-forward HEAD cleanly if ancestor, otherwise report divergence and change NOTHING!
@@ -916,4 +919,39 @@ func isGitLFSPointerFile(absPath string) bool {
 	}
 	head := string(buf[:n])
 	return strings.HasPrefix(head, "version https://git-lfs.github.com/spec/v1") && strings.Contains(head, "oid sha256:")
+}
+
+func isAllowedGitRefRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+		r == '.' || r == '_' || r == '-' || r == '/'
+}
+
+// sanitizeShelfBranchName enforces a strict safe Git branch name allowlist for untrusted
+// .gmshelf manifests so option injection (leading '-') or ref traversal ('..') cannot occur.
+func sanitizeShelfBranchName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 128 || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") ||
+		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock") ||
+		strings.Contains(s, "..") || strings.Contains(s, "//") || strings.Contains(s, "@{") {
+		return "main"
+	}
+	for _, r := range s {
+		if !isAllowedGitRefRune(r) {
+			return "main"
+		}
+	}
+	return s
+}
+
+func isSafeShelfRef(ref string) bool {
+	if !strings.HasPrefix(ref, shelfHiddenRefPrefix) || len(ref) > 256 ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
+		return false
+	}
+	for _, r := range ref {
+		if !isAllowedGitRefRune(r) {
+			return false
+		}
+	}
+	return true
 }

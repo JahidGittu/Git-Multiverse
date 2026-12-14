@@ -350,8 +350,10 @@ export default function WorkspaceView({
   );
 
   const isPlaceholderEmail = (em: string) => {
-    const low = (em || '').toLowerCase();
-    return !low || low.includes('your.email@') || low.includes('example.com');
+    const low = (em || '').trim().toLowerCase();
+    const atIdx = low.lastIndexOf('@');
+    const domain = atIdx >= 0 ? low.slice(atIdx + 1) : '';
+    return !low || low.startsWith('your.email@') || domain === 'example.com' || domain.endsWith('.example.com');
   };
 
   const alertCommitCount = useMemo(() => {

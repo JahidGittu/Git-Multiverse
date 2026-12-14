@@ -71,6 +71,12 @@ declare global {
 
 export const isWailsRuntime = (): boolean => Boolean(window.go?.main?.App);
 
+function secureRandomHex(byteLen: number): string {
+  const buf = new Uint8Array(byteLen);
+  globalThis.crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 // Browser preview state for UI verification when Wails WebView2 runtime is not attached.
 const previewState = (() => {
   const now = new Date().toISOString();
@@ -698,7 +704,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'CreateAccount': {
       const input = args[0] as CreateAccountInput;
       const created: Account = {
-        id: 'acc-' + Math.random().toString(36).slice(2, 8),
+        id: 'acc-' + secureRandomHex(4),
         user_id: 'user-guest',
         name: input.name,
         display_name: input.display_name || input.name,
@@ -759,11 +765,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return [...previewState.sshKeys] as T;
     case 'GenerateSSHKey': {
       const k: SSHKey = {
-        id: 'key-' + Math.random().toString(36).slice(2, 7),
+        id: 'key-' + secureRandomHex(4),
         user_id: 'user-guest',
         name: String(args[0] || 'id_ed25519_custom'),
         public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewPreviewKeyGenerated user@gitmultiverse',
-        fingerprint: 'SHA256:' + Math.random().toString(36).slice(2, 16),
+        fingerprint: 'SHA256:' + secureRandomHex(12),
         key_type: String(args[1] || 'ed25519'),
         passphrase_encrypted: false,
         last_used: null,
@@ -783,7 +789,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'CreatePattern': {
       const input = args[0] as CreatePatternInput;
       const p: Pattern = {
-        id: 'pat-' + Math.random().toString(36).slice(2, 7),
+        id: 'pat-' + secureRandomHex(4),
         account_id: input.account_id,
         pattern_type: input.pattern_type,
         pattern: input.pattern,

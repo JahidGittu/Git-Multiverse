@@ -4,24 +4,32 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
 // Safe constructs a hardened git *exec.Cmd that disables local repository execution
 // hooks (core.fsmonitor, core.hooksPath) and external transport helpers (protocol.ext.allow).
 // It intentionally preserves core.sshCommand so legitimate push/fetch/clone operations work.
 func Safe(dir string, args ...string) *exec.Cmd {
-	return SafeWithBinary("git", dir, args...)
+	full := buildSafeArgs(dir, false, args)
+	cmd := exec.Command("git", full...)
+	hideExecWindow(cmd)
+	return cmd
 }
 
 // SafeContext is the context-aware counterpart to Safe.
 func SafeContext(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	return SafeContextWithBinary(ctx, "git", dir, args...)
+	full := buildSafeArgs(dir, false, args)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	hideExecWindow(cmd)
+	return cmd
 }
 
 // SafeWithBinary runs a specific git binary with safe -c config overrides.
 func SafeWithBinary(gitBin, dir string, args ...string) *exec.Cmd {
 	if gitBin == "" {
-		gitBin = "git"
+		return Safe(dir, args...)
 	}
 	full := buildSafeArgs(dir, false, args)
 	cmd := exec.Command(gitBin, full...)
@@ -32,7 +40,7 @@ func SafeWithBinary(gitBin, dir string, args ...string) *exec.Cmd {
 // SafeContextWithBinary runs a specific git binary with context and safe -c overrides.
 func SafeContextWithBinary(ctx context.Context, dir string, gitBin string, args ...string) *exec.Cmd {
 	if gitBin == "" {
-		gitBin = "git"
+		return SafeContext(ctx, dir, args...)
 	}
 	full := buildSafeArgs(dir, false, args)
 	cmd := exec.CommandContext(ctx, gitBin, full...)
@@ -45,13 +53,17 @@ func SafeContextWithBinary(ctx context.Context, dir string, gitBin string, args 
 // core.sshCommand, core.symlinks, and submodule recursion, and sets GIT_OPTIONAL_LOCKS=0
 // and GIT_TERMINAL_PROMPT=0.
 func SafeReadOnly(dir string, args ...string) *exec.Cmd {
-	return SafeReadOnlyWithBinary("git", dir, args...)
+	full := buildSafeArgs(dir, true, args)
+	cmd := exec.Command("git", full...)
+	hideExecWindow(cmd)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	return cmd
 }
 
 // SafeReadOnlyWithBinary constructs a strictly read-only command using gitBin.
 func SafeReadOnlyWithBinary(gitBin, dir string, args ...string) *exec.Cmd {
 	if gitBin == "" {
-		gitBin = "git"
+		return SafeReadOnly(dir, args...)
 	}
 	full := buildSafeArgs(dir, true, args)
 	cmd := exec.Command(gitBin, full...)
@@ -85,7 +97,11 @@ func buildSafeArgs(dir string, readOnly bool, args []string) []string {
 		)
 	}
 	if dir != "" {
-		full = append(full, "-C", dir)
+		cleanDir := filepath.Clean(dir)
+		if strings.HasPrefix(cleanDir, "-") {
+			cleanDir = "." + string(filepath.Separator) + cleanDir
+		}
+		full = append(full, "-C", cleanDir)
 	}
 	full = append(full, args...)
 	return full

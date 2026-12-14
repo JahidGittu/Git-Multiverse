@@ -312,10 +312,12 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   }, [page, activeRepoPath, accountsSub, systemSub]);
 
   const addLog = useCallback((source: string, message: string, level: OutputLogEntry['level'] = 'info') => {
+    const rand = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(rand);
     setLogs((prev) =>
       [
         {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `${Date.now()}-${rand[0].toString(36)}`,
           ts: new Date().toLocaleTimeString([], { hour12: false }),
           source,
           message,

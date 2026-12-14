@@ -748,10 +748,16 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 			return
 		}
 		repoName := safeProfileFilenameSlug(r.Header.Get("X-GitM-Repo-Name"))
-		if repoName == "" {
+		if repoName == "" || repoName == "." || repoName == ".." {
 			repoName = "incoming-repo"
 		}
-		targetRepo := filepath.Join(destRootDir, repoName)
+		cleanRoot := filepath.Clean(destRootDir)
+		targetRepo := filepath.Join(cleanRoot, repoName)
+		relCheck, relErr := filepath.Rel(cleanRoot, targetRepo)
+		if relErr != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+			http.Error(w, "invalid target repository name", http.StatusBadRequest)
+			return
+		}
 		imp, iErr := ApplyEncryptedShelfBytes(r.Context(), db, userID, body, targetRepo, passphrase, false)
 		if iErr != nil {
 			http.Error(w, iErr.Error(), http.StatusUnprocessableEntity)
@@ -882,24 +888,33 @@ func sendShelfOverLAN(ctx context.Context, peerAddr string, peers []PairedDevice
 			}
 		}
 	}
+	if matchedSPKI == "" {
+		return errors.New("refusing LAN push: peer has no pinned TLS SPKI hash (pair the device first)")
+	}
 	dialer := &net.Dialer{Timeout: lanDialTimeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", peerAddr, &tls.Config{
 		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, // Verified via pinned SPKI hash + EKM HMAC
+		InsecureSkipVerify: true, // Custom SPKI pin strictly enforced in VerifyPeerCertificate below
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("LAN peer presented no TLS certificate")
+			}
+			cert, pErr := x509.ParseCertificate(rawCerts[0])
+			if pErr != nil {
+				return fmt.Errorf("parse LAN peer certificate: %w", pErr)
+			}
+			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+			peerSPKI := hex.EncodeToString(sum[:])
+			if !hmac.Equal([]byte(peerSPKI), []byte(matchedSPKI)) {
+				return errors.New("TLS SPKI mismatch on LAN peer (possible MITM)")
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return err
 	}
 	st := conn.ConnectionState()
-	var peerSPKI string
-	if len(st.PeerCertificates) > 0 {
-		sum := sha256.Sum256(st.PeerCertificates[0].RawSubjectPublicKeyInfo)
-		peerSPKI = hex.EncodeToString(sum[:])
-	}
-	if matchedSPKI != "" && peerSPKI != matchedSPKI {
-		_ = conn.Close()
-		return errors.New("TLS SPKI mismatch on LAN peer (possible MITM)")
-	}
 	ekm, err := st.ExportKeyingMaterial("gitm-push-v1", nil, 32)
 	if err != nil {
 		_ = conn.Close()
@@ -918,7 +933,7 @@ func sendShelfOverLAN(ctx context.Context, peerAddr string, peers []PairedDevice
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-GitM-Device-ID", dev.DeviceID)
 	req.Header.Set("X-GitM-Repo-Name", manifest.RepoName)
-	req.Header.Set("X-GitM-Channel-HMAC", hex.EncodeToString(hmacSHA256(ekm, []byte(dev.DeviceID+":"+peerSPKI))))
+	req.Header.Set("X-GitM-Channel-HMAC", hex.EncodeToString(hmacSHA256(ekm, []byte(dev.DeviceID+":"+matchedSPKI))))
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

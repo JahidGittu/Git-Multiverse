@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -248,6 +247,9 @@ func (es *EncryptionService) GenerateSSHKeyPair(keyType string, bits int) (priva
 		if bits == 0 {
 			bits = 4096
 		}
+		if bits < 2048 {
+			return "", "", "", fmt.Errorf("RSA key size %d is below minimum 2048 bits", bits)
+		}
 		rsaPriv, genErr := rsa.GenerateKey(rand.Reader, bits)
 		if genErr != nil {
 			return "", "", "", fmt.Errorf("failed to generate rsa key: %w", genErr)
@@ -271,12 +273,6 @@ func (es *EncryptionService) GenerateSSHKeyPair(keyType string, bits int) (priva
 	fingerprint = ssh.FingerprintSHA256(pubKey)
 
 	return privateKeyPEM, string(ssh.MarshalAuthorizedKey(pubKey)), fingerprint, nil
-}
-
-// HashPassword creates a SHA-256 hash of a password for local encryption
-func (es *EncryptionService) HashPassword(password string) string {
-	hash := sha256.Sum256([]byte(password))
-	return hex.EncodeToString(hash[:])
 }
 
 // serializePrivateKeyToPEM serializes a private key to PEM format
