@@ -64,7 +64,11 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 		return nil, errors.New("repository has an active .git/index.lock; wait for running git command to finish")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "gitm-ckpt-*")
+	tmpParent := gitInfo.GitDir
+	if tmpParent == "" {
+		tmpParent = os.TempDir()
+	}
+	tmpDir, err := os.MkdirTemp(tmpParent, "gitm-ckpt-*")
 	if err != nil {
 		return nil, err
 	}
@@ -73,16 +77,30 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	if resolvedTmp, rErr := filepath.EvalSymlinks(tmpDir); rErr == nil && resolvedTmp != "" {
 		tmpDir = resolvedTmp
 	}
-	tempIdx := filepath.Join(tmpDir, "index")
+	tempIdx := filepath.ToSlash(filepath.Join(tmpDir, "index"))
 	// Seed temporary index from HEAD if repo has commits so staging stays deterministic
 	hasHEAD := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil
 	envIdx := append(os.Environ(), "GIT_INDEX_FILE="+tempIdx)
 
 	if hasHEAD {
-		rtCmd := pkgGit.Safe(root, "read-tree", "HEAD")
-		rtCmd.Env = envIdx
-		if out, rErr := rtCmd.CombinedOutput(); rErr != nil {
-			return nil, fmt.Errorf("read-tree HEAD for checkpoint: %s (%w)", strings.TrimSpace(string(out)), rErr)
+		var rtErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			_ = os.MkdirAll(tmpDir, 0700)
+			rtCmd := pkgGit.Safe(root, "read-tree", "HEAD")
+			rtCmd.Env = envIdx
+			if out, rErr := rtCmd.CombinedOutput(); rErr != nil {
+				rtErr = fmt.Errorf("read-tree HEAD for checkpoint: %s (%w)", strings.TrimSpace(string(out)), rErr)
+				if attempt < 2 && (strings.Contains(string(out), "index.lock") || strings.Contains(string(out), "Unable to create")) {
+					time.Sleep(time.Duration(120*(attempt+1)) * time.Millisecond)
+					continue
+				}
+				break
+			}
+			rtErr = nil
+			break
+		}
+		if rtErr != nil {
+			return nil, rtErr
 		}
 		// Strip any sensitive files already tracked in HEAD from tempIdx before writing tree
 		lsHead := pkgGit.Safe(root, "ls-files", "-z")
