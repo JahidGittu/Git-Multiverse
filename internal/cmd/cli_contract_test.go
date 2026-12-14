@@ -21,7 +21,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "gitm-cli-contract-*")
+	tmpDir, err := os.MkdirTemp("", "cli-contract-bin-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create temp dir for gitm binary: %v\n", err)
 		os.Exit(1)
