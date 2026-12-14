@@ -75,6 +75,7 @@ func buildSafeArgs(dir string, readOnly bool, args []string) []string {
 		"-c", "core.fsmonitor=false",
 		"-c", "core.hooksPath="+os.DevNull,
 		"-c", "protocol.ext.allow=never",
+		"-c", "gc.auto=0",
 	)
 	if readOnly {
 		full = append(full,
