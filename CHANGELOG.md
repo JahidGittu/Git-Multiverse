@@ -2,6 +2,12 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.6] - 2026-12-14
+
+### Fixed
+- **Safe Git plumbing (`pkg/git/safe_exec.go`):** Disabled background `gc.auto=0` across all safe Git subprocesses so detached `git gc --auto` never races with concurrent operations or temporary repo cleanup on macOS/Windows.
+- **Windows NTFS checkpoint reliability (`internal/services/checkpoint.go`):** Placed temporary checkpoint index files inside `gitInfo.GitDir` using forward-slash `GIT_INDEX_FILE` paths and added retry backoff around `git read-tree HEAD` to prevent transient Windows NTFS/antivirus `index.lock` errors.
+
 ## [2.5.5] - 2026-12-14
 
 ### Added
