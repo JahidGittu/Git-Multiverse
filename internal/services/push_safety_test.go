@@ -79,13 +79,25 @@ func TestCheckAndClearStaleIndexLock(t *testing.T) {
 		t.Fatalf("expected locked index.lock with age >= 1m, got locked=%v path=%q age=%v", locked, gotPath, age)
 	}
 
-	if !IsGitProcessRunning() {
-		if _, err := ClearStaleIndexLock(repoDir); err != nil {
-			t.Fatalf("ClearStaleIndexLock failed: %v", err)
-		}
-		if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
-			t.Fatalf("expected index.lock removed after ClearStaleIndexLock")
-		}
+	origCheck := isGitProcessRunningFn
+	t.Cleanup(func() { isGitProcessRunningFn = origCheck })
+
+	// 1. Refuse clearing while a git process is active.
+	isGitProcessRunningFn = func() bool { return true }
+	if _, err := ClearStaleIndexLock(repoDir); err == nil {
+		t.Fatalf("expected ClearStaleIndexLock to refuse while a git process is running")
+	}
+	if _, statErr := os.Stat(lockPath); statErr != nil {
+		t.Fatalf("index.lock must remain when git process is active: %v", statErr)
+	}
+
+	// 2. Clear cleanly once no git process is running.
+	isGitProcessRunningFn = func() bool { return false }
+	if _, err := ClearStaleIndexLock(repoDir); err != nil {
+		t.Fatalf("ClearStaleIndexLock failed: %v", err)
+	}
+	if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected index.lock removed after ClearStaleIndexLock")
 	}
 }
 

@@ -162,6 +162,9 @@ func IsGitProcessRunning() bool {
 	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
+// isGitProcessRunningFn allows deterministic unit testing without parallel-package git TOCTOU races.
+var isGitProcessRunningFn = IsGitProcessRunning
+
 // CheckRepoIndexLock reports whether .git/index.lock exists and whether it is safe to auto-clear.
 func CheckRepoIndexLock(repoPath string) (locked bool, stale bool, lockPath string, age time.Duration) {
 	if strings.TrimSpace(repoPath) == "" {
@@ -180,7 +183,7 @@ func CheckRepoIndexLock(repoPath string) (locked bool, stale bool, lockPath stri
 		return false, false, lockPath, 0
 	}
 	age = time.Since(info.ModTime())
-	if age > 15*time.Second && !IsGitProcessRunning() {
+	if age > 15*time.Second && !isGitProcessRunningFn() {
 		stale = true
 	}
 	return true, stale, lockPath, age
@@ -192,7 +195,7 @@ func ClearStaleIndexLock(repoPath string) (string, error) {
 	if !locked {
 		return "", fmt.Errorf("no .git/index.lock found")
 	}
-	if IsGitProcessRunning() {
+	if isGitProcessRunningFn() {
 		return "", fmt.Errorf("another git process is actively running right now; wait for it to finish before clearing index.lock")
 	}
 	if age < 5*time.Second {
