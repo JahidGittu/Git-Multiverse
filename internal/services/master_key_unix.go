@@ -4,40 +4,61 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const (
 	unixKeystoreSentinel = "GMK-KEYSTORE:v1"
 	unixKeystoreService  = "dev.gitmultiverse.master-key"
 	unixKeystoreAccount  = "default"
+	unixKeystoreTimeout  = 3 * time.Second
 )
 
 func unixKeystoreDisabled() bool {
-	return os.Getenv("GITM_DISABLE_OS_KEYSTORE") == "1"
+	if os.Getenv("GITM_DISABLE_OS_KEYSTORE") == "1" {
+		return true
+	}
+	// Headless CI runners and macOS SSH sessions cannot answer GUI Keychain unlock prompts.
+	if strings.EqualFold(os.Getenv("CI"), "true") || strings.EqualFold(os.Getenv("GITHUB_ACTIONS"), "true") {
+		return true
+	}
+	if runtime.GOOS == "darwin" && strings.TrimSpace(os.Getenv("SSH_CONNECTION")) != "" {
+		return true
+	}
+	// Keep explicit custom/sandbox GITM_CONFIG_DIR isolated from the host's real OS keystore.
+	if strings.TrimSpace(os.Getenv("GITM_CONFIG_DIR")) != "" {
+		return true
+	}
+	return false
 }
 
 func storeUnixOSKeystore(rawHex string) error {
 	if unixKeystoreDisabled() {
-		return fmt.Errorf("OS keystore disabled via GITM_DISABLE_OS_KEYSTORE")
+		return fmt.Errorf("OS keystore disabled for headless/custom config environment")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), unixKeystoreTimeout)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
 		if _, err := exec.LookPath("security"); err != nil {
 			return err
 		}
-		cmd := exec.Command("security", "add-generic-password", "-U", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w", rawHex)
+		cmd := exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w", rawHex)
+		cmd.WaitDelay = 500 * time.Millisecond
 		return cmd.Run()
 	case "linux":
 		if _, err := exec.LookPath("secret-tool"); err != nil {
 			return err
 		}
-		cmd := exec.Command("secret-tool", "store", "--label=GitMultiverse Master Key", "service", unixKeystoreService, "account", unixKeystoreAccount)
+		cmd := exec.CommandContext(ctx, "secret-tool", "store", "--label=GitMultiverse Master Key", "service", unixKeystoreService, "account", unixKeystoreAccount)
 		cmd.Stdin = strings.NewReader(rawHex)
+		cmd.WaitDelay = 500 * time.Millisecond
 		return cmd.Run()
 	default:
 		return fmt.Errorf("unsupported OS keystore on %s", runtime.GOOS)
@@ -48,15 +69,21 @@ func loadUnixOSKeystore() (string, error) {
 	if unixKeystoreDisabled() {
 		return "", fmt.Errorf("OS keystore disabled")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), unixKeystoreTimeout)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
-		out, err := exec.Command("security", "find-generic-password", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w").Output()
+		cmd := exec.CommandContext(ctx, "security", "find-generic-password", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w")
+		cmd.WaitDelay = 500 * time.Millisecond
+		out, err := cmd.Output()
 		if err != nil {
 			return "", err
 		}
 		return strings.TrimSpace(string(out)), nil
 	case "linux":
-		out, err := exec.Command("secret-tool", "lookup", "service", unixKeystoreService, "account", unixKeystoreAccount).Output()
+		cmd := exec.CommandContext(ctx, "secret-tool", "lookup", "service", unixKeystoreService, "account", unixKeystoreAccount)
+		cmd.WaitDelay = 500 * time.Millisecond
+		out, err := cmd.Output()
 		if err != nil {
 			return "", err
 		}
