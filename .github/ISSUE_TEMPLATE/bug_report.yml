@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a crash, wrong identity/403 issue, or unexpected CLI/Desktop behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste real tokens, SSH private keys, or `.env` secrets below.**
+        For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/JahidGittu/Git-Multiverse/security/advisories/new).
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Component
+      options:
+        - CLI (`gitm`)
+        - Desktop App (`GitMultiverse`)
+        - Installer / Package Manager (Scoop, Homebrew, WinGet, .exe)
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GitMultiverse Version & OS
+      description: Output of `gitm version` and your OS (e.g., Windows 11 amd64, macOS 15 arm64, Ubuntu 24.04)
+      placeholder: "gitm version 2.5.6 — Windows 11 amd64"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `gitm ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted `gitm doctor` Output (optional)
+      render: text

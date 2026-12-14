@@ -7,7 +7,7 @@ Run the same checks as CI before pushing. Use these on **Windows (PowerShell)**.
 ## Quick: All-in-One Script
 
 ```powershell
-cd c:\Users\USAMA\Desktop\GitMultiverse
+cd path\to\Git-Multiverse
 .\scripts\run-all-checks.ps1
 ```
 

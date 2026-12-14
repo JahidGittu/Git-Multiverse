@@ -1,6 +1,6 @@
 # GitMultiverse - Run All Local Checks (Windows)
 # Run from project root:  .\scripts\run-all-checks.ps1
-# Or:  cd c:\Users\USAMA\Desktop\GitMultiverse; .\scripts\run-all-checks.ps1
+# Or:  cd path\to\Git-Multiverse; .\scripts\run-all-checks.ps1
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)

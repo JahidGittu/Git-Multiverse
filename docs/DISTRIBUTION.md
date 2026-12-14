@@ -1,0 +1,68 @@
+# Distribution & Package Manager Guide
+
+GitMultiverse is distributed across Windows, macOS, and Linux so developers can install and update `gitm` (CLI) and `GitMultiverse` (Desktop Workbench) from their preferred ecosystem with SHA-256 verification.
+
+---
+
+## Live Channels (Auto-Published on Every `v*` Release)
+
+| Platform | Channel | Command / Download | Maintenance |
+| :-- | :-- | :-- | :-- |
+| **Windows (CLI)** | **Scoop** (`JahidGittu/scoop-bucket`) | `scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket && scoop install gitmultiverse` | Automatic via GoReleaser |
+| **macOS & Linux (CLI)** | **Homebrew** (`JahidGittu/homebrew-tap`) | `brew install JahidGittu/tap/gitmultiverse` | Automatic via GoReleaser |
+| **Windows (Desktop + CLI)** | **GitHub Releases `.exe`** | `GitMultiverse-Windows-amd64-<ver>.exe` | Automatic via GitHub Actions |
+| **macOS (Desktop + CLI)** | **GitHub Releases `.tar.gz`** | `GitMultiverse-Desktop-macOS-<arm64\|x86_64>-<ver>.tar.gz` | Automatic via GitHub Actions |
+| **Linux (Desktop + CLI)** | **GitHub Releases `.tar.gz`** | `GitMultiverse-Desktop-Linux-amd64-<ver>.tar.gz` | Automatic via GitHub Actions |
+| **Debian / Ubuntu** | **`.deb` package** | `sudo dpkg -i gitmultiverse_<ver>_linux_<arch>.deb` | Automatic via GoReleaser (`nfpms`) |
+| **Fedora / RHEL / SUSE** | **`.rpm` package** | `sudo rpm -i gitmultiverse_<ver>_linux_<arch>.rpm` | Automatic via GoReleaser (`nfpms`) |
+| **Alpine Linux** | **`.apk` package** | `apk add --allow-untrusted gitmultiverse_<ver>_linux_<arch>.apk` | Automatic via GoReleaser (`nfpms`) |
+| **Any OS (Go 1.24+)** | **Go Toolchain** | `go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@latest` | Automatic via Go module proxy (`pkg.go.dev`) |
+| **Windows / Unix Scripts** | **Direct Verified Script** | `irm .../install.ps1 \| iex` or `curl -fsSL .../install.sh \| bash` | Verifies release `checksums.txt` |
+
+---
+
+## Microsoft WinGet (`microsoft/winget-pkgs`)
+
+Microsoft WinGet is built into Windows 10/11 (`winget install JahidGittu.GitMultiverse`) and is the highest-reach Windows developer channel.
+
+Pre-validated manifests (schema `1.6.0`, both `x64` and `arm64` portable CLI archives with exact release SHA-256 digests) live under:
+
+```text
+packaging/winget/manifests/j/JahidGittu/GitMultiverse/<version>/
+├── JahidGittu.GitMultiverse.yaml
+├── JahidGittu.GitMultiverse.installer.yaml
+└── JahidGittu.GitMultiverse.locale.en-US.yaml
+```
+
+### Validate Locally on Windows
+
+```powershell
+winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\2.5.6
+```
+
+### Submit to Microsoft WinGet (`microsoft/winget-pkgs`)
+
+1. Fork [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) on GitHub (or use `wingetcreate`).
+2. Copy `packaging/winget/manifests/j/JahidGittu/GitMultiverse/2.5.6/` into `manifests/j/JahidGittu/GitMultiverse/2.5.6/` in your fork.
+3. Open a Pull Request titled `New package: JahidGittu.GitMultiverse version 2.5.6`.
+4. Microsoft's automated validation pipeline verifies the SHA-256 hashes, VirusTotal/SmartScreen scan, and portable command shim (`gitm`), then merges it into the global Windows Package Manager catalog.
+5. For future releases, automate WinGet PRs via [`vedantmgoyal9/winget-releaser`](https://github.com/vedantmgoyal9/winget-releaser) inside `.github/workflows/release.yml`.
+
+---
+
+## Additional Distribution Ecosystems
+
+| Channel | Best For | Requirements / Notes |
+| :-- | :-- | :-- |
+| **Microsoft Store (MSIX)** | Non-CLI Windows Desktop Workbench users | Requires a Microsoft Partner Center developer account (one-time fee) + MSIX packaging (`makeappx`) of `GitMultiverse.exe`. Optional until desktop traction grows; **WinGet** already covers Windows native distribution for free. |
+| **Chocolatey** | Windows IT & enterprise teams | Free community package (`choco install gitmultiverse`) wrapping the portable zip + SHA-256 checksum. |
+| **Arch Linux AUR (`gitmultiverse-bin`)** | Arch / Manjaro / EndeavourOS developers | Free `PKGBUILD` pointing directly to `GitMultiverse-Linux-amd64-<ver>.tar.gz` and verifying SHA-256. |
+| **GitHub Container Registry (`ghcr.io`)** | CI pipelines & ephemeral devcontainers | Already configured in `.goreleaser.yml` (`ghcr.io/jahidgittu/gitm:<ver>`); remove `--skip=docker` in `.github/workflows/release.yml` when ready to publish container images. |
+| **GitHub Marketplace Action** | Team PR commit-identity enforcement | `action/action.yml` is already in this repository (`JahidGittu/Git-Multiverse/action@main`) and can be listed on GitHub Marketplace. |
+| **Nix / `nixpkgs`** | NixOS & reproducible dev shells | Submit a standard `buildGoModule` derivation pointing to `cmd/gitm`. |
+
+---
+
+## Maintainer Setup (Homebrew & Scoop Auto-Publish)
+
+GoReleaser updates `JahidGittu/homebrew-tap` (`gitmultiverse.rb`) and `JahidGittu/scoop-bucket` (`gitmultiverse.json`) automatically whenever a `v*` tag is pushed, provided the repository secret `TAP_GITHUB_TOKEN` (PAT with write access to both tap repositories) is configured under **Settings → Secrets and variables → Actions**.

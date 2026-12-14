@@ -76,56 +76,56 @@ const previewState = (() => {
   const now = new Date().toISOString();
   const accounts: Account[] = [
     {
-      id: 'acc-jahid',
+      id: 'acc-personal',
       user_id: 'user-guest',
-      name: 'JahidGittu',
-      display_name: 'Jahid Hossen',
-      email: 'jahid.hossen.me@gmail.com',
-      username: 'JahidGittu',
+      name: 'alex-personal',
+      display_name: 'Alex Rivera',
+      email: 'alex@personal.dev',
+      username: 'alex-dev',
       provider: 'github',
       account_type: 'personal',
-      ssh_key_id: 'key-jahid',
+      ssh_key_id: 'key-personal',
       gpg_key_id: '',
       has_token: true,
       ssh_ready: true,
-      ssh_key_name: 'id_ed25519_jahid',
-      auth_summary: 'Token + SSH (id_ed25519_jahid)',
+      ssh_key_name: 'id_ed25519_personal',
+      auth_summary: 'Token + SSH (id_ed25519_personal)',
       is_active: true,
       is_default: true,
-      settings: { displayName: 'Jahid Hossen' },
+      settings: { displayName: 'Alex Rivera' },
       last_used: now,
       created_at: now,
       updated_at: now,
     },
     {
-      id: 'acc-pttabd',
+      id: 'acc-work',
       user_id: 'user-guest',
-      name: 'github-PTTABD',
-      display_name: 'Jahid Hossen (PTTABD)',
-      email: 'jahid.hossen.me@gmail.com',
-      username: 'JahidGittu',
+      name: 'acme-work',
+      display_name: 'Alex Rivera (Acme)',
+      email: 'alex@acme-corp.dev',
+      username: 'alex-acme',
       provider: 'github',
       account_type: 'work',
-      ssh_key_id: 'key-jahid',
+      ssh_key_id: 'key-personal',
       ssh_ready: true,
-      ssh_key_name: 'id_ed25519_jahid',
-      auth_summary: 'Token + SSH (id_ed25519_jahid)',
+      ssh_key_name: 'id_ed25519_personal',
+      auth_summary: 'Token + SSH (id_ed25519_personal)',
       gpg_key_id: '',
       has_token: true,
       is_active: true,
       is_default: false,
-      settings: { organization: 'PTTABD' },
+      settings: { organization: 'acme-corp' },
       last_used: now,
       created_at: now,
       updated_at: now,
     },
     {
-      id: 'acc-codegittu',
+      id: 'acc-client',
       user_id: 'user-guest',
-      name: 'codegittu',
-      display_name: 'Code Gittu',
-      email: 'codegittu@users.noreply.github.com',
-      username: 'codegittu',
+      name: 'client-org',
+      display_name: 'Client Workspace',
+      email: 'alex@client-org.dev',
+      username: 'alex-client',
       provider: 'github',
       account_type: 'shared',
       ssh_key_id: null,
@@ -144,11 +144,11 @@ const previewState = (() => {
 
   const sshKeys: SSHKey[] = [
     {
-      id: 'key-jahid',
+      id: 'key-personal',
       user_id: 'user-guest',
-      name: 'id_ed25519_jahid',
-      public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJahidMultiversePreviewKey jahid.hossen.me@gmail.com',
-      fingerprint: 'SHA256:JahidMultiversePreviewFingerprint01',
+      name: 'id_ed25519_personal',
+      public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewExampleKeyNotReal0001 alex@personal.dev',
+      fingerprint: 'SHA256:GitMultiversePreviewFingerprint01',
       key_type: 'ed25519',
       passphrase_encrypted: false,
       last_used: now,
@@ -158,10 +158,10 @@ const previewState = (() => {
 
   const patterns: Pattern[] = [
     {
-      id: 'pat-pttabd',
-      account_id: 'acc-pttabd',
+      id: 'pat-acme',
+      account_id: 'acc-work',
       pattern_type: 'org',
-      pattern: 'pttabd',
+      pattern: 'acme-corp',
       priority: 9,
       is_enabled: true,
       is_system: false,
@@ -169,10 +169,10 @@ const previewState = (() => {
       updated_at: now,
     },
     {
-      id: 'pat-jahid',
-      account_id: 'acc-jahid',
+      id: 'pat-personal',
+      account_id: 'acc-personal',
       pattern_type: 'org',
-      pattern: 'jahidgittu',
+      pattern: 'alex-dev',
       priority: 8,
       is_enabled: true,
       is_system: false,
@@ -183,18 +183,18 @@ const previewState = (() => {
 
   const rules: DirectoryRule[] = [
     {
-      directory: 'C:/Users/USAMA/Desktop/Learn Web Dev/',
-      accountName: 'JahidGittu',
-      email: 'jahid.hossen.me@gmail.com',
-      profilePath: 'C:/Users/USAMA/.gitconfig-jahid',
+      directory: 'C:/Users/dev/Projects/Personal/',
+      accountName: 'alex-personal',
+      email: 'alex@personal.dev',
+      profilePath: 'C:/Users/dev/.gitconfig-personal',
       exists: true,
     },
   ];
 
   const repos: RepoScanResult[] = [
     {
-      path: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
-      remoteUrl: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
+      path: 'C:\\Users\\dev\\Projects\\ClientSite\\images',
+      remoteUrl: 'https://github.com/acme-corp/marketing-grid-site.git',
       userName: 'Your Name',
       userEmail: 'your.email@example.com',
       accountName: '',
@@ -211,12 +211,12 @@ const previewState = (() => {
       unpushedMismatchCount: 1,
     },
     {
-      path: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
-      remoteUrl: 'git@github.com-personal:JahidGittu/Git-Multiverse.git',
-      userName: 'JahidGittu',
-      userEmail: 'jahid.hossen.me@gmail.com',
-      accountName: 'JahidGittu',
-      namespace: 'gitmultiverse:JahidGittu',
+      path: 'C:\\Users\\dev\\Projects\\Git-Multiverse',
+      remoteUrl: 'git@github.com-personal:alex-dev/Git-Multiverse.git',
+      userName: 'alex-personal',
+      userEmail: 'alex@personal.dev',
+      accountName: 'alex-personal',
+      namespace: 'gitmultiverse:alex-personal',
       status: 'ok',
       hasIssue: false,
       branch: 'main',
@@ -228,8 +228,8 @@ const previewState = (() => {
   ];
 
   const workingTreeByRepo: Record<string, WorkingTreeStatus> = {
-    'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse': {
-      repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
+    'C:\\Users\\dev\\Projects\\Git-Multiverse': {
+      repoPath: 'C:\\Users\\dev\\Projects\\Git-Multiverse',
       currentBranch: 'main',
       upstream: 'origin/main',
       aheadCount: 1,
@@ -262,8 +262,8 @@ const previewState = (() => {
       clean: false,
       canUndoCommit: true,
     },
-    'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images': {
-      repoPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+    'C:\\Users\\dev\\Projects\\ClientSite\\images': {
+      repoPath: 'C:\\Users\\dev\\Projects\\ClientSite\\images',
       currentBranch: 'main',
       upstream: 'origin/main',
       aheadCount: 2,
@@ -299,46 +299,46 @@ const previewState = (() => {
   };
 
   const inspectionByRepo: Record<string, RepoConfigInspection> = {
-    'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images': {
-      repoPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
+    'C:\\Users\\dev\\Projects\\ClientSite\\images': {
+      repoPath: 'C:\\Users\\dev\\Projects\\ClientSite\\images',
       isGitRepo: true,
       wrongFolder: {
         detected: true,
-        currentRepoRoot: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images',
-        suggestedParent: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive',
-        reason: "Repository was initialized inside asset folder 'images/', while parent 'Responsive/' contains project files and has no .git.",
+        currentRepoRoot: 'C:\\Users\\dev\\Projects\\ClientSite\\images',
+        suggestedParent: 'C:\\Users\\dev\\Projects\\ClientSite',
+        reason: "Repository was initialized inside asset folder 'images/', while parent 'ClientSite/' contains project files and has no .git.",
       },
       effectiveName: 'Your Name',
       effectiveEmail: 'your.email@example.com',
       effectiveNamespace: '',
       effectiveCredUsername: '',
       activeAccount: '',
-      matchedAccount: 'github-PTTABD',
+      matchedAccount: 'acme-work',
       waterfall: [
         { key: 'user.name', value: 'Your Name', scope: 'local', origin: '.git/config' },
         { key: 'user.email', value: 'your.email@example.com', scope: 'local', origin: '.git/config' },
-        { key: 'remote.origin.url', value: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git', scope: 'local', origin: '.git/config' },
-        { key: 'user.name', value: 'JahidGittu', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig', overriddenBy: 'local (Your Name)' },
-        { key: 'user.email', value: 'jahid.hossen.me@gmail.com', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig', overriddenBy: 'local (your.email@example.com)' },
-        { key: 'url.git@github.com-personal:JahidGittu/.insteadof', value: 'https://github.com/JahidGittu/', scope: 'global', origin: 'C:/Users/USAMA/.gitconfig' },
+        { key: 'remote.origin.url', value: 'https://github.com/acme-corp/marketing-grid-site.git', scope: 'local', origin: '.git/config' },
+        { key: 'user.name', value: 'Alex Rivera', scope: 'global', origin: 'C:/Users/dev/.gitconfig', overriddenBy: 'local (Your Name)' },
+        { key: 'user.email', value: 'alex@personal.dev', scope: 'global', origin: 'C:/Users/dev/.gitconfig', overriddenBy: 'local (your.email@example.com)' },
+        { key: 'url.git@github.com-personal:alex-dev/.insteadof', value: 'https://github.com/alex-dev/', scope: 'global', origin: 'C:/Users/dev/.gitconfig' },
       ],
       remotes: [
         {
           name: 'origin',
-          url: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
+          url: 'https://github.com/acme-corp/marketing-grid-site.git',
           protocol: 'https',
           host: 'github.com',
-          owner: 'PTTABD',
-          repo: 'Module-7-part---4-Grid-Responsive-Practice-Resources',
-          expectedAccount: 'github-PTTABD',
-          expectedEmail: 'jahid.hossen.me@gmail.com',
+          owner: 'acme-corp',
+          repo: 'marketing-grid-site',
+          expectedAccount: 'acme-work',
+          expectedEmail: 'alex@acme-corp.dev',
           authMechanism: 'windows-gcm',
-          conflictingRule: "Global rule 'https://github.com/JahidGittu/' -> 'git@github.com-personal:JahidGittu/' does not match 'PTTABD/...', falling back to cached HTTPS credentials",
+          conflictingRule: "Global rule 'https://github.com/alex-dev/' -> 'git@github.com-personal:alex-dev/' does not match 'acme-corp/...', falling back to cached HTTPS credentials",
         },
       ],
       credentialHelpers: ['manager'],
       useHttpPath: false,
-      osCachedCredentials: ['git:https://github.com (codegittu)'],
+      osCachedCredentials: ['git:https://github.com (alex-client)'],
       hooksInstalled: false,
       globalHookInstalled: false,
       issues: [
@@ -356,51 +356,51 @@ const previewState = (() => {
           id: 'insteadof-bypass-origin',
           severity: 'warning',
           title: 'Org URL bypasses personal insteadOf SSH rewrite',
-          rootCause: "Org repository 'PTTABD/...' misses your JahidGittu insteadOf rewrite and hits cached Windows Credential Manager (codegittu -> 403).",
-          explanation: 'Enable !gitm credential helper with useHttpPath=true so HTTPS pushes use github-PTTABD / JahidGittu tokens cleanly.',
+          rootCause: "Org repository 'acme-corp/...' misses your personal insteadOf rewrite and hits cached Windows Credential Manager (alex-client -> 403).",
+          explanation: 'Enable !gitm credential helper with useHttpPath=true so HTTPS pushes use acme-work tokens cleanly.',
           fixId: 'bind-account-https',
-          fixLabel: 'Bind repo to JahidGittu & enable !gitm credential',
-          fixCommand: 'gitm switch JahidGittu && git config --global credential.helper "!gitm credential"',
-          params: { account: 'JahidGittu', clearCached: 'true' },
+          fixLabel: 'Bind repo to acme-work & enable !gitm credential',
+          fixCommand: 'gitm switch acme-work && git config --global credential.helper "!gitm credential"',
+          params: { account: 'acme-work', clearCached: 'true' },
         },
         {
           id: 'wrong-folder-init',
           severity: 'warning',
           title: 'Git initialized inside a subfolder (images)',
-          rootCause: "Repository initialized inside 'images/' while parent 'Responsive/' lacks .git.",
+          rootCause: "Repository initialized inside 'images/' while parent 'ClientSite/' lacks .git.",
           explanation: "Only files inside images/ are tracked; parent HTML/CSS files are excluded.",
           fixId: 'move-repo-up',
-          fixLabel: 'Move .git up to parent folder (Responsive)',
-          fixCommand: 'gitm repo move-up --path "C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images"',
+          fixLabel: 'Move .git up to parent folder (ClientSite)',
+          fixCommand: 'gitm repo move-up --path "C:\\Users\\dev\\Projects\\ClientSite\\images"',
         },
       ],
     },
-    'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse': {
-      repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\My Projects\\Git-Multiverse',
+    'C:\\Users\\dev\\Projects\\Git-Multiverse': {
+      repoPath: 'C:\\Users\\dev\\Projects\\Git-Multiverse',
       isGitRepo: true,
       wrongFolder: { detected: false },
-      effectiveName: 'Jahid Hossen',
-      effectiveEmail: 'jahid.hossen.me@gmail.com',
-      effectiveNamespace: 'gitmultiverse:JahidGittu',
-      effectiveCredUsername: 'JahidGittu',
-      activeAccount: 'JahidGittu',
-      matchedAccount: 'JahidGittu',
+      effectiveName: 'Alex Rivera',
+      effectiveEmail: 'alex@personal.dev',
+      effectiveNamespace: 'gitmultiverse:alex-personal',
+      effectiveCredUsername: 'alex-dev',
+      activeAccount: 'alex-personal',
+      matchedAccount: 'alex-personal',
       waterfall: [
-        { key: 'user.name', value: 'Jahid Hossen', scope: 'local', origin: '.git/config' },
-        { key: 'user.email', value: 'jahid.hossen.me@gmail.com', scope: 'local', origin: '.git/config' },
-        { key: 'credential.namespace', value: 'gitmultiverse:JahidGittu', scope: 'local', origin: '.git/config' },
+        { key: 'user.name', value: 'Alex Rivera', scope: 'local', origin: '.git/config' },
+        { key: 'user.email', value: 'alex@personal.dev', scope: 'local', origin: '.git/config' },
+        { key: 'credential.namespace', value: 'gitmultiverse:alex-personal', scope: 'local', origin: '.git/config' },
         { key: 'credential.helper', value: '!gitm credential', scope: 'global', origin: '~/.gitconfig' },
       ],
       remotes: [
         {
           name: 'origin',
-          url: 'git@github.com-personal:JahidGittu/Git-Multiverse.git',
+          url: 'git@github.com-personal:alex-dev/Git-Multiverse.git',
           protocol: 'ssh',
           host: 'github.com-personal',
-          owner: 'JahidGittu',
+          owner: 'alex-dev',
           repo: 'Git-Multiverse',
-          expectedAccount: 'JahidGittu',
-          expectedEmail: 'jahid.hossen.me@gmail.com',
+          expectedAccount: 'alex-personal',
+          expectedEmail: 'alex@personal.dev',
           authMechanism: 'ssh-identities-only',
         },
       ],
@@ -427,7 +427,7 @@ let previewInstallStep = 0;
 let previewUninstallStep = 0;
 
 async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
-  const defaultPath = 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive\\images';
+  const defaultPath = 'C:\\Users\\dev\\Projects\\ClientSite\\images';
   switch (method) {
     case 'WindowMinimize':
     case 'WindowToggleMaximize':
@@ -436,11 +436,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'WindowIsMaximized':
       return false as T;
     case 'SelectDirectory':
-      return 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive' as T;
+      return 'C:\\Users\\dev\\Projects\\ClientSite' as T;
     case 'SelectFile':
-      return 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
+      return 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
     case 'SaveFileDialog':
-      return 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
+      return 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse-backup.json' as T;
     case 'OpenExternalURL':
       window.open(String(args[0] || 'https://github.com'), '_blank', 'noopener');
       return undefined as T;
@@ -460,7 +460,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return '' as T;
     case 'GetAuthPickerContext':
       return {
-        repoPath: 'C:\\Users\\USAMA\\Desktop\\_Projects\\Git-Multiverse',
+        repoPath: 'C:\\Users\\dev\\Projects\\Git-Multiverse',
         host: 'github.com',
       } satisfies AuthPickerContext as T;
     case 'SubmitAuthPickerSelection':
@@ -498,7 +498,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } satisfies RescueFixResult as T;
     }
     case 'GetDefaultInstallDir':
-      return 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse' as T;
+      return 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse' as T;
     case 'DiscoverSetupAccounts':
       return [...previewState.accounts] as T;
     case 'RunInstallation':
@@ -521,8 +521,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return true as T;
     case 'GetUninstallSummary':
       return {
-        installDir: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
-        configDir: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
+        installDir: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
+        configDir: 'C:\\Users\\dev\\.config\\gitmultiverse',
       } satisfies UninstallSummary as T;
     case 'RunUninstallation':
       previewUninstallStep = 0;
@@ -568,11 +568,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         recentClones: [
           {
             id: 'cl-1',
-            url: 'https://github.com/PTTABD/Module-7-part---4-Grid-Responsive-Practice-Resources.git',
-            repositoryName: 'Module-7-part---4-Grid-Responsive-Practice-Resources',
+            url: 'https://github.com/acme-corp/marketing-grid-site.git',
+            repositoryName: 'marketing-grid-site',
             provider: 'github',
-            accountName: 'github-PTTABD',
-            localPath: 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive',
+            accountName: 'acme-work',
+            localPath: 'C:\\Users\\dev\\Projects\\ClientSite',
             confidence: 0.94,
             createdAt: new Date().toISOString(),
           },
@@ -611,12 +611,12 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
             id: 'error-403-preview',
             severity: 'critical',
             title: 'HTTP 403 Push Denied: Authenticated as wrong cached account',
-            rootCause: 'Git used Windows Credential Manager (codegittu) instead of your bound GitMultiverse token.',
-            explanation: 'Commit author config does not control HTTP transport credentials. Bind JahidGittu and enable !gitm credential.',
+            rootCause: 'Git used Windows Credential Manager (alex-client) instead of your bound GitMultiverse token.',
+            explanation: 'Commit author config does not control HTTP transport credentials. Bind alex-personal and enable !gitm credential.',
             fixId: 'bind-account-https',
-            fixLabel: 'Bind JahidGittu + enable !gitm credential + clear cached login',
-            fixCommand: 'gitm switch JahidGittu --scope local',
-            params: { account: 'JahidGittu', clearCached: 'true' },
+            fixLabel: 'Bind alex-personal + enable !gitm credential + clear cached login',
+            fixCommand: 'gitm switch alex-personal --scope local',
+            params: { account: 'alex-personal', clearCached: 'true' },
           },
           ...base.issues.filter((i) => i.id !== 'error-403-preview'),
         ];
@@ -628,15 +628,15 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       const fixID = String(args[1] || '');
       const insp = previewState.inspectionByRepo[rp] || previewState.inspectionByRepo[defaultPath];
       if (fixID === 'unset-local-identity') {
-        insp.effectiveName = 'JahidGittu';
-        insp.effectiveEmail = 'jahid.hossen.me@gmail.com';
+        insp.effectiveName = 'Alex Rivera';
+        insp.effectiveEmail = 'alex@personal.dev';
         insp.waterfall = insp.waterfall.filter((w) => !(w.scope === 'local' && (w.key === 'user.name' || w.key === 'user.email')));
         insp.issues = insp.issues.filter((i) => i.id !== 'local-placeholder-override');
       } else if (fixID === 'bind-account-https' || fixID === 'enable-gitm-credential') {
         insp.credentialHelpers = ['!gitm credential'];
         insp.useHttpPath = true;
-        insp.effectiveNamespace = 'gitmultiverse:JahidGittu';
-        insp.activeAccount = 'JahidGittu';
+        insp.effectiveNamespace = 'gitmultiverse:alex-personal';
+        insp.activeAccount = 'alex-personal';
         insp.osCachedCredentials = [];
         insp.remotes.forEach((r) => {
           if (r.protocol === 'https') {
@@ -648,13 +648,13 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } else if (fixID === 'switch-remote-ssh') {
         insp.remotes.forEach((r) => {
           r.protocol = 'ssh';
-          r.url = `git@github.com-jahidgittu:${r.owner}/${r.repo}.git`;
+          r.url = `git@github.com-personal:${r.owner}/${r.repo}.git`;
           r.authMechanism = 'ssh-identities-only';
           r.conflictingRule = '';
         });
         insp.issues = insp.issues.filter((i) => !i.id.includes('403') && !i.id.includes('insteadof'));
       } else if (fixID === 'move-repo-up') {
-        const parent = insp.wrongFolder.suggestedParent || 'C:\\Users\\USAMA\\Desktop\\Practice\\Responsive';
+        const parent = insp.wrongFolder.suggestedParent || 'C:\\Users\\dev\\Projects\\ClientSite';
         insp.wrongFolder = { detected: false };
         insp.repoPath = parent;
         insp.issues = insp.issues.filter((i) => i.id !== 'wrong-folder-init');
@@ -812,7 +812,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         directory: dir,
         accountName: acc.name,
         email: acc.email,
-        profilePath: `C:/Users/USAMA/.config/gitmultiverse/profiles/${acc.name}.gitconfig`,
+        profilePath: `C:/Users/dev/.config/gitmultiverse/profiles/${acc.name}.gitconfig`,
       });
       return undefined as T;
     }
@@ -826,8 +826,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return [...previewState.repos] as T;
     case 'DetectAccount': {
       const url = String(args[0] || '');
-      const matched = url.toLowerCase().includes('pttabd') ? previewState.accounts[1] : previewState.accounts[0];
-      return { account: matched, pattern: url.toLowerCase().includes('pttabd') ? 'org: pttabd' : 'org: jahidgittu', confidence: 0.94 } as T;
+      const matched = url.toLowerCase().includes('acme') ? previewState.accounts[1] : previewState.accounts[0];
+      return { account: matched, pattern: url.toLowerCase().includes('acme') ? 'org: acme-corp' : 'org: alex-dev', confidence: 0.94 } as T;
     }
     case 'RunDiagnostics':
       return [
@@ -844,10 +844,10 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           {
             hash: 'c7f41e82b12d01944b89103f1c4b68c0834a9120',
             shortHash: 'c7f41e8',
-            authorName: 'Jahid Hossen',
-            authorEmail: 'jahid.hossen.me@gmail.com',
-            committerName: 'Jahid Hossen',
-            committerEmail: 'jahid.hossen.me@gmail.com',
+            authorName: 'Alex Rivera',
+            authorEmail: 'alex@personal.dev',
+            committerName: 'Alex Rivera',
+            committerEmail: 'alex@personal.dev',
             subject: 'feat(v2.1): add multi-drive scan roots and live auth probe',
             date: new Date().toISOString(),
             isPushed: true,
@@ -880,8 +880,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           authorEmail: 'your.email@example.com',
           subject: 'Grid Responsive Practice Resources',
           isPushed: false,
-          expectedName: 'Jahid Hossen',
-          expectedEmail: 'jahid.hossen.me@gmail.com',
+          expectedName: 'Alex Rivera',
+          expectedEmail: 'alex@personal.dev',
         },
       ] as T;
     }
@@ -897,10 +897,10 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.5.1',
-        installPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse',
-        configPath: 'C:\\Users\\USAMA\\.config\\gitmultiverse',
-        databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
+        appVersion: '2.5.6',
+        installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
+        configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
+        databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
       } as T;
     case 'GetScanRoots': {
       try {
@@ -909,7 +909,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } catch {
         // ignore storage restrictions
       }
-      return ['C:\\Users\\USAMA\\Desktop\\_Projects', 'C:\\Users\\USAMA\\Desktop'] as T;
+      return ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'] as T;
     }
     case 'SetScanRoots': {
       try {
@@ -931,9 +931,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return {
         success: true,
         protocol: 'https',
-        remoteUrl: 'https://github.com/JahidGittu/demo-app.git',
-        accountUsed: previewState.accounts[0]?.name || 'JahidGittu',
-        identityEmail: previewState.accounts[0]?.email || 'jahid.hossen.me@gmail.com',
+        remoteUrl: 'https://github.com/alex-dev/demo-app.git',
+        accountUsed: previewState.accounts[0]?.name || 'alex-personal',
+        identityEmail: previewState.accounts[0]?.email || 'alex@personal.dev',
         durationMs: 218,
         message: 'Authentication succeeded (origin via HTTPS in 218 ms).',
       } satisfies RepoAuthTestResult as T;
@@ -957,9 +957,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.5.1 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.5.6 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.5.1',
+        appVersion: '2.5.6',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -970,8 +970,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '2.5.1',
-        latestVersion: '2.5.1',
+        currentVersion: '2.5.6',
+        latestVersion: '2.5.6',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -979,11 +979,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '2.1.0',
-        newVersion: '2.1.0',
-        installedPath: 'C:\\Users\\USAMA\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
+        oldVersion: '2.5.6',
+        newVersion: '2.5.6',
+        installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (2.1.0).',
+        message: 'Already on latest version (2.5.6).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -992,7 +992,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         minimizeToTray: false,
         theme: 'dark',
         cliPath: 'gitm',
-        databasePath: 'C:\\Users\\USAMA\\.config\\gitmultiverse\\gitmultiverse.db',
+        databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
         autoDetect: true,
       } as T;
     case 'GetWorkbenchState': {
@@ -1387,7 +1387,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           untrackedFiles: 2,
           createdAt: new Date().toISOString(),
         },
-        outPath: String(args[1] || 'C:\\Users\\USAMA\\Git-Multiverse.gmshelf'),
+        outPath: String(args[1] || 'C:\\Users\\dev\\Git-Multiverse.gmshelf'),
         sizeBytes: 18432,
       } satisfies ShelfExportResult as T;
     case 'ImportRepoShelfBundle':
