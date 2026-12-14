@@ -11,13 +11,105 @@
       padding: 0;
       height: 100%;
       overflow: hidden;
-      background: #0B0E14;
-      color: #E6EDF3;
+      background: #21252D;
+      color: #E2E8F0;
+      font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    }
+    html[data-theme='light'],
+    html[data-theme='light'] body,
+    html[data-theme='light'] #root {
+      background: #EFF2F7;
+      color: #0F172A;
+    }
+    .gm-boot-splash {
+      height: 100%;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      user-select: none;
+    }
+    .gm-boot-brand {
+      margin-top: 18px;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .gm-boot-sub {
+      margin-top: 6px;
+      font-size: 11px;
+      opacity: 0.72;
+    }
+    .gm-boot-bar {
+      margin-top: 22px;
+      width: 220px;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(136, 152, 178, 0.25);
+      overflow: hidden;
+      position: relative;
+    }
+    .gm-boot-bar::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 42%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #387AE8, #7CC2FF);
+      animation: gmBootSlide 1.1s ease-in-out infinite;
+    }
+    @keyframes gmBootSlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(250%); }
     }
   </style>
+  <script>
+    try {
+      var savedTheme = localStorage.getItem('gitm_theme');
+      if (savedTheme === 'light' || (window.innerWidth <= 700 && window.innerHeight <= 520)) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      } else {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    } catch (e) {}
+  </script>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div id="gm-preboot" class="gm-boot-splash" style="display:none">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="64" height="64" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="pre-bg" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#1E242D"/>
+            <stop offset="100%" stop-color="#0D1117"/>
+          </linearGradient>
+          <linearGradient id="pre-blue" x1="338" y1="268" x2="338" y2="372" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#7CC2FF"/>
+            <stop offset="100%" stop-color="#388BFD"/>
+          </linearGradient>
+        </defs>
+        <circle cx="256" cy="256" r="236" fill="url(#pre-bg)" stroke="#E6EDF3" stroke-opacity="0.22" stroke-width="6"/>
+        <path d="M397 275.5H442A187 187 0 1 1 390.5 126" stroke="#C2D6F0" stroke-opacity="0.64" stroke-width="22.5" stroke-linecap="round"/>
+        <path d="M174 179V340.5M174 210Q174 271.5 256 271.5Q338 271.5 338 210V179" stroke="#F7FAFF" stroke-width="37" stroke-linecap="round"/>
+        <circle cx="174" cy="179" r="31.2" fill="#F7FAFF"/>
+        <circle cx="338" cy="179" r="31.2" fill="#F7FAFF"/>
+        <circle cx="174" cy="340.5" r="29.6" fill="#F7FAFF"/>
+        <path d="M338 271.5V340.5" stroke="url(#pre-blue)" stroke-width="37" stroke-linecap="round"/>
+        <circle cx="338" cy="340.5" r="29.6" fill="url(#pre-blue)"/>
+      </svg>
+      <div class="gm-boot-brand">GitMultiverse</div>
+      <div class="gm-boot-sub">Initializing workspace...</div>
+      <div class="gm-boot-bar"></div>
+    </div>
+    <script>
+      if (window.innerWidth > 700 || window.innerHeight > 520) {
+        var el = document.getElementById('gm-preboot');
+        if (el) el.style.display = 'flex';
+      }
+    </script>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -91,6 +91,13 @@ export default function OverviewView({
 }: OverviewViewProps) {
   const { toast } = useToast();
   const [queueFilter, setQueueFilter] = useState<'active' | 'warn' | 'all'>('active');
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+  }, [accountFilter, queueFilter]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineAcctChoice, setInlineAcctChoice] = useState<Record<string, string>>({});
   const [copiedPath, setCopiedPath] = useState<string>('');
@@ -374,9 +381,9 @@ export default function OverviewView({
   const hasMixedProviders = new Set(accounts.map((a) => a.provider)).size > 1;
 
   return (
-    <div className="px-6 py-5 max-w-6xl mx-auto space-y-5">
+    <div className="h-full min-h-[540px] px-6 py-5 max-w-6xl mx-auto flex flex-col gap-4">
       {/* Compact Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-app-border">
+      <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-app-border">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-lg font-semibold text-app-text tracking-tight">Overview</h1>
@@ -428,7 +435,7 @@ export default function OverviewView({
       {/* Single Ranked Next-Step Banner */}
       {nextAction && (
         <div
-          className={`surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          className={`shrink-0 surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             nextAction.tone === 'warn' ? 'border-app-warn/40' : 'border-app-accent/35'
           }`}
         >
@@ -457,7 +464,7 @@ export default function OverviewView({
 
       {/* Compact Account Filter Strip (zero KPI bloat or duplicated cards) */}
       {accounts.length > 0 && (
-        <div className="surface p-3.5 space-y-2.5">
+        <div className="shrink-0 surface p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-app-text flex items-center gap-2">
               <UserCheck className="w-3.5 h-3.5 text-app-accent-soft" />
@@ -537,7 +544,7 @@ export default function OverviewView({
 
       {/* Auto-Synced Work Waiting From Other Devices */}
       {remoteDeviceSnapshots.length > 0 && onOpenDeviceShelf && (
-        <div className="surface p-3.5 border-l-2 border-l-app-accent flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="shrink-0 surface p-3.5 border-l-2 border-l-app-accent flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <div className="text-xs font-semibold text-app-text flex items-center gap-2 flex-wrap">
               <Laptop className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
@@ -560,9 +567,9 @@ export default function OverviewView({
         </div>
       )}
 
-      {/* Projects Cockpit Queue (Single Page Scroll) */}
-      <div className="surface overflow-hidden">
-        <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
+      {/* Projects Cockpit Queue (Sticky Header + Internal Scrollable List) */}
+      <div className="surface flex-1 min-h-[240px] flex flex-col overflow-hidden">
+        <div className="shrink-0 px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 flex-wrap">
             <span className="text-xs font-semibold text-app-text">
               {selectedAccountObj ? `${selectedAccountObj.name} Projects` : 'Your Projects'} ({scopedRepos.length})
@@ -617,7 +624,11 @@ export default function OverviewView({
           </div>
         </div>
 
-        <div className="divide-y divide-app-border">
+        <div
+          ref={listScrollRef}
+          data-testid="overview-project-list"
+          className="flex-1 min-h-0 overflow-y-auto divide-y divide-app-border"
+        >
           {visibleRepos.length === 0 ? (
             <div className="p-6 text-center space-y-2.5">
               <FolderGit2 className="w-6 h-6 text-app-dim mx-auto" />

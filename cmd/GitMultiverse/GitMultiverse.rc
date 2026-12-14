@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "GitMultiverse Team"
             VALUE "FileDescription", "GitMultiverse - Multi-Account Git Workbench"
-            VALUE "FileVersion", "2.6.0.0"
+            VALUE "FileVersion", "2.6.1.0"
             VALUE "InternalName", "GitMultiverse"
             VALUE "LegalCopyright", "Copyright (c) 2026 GitMultiverse Team"
             VALUE "OriginalFilename", "GitMultiverse.exe"
             VALUE "ProductName", "GitMultiverse"
-            VALUE "ProductVersion", "2.6.0.0"
+            VALUE "ProductVersion", "2.6.1.0"
         END
     END
     BLOCK "VarFileInfo"

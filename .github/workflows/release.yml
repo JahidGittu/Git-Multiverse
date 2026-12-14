@@ -127,6 +127,7 @@ jobs:
   publish-checksums:
     runs-on: ubuntu-latest
     needs: [goreleaser, desktop-unix, windows-installer]
+    if: ${{ always() && !cancelled() && needs.goreleaser.result == 'success' && needs.windows-installer.result == 'success' }}
     steps:
       - name: Consolidate SHA-256 checksums across all release assets
         env:

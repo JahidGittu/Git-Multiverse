@@ -186,6 +186,9 @@ func TestT1_StatefulPEMRedactionAndNoExternalLLMOnSecret(t *testing.T) {
 	}
 
 	// Verify SuggestCommitMessage does NOT contact a non-local BYOK URL when a secret is staged.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	repo := filepath.Join(t.TempDir(), "secret-suggest")
 	tRegInitRepo(t, repo)
 	_ = os.WriteFile(filepath.Join(repo, "leak.go"), []byte("package main\nconst t = \"ghp_"+strings.Repeat("Q", 36)+"\"\n"), 0644)

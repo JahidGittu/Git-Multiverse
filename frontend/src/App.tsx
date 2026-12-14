@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { ToastProvider, useToast } from './components/Toast';
 import BrandMark from './components/BrandMark';
+import SplashOverlay from './components/SplashOverlay';
 import CommandPalette, { type CommandItem } from './components/CommandPalette';
 import ActivityDrawer from './components/ActivityDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -184,7 +185,18 @@ function BootShell() {
   }, []);
 
   if (bootMode === null || (bootMode === 'workbench' && initialState === null)) {
-    return <div className="h-screen w-screen bg-app-chrome" />;
+    const isCompactPopup =
+      typeof window !== 'undefined' && window.innerWidth <= 700 && window.innerHeight <= 520;
+    if (isCompactPopup) {
+      return <div className="h-screen w-screen bg-app-chrome" />;
+    }
+    return (
+      <SplashOverlay
+        visible
+        stageText={bootMode === 'workbench' ? 'Restoring workspace layout...' : 'Initializing workspace...'}
+        progress={bootMode === 'workbench' ? 38 : 22}
+      />
+    );
   }
   if (bootMode === 'installer') {
     return (
@@ -288,10 +300,31 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [inspecting, setInspecting] = useState(false);
   const [logs, setLogs] = useState<OutputLogEntry[]>([]);
   const [focusRootsSection, setFocusRootsSection] = useState(false);
+  const [bootPhase, setBootPhase] = useState<'core' | 'repos' | 'done'>('core');
+  const [splashMounted, setSplashMounted] = useState(
+    () => !(typeof window !== 'undefined' && window.innerWidth <= 700 && window.innerHeight <= 520)
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('gitm_theme', theme);
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
   }, [theme]);
+
+  useEffect(() => {
+    if (bootPhase !== 'done') return;
+    const timer = window.setTimeout(() => setSplashMounted(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [bootPhase]);
+
+  useEffect(() => {
+    if (bootPhase === 'done') return;
+    const timer = window.setTimeout(() => setBootPhase('done'), 2200);
+    return () => window.clearTimeout(timer);
+  }, [bootPhase]);
 
   useEffect(() => {
     document.documentElement.style.zoom = String(zoomLevel);
@@ -373,7 +406,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       addLog(label, String(err), 'err');
       return null;
     };
-    const [st, accs, keys, pats, rls, hist, auds, needInstall, ghSnaps] = await Promise.all([
+    const [st, accs, keys, pats, rls, hist, auds, needInstall] = await Promise.all([
       getDashboardStats().catch(logErr('stats')),
       getAccounts().catch(logErr('accounts')),
       getSSHKeys().catch(logErr('ssh')),
@@ -382,7 +415,6 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       getCloneHistory().catch(logErr('history')),
       getAuditLogs().catch(logErr('audit')),
       shouldShowInstaller().catch(() => false),
-      listGitHubVaultSnapshots().catch(() => []),
     ]);
     if (st) setStats(st);
     if (Array.isArray(accs)) setAccounts(accs);
@@ -391,8 +423,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     if (Array.isArray(rls)) setRules(rls);
     if (Array.isArray(hist)) setHistory(hist);
     if (Array.isArray(auds)) setAudits(auds);
-    if (Array.isArray(ghSnaps)) setVaultSnapshots(ghSnaps);
     setShowInstaller(Boolean(needInstall));
+
+    // Fetch remote GitHub vault snapshots asynchronously so initial splash & local DB refresh never stall on network latency.
+    void listGitHubVaultSnapshots()
+      .then((ghSnaps) => {
+        if (Array.isArray(ghSnaps)) setVaultSnapshots(ghSnaps);
+      })
+      .catch(() => {});
   }, [addLog]);
 
   const inspectRepo = useCallback(
@@ -447,30 +485,34 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   useEffect(() => {
     if (didInitRef.current) return;
     didInitRef.current = true;
-    refreshAll();
     (async () => {
-      const initRepo = await getInitialRepo().catch(() => '');
-      const target = initRepo || initialBootRepo;
-      if (initRepo) {
-        setPage('workspace');
-      }
       try {
-        if (target) {
-          const res = await inspectRepoConfig(target);
-          if (res && res.repoPath && res.isGitRepo) {
-            activeRepoRef.current = res.repoPath;
-            setInspection((p) => p || res);
-            setActiveRepoPath((p) => p || res.repoPath);
-          } else {
-            activeRepoRef.current = '';
-            setActiveRepoPath('');
-          }
+        await refreshAll();
+        setBootPhase((prev) => (prev === 'core' ? 'repos' : prev));
+        const initRepo = await getInitialRepo().catch(() => '');
+        const target = initRepo || initialBootRepo;
+        if (initRepo) {
+          setPage('workspace');
         }
-      } catch {
-        activeRepoRef.current = '';
-        setActiveRepoPath('');
+        try {
+          if (target) {
+            const res = await inspectRepoConfig(target);
+            if (res && res.repoPath && res.isGitRepo) {
+              activeRepoRef.current = res.repoPath;
+              setInspection((p) => p || res);
+              setActiveRepoPath((p) => p || res.repoPath);
+            } else {
+              activeRepoRef.current = '';
+              setActiveRepoPath('');
+            }
+          }
+        } catch {
+          activeRepoRef.current = '';
+          setActiveRepoPath('');
+        }
+        await scanRepos();
       } finally {
-        void scanRepos();
+        setBootPhase('done');
       }
     })();
   }, [initialBootRepo, refreshAll, scanRepos]);
@@ -1290,7 +1332,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
         {/* Primary Canvas + Docked Activity Log */}
         <div className="flex-1 flex flex-col min-w-0 bg-app-bg overflow-hidden">
-          <main ref={mainRef} className="flex-1 overflow-y-auto bg-app-bg">
+          <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto bg-app-bg">
             <ErrorBoundary resetKey={page} onResetHome={() => setPage('overview')}>
               {page === 'overview' && (
                 <OverviewView
@@ -1503,7 +1545,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.6.0</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.6.1</span>
         </div>
       </footer>
 
@@ -1645,6 +1687,19 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           </div>
         </div>
       </Modal>
+      {splashMounted && (
+        <SplashOverlay
+          visible={bootPhase !== 'done'}
+          stageText={
+            bootPhase === 'core'
+              ? 'Loading encrypted vault & Git accounts...'
+              : bootPhase === 'repos'
+                ? 'Scanning local repositories...'
+                : 'Workspace ready'
+          }
+          progress={bootPhase === 'core' ? 55 : bootPhase === 'repos' ? 84 : 100}
+        />
+      )}
     </div>
   );
 }

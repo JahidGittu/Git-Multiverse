@@ -443,7 +443,7 @@ func FetchBotProofShareURL(ctx context.Context, rawShareURL, expectedSPKIPin str
 		return nil, err
 	}
 	req.Header.Set("X-GitM-Reveal", revealToken)
-	req.Header.Set("User-Agent", "gitm-cli/2.6.0")
+	req.Header.Set("User-Agent", "gitm-cli/2.6.1")
 
 	resp, err := client.Do(req)
 	if err != nil {
