@@ -13,10 +13,55 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 )
+
+// DefaultGitHubOAuthClientID is GitMultiverse's public GitHub OAuth App Client ID for
+// RFC 8628 Device Flow (no client secret is required or embedded). Can be overridden via
+// GITM_GITHUB_CLIENT_ID or --client-id.
+const DefaultGitHubOAuthClientID = "Ov23lii1ntTCets1NpjO"
+
+// ResolveGitHubDeviceClientID returns the explicit override, GITM_GITHUB_CLIENT_ID env var,
+// or GitMultiverse's built-in public OAuth App Client ID.
+func ResolveGitHubDeviceClientID(override string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return s
+	}
+	if env := strings.TrimSpace(os.Getenv("GITM_GITHUB_CLIENT_ID")); env != "" {
+		return env
+	}
+	return DefaultGitHubOAuthClientID
+}
+
+// CopyTextToClipboard copies text to the OS clipboard on a best-effort basis without external dependencies.
+func CopyTextToClipboard(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = HiddenCmd("clip")
+	case "darwin":
+		cmd = HiddenCmd("pbcopy")
+	default:
+		if _, err := exec.LookPath("wl-copy"); err == nil {
+			cmd = HiddenCmd("wl-copy")
+		} else if _, err := exec.LookPath("xclip"); err == nil {
+			cmd = HiddenCmd("xclip", "-selection", "clipboard")
+		} else if _, err := exec.LookPath("xsel"); err == nil {
+			cmd = HiddenCmd("xsel", "--clipboard", "--input")
+		} else {
+			return false
+		}
+	}
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run() == nil
+}
 
 var oauthHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
@@ -263,8 +308,21 @@ func openBrowser(rawURL string) error {
 	}
 }
 
-// StartGitHubDeviceFlow initiates GitHub's OAuth 2.0 Device Authorization Grant (no client secret required).
+// StartGitHubDeviceFlow initiates GitHub's OAuth 2.0 Device Authorization Grant (no client secret required)
+// and launches the verification page in the default browser.
 func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeResponse, error) {
+	res, err := StartGitHubDeviceFlowCodeOnly(clientID, scopes)
+	if err != nil {
+		return nil, err
+	}
+	_ = openBrowser(res.VerificationURI)
+	return res, nil
+}
+
+// StartGitHubDeviceFlowCodeOnly initiates GitHub's OAuth 2.0 Device Authorization Grant without
+// immediately opening the browser so callers can print/copy the one-time code first.
+func StartGitHubDeviceFlowCodeOnly(clientID string, scopes []string) (*DeviceCodeResponse, error) {
+	clientID = ResolveGitHubDeviceClientID(clientID)
 	if clientID == "" {
 		return nil, fmt.Errorf("GitHub OAuth client_id is required for device flow")
 	}
@@ -287,9 +345,9 @@ func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeRespons
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("device flow start failed (%d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("device flow start failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var res DeviceCodeResponse
 	if err := json.Unmarshal(body, &res); err != nil {
@@ -301,12 +359,12 @@ func StartGitHubDeviceFlow(clientID string, scopes []string) (*DeviceCodeRespons
 	if res.ExpiresIn <= 0 {
 		res.ExpiresIn = 900
 	}
-	_ = openBrowser(res.VerificationURI)
 	return &res, nil
 }
 
 // PollGitHubDeviceToken polls GitHub until the user completes device code verification or it expires.
 func PollGitHubDeviceToken(ctx context.Context, clientID string, deviceResp *DeviceCodeResponse) (*OAuthToken, error) {
+	clientID = ResolveGitHubDeviceClientID(clientID)
 	if deviceResp == nil || deviceResp.DeviceCode == "" {
 		return nil, fmt.Errorf("invalid device code response")
 	}

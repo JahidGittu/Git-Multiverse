@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -23,42 +23,27 @@ const (
 	gitlabNewPATURL = "https://gitlab.com/-/user_settings/personal_access_tokens?name=GitMultiverse&scopes=read_user,write_repository"
 )
 
-// isGHCLIAvailableFn can be overridden in unit tests to verify both gh-present and no-gh UX paths.
-var isGHCLIAvailableFn = func() bool {
-	_, err := exec.LookPath("gh")
-	return err == nil
-}
-
-// isGHCLIAvailable reports whether GitHub CLI (`gh`) is installed on PATH.
-func isGHCLIAvailable() bool {
-	return isGHCLIAvailableFn()
-}
-
 type signInMethodEntry struct {
 	id    string
 	label string
 }
 
-// buildSignInMethodOptions builds the ordered sign-in choices for a given host hint and gh availability.
-func buildSignInMethodOptions(hintHost string, ghAvailable bool) []signInMethodEntry {
+// buildSignInMethodOptions builds standalone zero-dependency sign-in choices (requires only Git SCM, never gh CLI).
+func buildSignInMethodOptions(hintHost string) []signInMethodEntry {
 	lowHost := strings.ToLower(strings.TrimSpace(hintHost))
 	isGitLabHint := strings.Contains(lowHost, "gitlab")
 
 	var methods []signInMethodEntry
-	if ghAvailable && !isGitLabHint {
+	if !isGitLabHint {
 		methods = append(methods, signInMethodEntry{
-			id:    "gh-web",
-			label: "Sign in with Browser via GitHub CLI ('gh') — fastest, no manual token",
+			id:    "github-browser",
+			label: "Sign in with GitHub in Browser (recommended — instant, no extra CLI needed)",
 		})
 	}
 	methods = append(methods,
 		signInMethodEntry{
 			id:    "pat",
 			label: "Sign in with Personal Access Token (GitHub / GitLab — guided browser link)",
-		},
-		signInMethodEntry{
-			id:    "device",
-			label: "Sign in with GitHub Device Flow (OAuth App Client ID)",
 		},
 		signInMethodEntry{
 			id:    "import-local",
@@ -72,45 +57,48 @@ func buildSignInMethodOptions(hintHost string, ghAvailable bool) []signInMethodE
 	return methods
 }
 
-// loginViaGHCLIAndImport runs interactive `gh auth login --web` for host, reads the fresh
-// token, imports full profile/emails/orgs into GitMultiverse's encrypted vault, and returns the bound account.
-func loginViaGHCLIAndImport(ctx context.Context, db *gorm.DB, user *models.User, host, hintUsername string) (*models.Account, error) {
+// loginViaGitHubBrowserDeviceFlow performs 100% native GitHub OAuth Device Flow browser sign-in
+// directly inside gitm (zero gh CLI or client secret required). Ctrl+C cancels cleanly without mutating config.
+func loginViaGitHubBrowserDeviceFlow(ctx context.Context, db *gorm.DB, user *models.User, clientIDOverride string) (*models.Account, error) {
 	if !IsInteractiveTTY() {
 		return nil, errNonInteractivePrompt("GitHub browser sign-in")
 	}
-	if !isGHCLIAvailable() {
-		return nil, fmt.Errorf("GitHub CLI ('gh') is not installed on PATH; install from https://cli.github.com or use a Personal Access Token")
-	}
-	cleanHost := strings.TrimSpace(host)
-	if cleanHost == "" || strings.EqualFold(cleanHost, "github") {
-		cleanHost = "github.com"
+	clientID := services.ResolveGitHubDeviceClientID(clientIDOverride)
+	df, err := services.StartGitHubDeviceFlowCodeOnly(clientID, nil)
+	if err != nil {
+		return nil, err
 	}
 
-	uiInfo(fmt.Sprintf("Launching browser sign-in for %s via GitHub CLI ('gh')...", cleanHost))
-	ghCmd := exec.Command("gh", "auth", "login", "--hostname", cleanHost, "--git-protocol", "https", "--web")
-	ghCmd.Stdin = os.Stdin
-	ghCmd.Stdout = os.Stdout
-	ghCmd.Stderr = os.Stderr
-	if err := ghCmd.Run(); err != nil {
-		return nil, fmt.Errorf("GitHub browser sign-in did not complete: %w", err)
+	copied := services.CopyTextToClipboard(df.UserCode)
+	fmt.Println()
+	codeLine := uiBold(df.UserCode)
+	if copied {
+		codeLine += "  " + uiDim("(copied to clipboard)")
+	}
+	uiKV("One-time code", codeLine)
+	uiKV("Open URL", uiCyan(df.VerificationURI))
+	fmt.Println()
+
+	if err := services.OpenBrowserURL(df.VerificationURI); err != nil {
+		uiInfo("Open the URL above in your browser and enter the code.")
+	} else {
+		uiInfo("Browser opened — paste the code and click Authorize GitMultiverse.")
+	}
+	uiInfo("Waiting for authorization... (press Ctrl+C to cancel)")
+
+	pollCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	oauthToken, pErr := services.PollGitHubDeviceToken(pollCtx, clientID, df)
+	if pErr != nil {
+		if pollCtx.Err() != nil {
+			return nil, fmt.Errorf("sign-in cancelled by user")
+		}
+		return nil, pErr
 	}
 
-	// Prefer hinted username if it was just signed in; otherwise fall back to newly active gh account.
-	var tok string
-	var tErr error
-	if strings.TrimSpace(hintUsername) != "" {
-		tok, tErr = services.ImportGHTokenForHostAndUser(cleanHost, hintUsername)
-	}
-	if tErr != nil || tok == "" {
-		tok, tErr = services.ImportGHTokenForHostAndUser(cleanHost, "")
-	}
-	if tErr != nil || tok == "" {
-		return nil, fmt.Errorf("browser sign-in finished, but could not read token from 'gh auth token': %v", tErr)
-	}
-
-	res, impErr := services.ImportFromGitHub(db, ctx, user.ID, tok)
+	res, impErr := services.ImportFromGitHub(db, ctx, user.ID, oauthToken.AccessToken)
 	if impErr != nil {
-		return nil, fmt.Errorf("%s", services.RedactSecretsFromText(impErr.Error(), tok))
+		return nil, fmt.Errorf("%s", services.RedactSecretsFromText(impErr.Error(), oauthToken.AccessToken))
 	}
 	uiSuccess(fmt.Sprintf("Connected GitHub account %s and saved encrypted token to vault.", uiBold(res.PrimaryAccountName)))
 	return findAccountAfterImport(ctx, db, user.ID, res)
@@ -146,7 +134,7 @@ func connectAccountInteractiveCLI(ctx context.Context, db *gorm.DB, user *models
 
 	lowHost := strings.ToLower(strings.TrimSpace(hintHost))
 	isGitLabHint := strings.Contains(lowHost, "gitlab")
-	methods := buildSignInMethodOptions(hintHost, isGHCLIAvailable())
+	methods := buildSignInMethodOptions(hintHost)
 
 	labels := make([]string, len(methods))
 	for i, m := range methods {
@@ -163,12 +151,8 @@ func connectAccountInteractiveCLI(ctx context.Context, db *gorm.DB, user *models
 	}
 
 	switch methods[sel].id {
-	case "gh-web":
-		host := "github.com"
-		if hintHost != "" && !strings.Contains(lowHost, "gitlab") {
-			host = hintHost
-		}
-		return loginViaGHCLIAndImport(ctx, db, user, host, hintUsername)
+	case "github-browser":
+		return loginViaGitHubBrowserDeviceFlow(ctx, db, user, "")
 
 	case "pat":
 		defaultProv := 0
@@ -208,31 +192,6 @@ func connectAccountInteractiveCLI(ctx context.Context, db *gorm.DB, user *models
 			return nil, fmt.Errorf("%s", services.RedactSecretsFromText(impErr.Error(), tok))
 		}
 		uiSuccess(fmt.Sprintf("Connected %s account %s and saved encrypted token to vault.", provName, uiBold(res.PrimaryAccountName)))
-		return findAccountAfterImport(ctx, db, user.ID, res)
-
-	case "device":
-		clientID, cErr := InputString("GitHub OAuth App Client ID:", "", true)
-		if cErr != nil {
-			return nil, cErr
-		}
-		df, dErr := services.StartGitHubDeviceFlow(clientID, nil)
-		if dErr != nil {
-			return nil, dErr
-		}
-		fmt.Println()
-		uiInfo(fmt.Sprintf("Open: %s", uiCyan(df.VerificationURI)))
-		uiInfo(fmt.Sprintf("Code: %s", uiBold(df.UserCode)))
-		_ = services.OpenBrowserURL(df.VerificationURI)
-		uiInfo("Waiting for browser authorization...")
-		oauthToken, pErr := services.PollGitHubDeviceToken(ctx, clientID, df)
-		if pErr != nil {
-			return nil, pErr
-		}
-		res, impErr := services.ImportFromGitHub(db, ctx, user.ID, oauthToken.AccessToken)
-		if impErr != nil {
-			return nil, fmt.Errorf("%s", services.RedactSecretsFromText(impErr.Error(), oauthToken.AccessToken))
-		}
-		uiSuccess(fmt.Sprintf("Authorized & connected %s!", uiBold(res.PrimaryAccountName)))
 		return findAccountAfterImport(ctx, db, user.ID, res)
 
 	case "import-local":
@@ -428,9 +387,9 @@ func ensureAccountAuthInInit(ctx context.Context, db *gorm.DB, user *models.User
 	fmt.Printf("\n  %s '%s' does not have an HTTPS token or linked SSH key yet.\n", uiCyan("•"), uiBold(acc.Name))
 	var authChoices []string
 	var authIDs []string
-	if strings.EqualFold(acc.Provider, models.ProviderGitHub) && isGHCLIAvailable() {
-		authChoices = append(authChoices, "Sign in with Browser via GitHub CLI ('gh') — 1-click web login")
-		authIDs = append(authIDs, "gh-web")
+	if strings.EqualFold(acc.Provider, models.ProviderGitHub) {
+		authChoices = append(authChoices, "Sign in with GitHub in Browser (instant — no extra CLI needed)")
+		authIDs = append(authIDs, "github-browser")
 	}
 	authChoices = append(authChoices,
 		"Paste Personal Access Token (PAT) for HTTPS push",
@@ -445,18 +404,11 @@ func ensureAccountAuthInInit(ctx context.Context, db *gorm.DB, user *models.User
 	}
 
 	switch authIDs[idx] {
-	case "gh-web":
-		if _, gErr := loginViaGHCLIAndImport(ctx, db, user, "github.com", acc.Username); gErr == nil {
+	case "github-browser":
+		if _, gErr := loginViaGitHubBrowserDeviceFlow(ctx, db, user, ""); gErr == nil {
 			hasPAT = services.HasPAT(db, ctx, acc.ID)
-			if !hasPAT && acc.Username != "" {
-				if tok, tErr := services.ImportGHTokenForAccount(acc.Username); tErr == nil && tok != "" {
-					if services.StorePAT(db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "gh-cli") == nil {
-						hasPAT = true
-					}
-				}
-			}
 		} else {
-			if IsInterrupt(gErr) {
+			if IsInterrupt(gErr) || strings.Contains(strings.ToLower(gErr.Error()), "cancelled") {
 				return hasPAT, hasSSH, true
 			}
 			uiWarn(gErr.Error())

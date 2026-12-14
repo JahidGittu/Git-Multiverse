@@ -388,16 +388,16 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 		if sErr != nil {
 			return false, sErr
 		}
-		if strings.EqualFold(acc.Provider, models.ProviderGitHub) && isGHCLIAvailable() {
+		if strings.EqualFold(acc.Provider, models.ProviderGitHub) {
 			mIdx, mErr := SelectOption("How would you like to authenticate "+acc.Name+"?", []string{
-				"Sign in with Browser via GitHub CLI ('gh')",
+				"Sign in with GitHub in Browser (recommended — instant, no extra CLI)",
 				"Paste a new Personal Access Token (PAT)",
 			}, 0)
 			if mErr != nil {
 				return false, mErr
 			}
 			if mIdx == 0 {
-				if updated, gErr := loginViaGHCLIAndImport(ctx, db, user, remoteHost, acc.Username); gErr == nil && updated != nil {
+				if updated, gErr := loginViaGitHubBrowserDeviceFlow(ctx, db, user, ""); gErr == nil && updated != nil {
 					targetAcc = updated
 				} else if gErr != nil {
 					return false, gErr

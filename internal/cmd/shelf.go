@@ -31,16 +31,43 @@ var shelfCmd = &cobra.Command{
 }
 
 var (
-	shelfOutPath    string
-	shelfPassphrase string
-	shelfIncludeEnv bool
-	shelfApplyWT    bool
-	shelfForceApply bool
-	shelfPin        string
-	shelfDestRoot   string
-	shelfLoopback   bool
-	shelfFolderPath string
+	shelfOutPath       string
+	shelfPassphrase    string
+	shelfAskPassphrase bool
+	shelfIncludeEnv    bool
+	shelfApplyWT       bool
+	shelfForceApply    bool
+	shelfPin           string
+	shelfDestRoot      string
+	shelfLoopback      bool
+	shelfFolderPath    string
 )
+
+func resolveShelfPassphrase(confirmTwice bool) (string, error) {
+	if strings.TrimSpace(shelfPassphrase) != "" {
+		return shelfPassphrase, nil
+	}
+	if envPass := strings.TrimSpace(os.Getenv("GITM_SHELF_PASSPHRASE")); envPass != "" {
+		return envPass, nil
+	}
+	if !shelfAskPassphrase {
+		return "", nil
+	}
+	pass, err := InputPassword("Enter shelf passphrase:", true)
+	if err != nil {
+		return "", err
+	}
+	if confirmTwice {
+		again, err := InputPassword("Confirm shelf passphrase:", true)
+		if err != nil {
+			return "", err
+		}
+		if pass != again {
+			return "", fmt.Errorf("passphrases do not match")
+		}
+	}
+	return pass, nil
+}
 
 var shelfExportCmd = &cobra.Command{
 	Use:   "export [repo-dir]",
@@ -51,10 +78,18 @@ var shelfExportCmd = &cobra.Command{
 		if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
 			repoDir = args[0]
 		}
+		pass, pErr := resolveShelfPassphrase(true)
+		if pErr != nil {
+			if IsInterrupt(pErr) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return pErr
+		}
 		res, err := services.ExportRepoShelfBundle(cmd.Context(), services.ShelfExportOptions{
 			RepoDir:    repoDir,
 			OutPath:    shelfOutPath,
-			Passphrase: shelfPassphrase,
+			Passphrase: pass,
 			IncludeEnv: shelfIncludeEnv,
 		})
 		if err != nil {
@@ -98,10 +133,33 @@ var shelfImportCmd = &cobra.Command{
 		} else {
 			db = nil
 		}
-		res, err := services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, shelfPassphrase, services.ShelfImportOptions{
+		pass, pErr := resolveShelfPassphrase(false)
+		if pErr != nil {
+			if IsInterrupt(pErr) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return pErr
+		}
+		res, err := services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, pass, services.ShelfImportOptions{
 			ApplyWorktree: shelfApplyWT,
 			Force:         shelfForceApply,
 		})
+		if err != nil && pass == "" && IsInteractiveTTY() && strings.Contains(strings.ToLower(err.Error()), "decrypt") {
+			// Bundle is likely passphrase-encrypted; prompt masked passphrase inline cleanly.
+			entered, askErr := InputPassword("Enter shelf decryption passphrase:", true)
+			if askErr != nil {
+				if IsInterrupt(askErr) {
+					fmt.Println("\n  Cancelled.")
+					return nil
+				}
+				return askErr
+			}
+			res, err = services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, entered, services.ShelfImportOptions{
+				ApplyWorktree: shelfApplyWT,
+				Force:         shelfForceApply,
+			})
+		}
 		if err != nil {
 			return err
 		}
@@ -286,10 +344,12 @@ func listPairedDevicesCLI() error {
 
 func init() {
 	shelfExportCmd.Flags().StringVarP(&shelfOutPath, "out", "o", "", "Output .gmshelf bundle file path")
-	shelfExportCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Optional passphrase for portable decryption across unpaired devices")
+	shelfExportCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Optional passphrase for portable decryption across unpaired devices (or set GITM_SHELF_PASSPHRASE)")
+	shelfExportCmd.Flags().BoolVarP(&shelfAskPassphrase, "ask-passphrase", "p", false, "Prompt for a masked passphrase interactively (recommended — stays out of shell history)")
 	shelfExportCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", false, "Pack .env files separately in encrypted zero-knowledge pocket")
 
-	shelfImportCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if exported with --passphrase")
+	shelfImportCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if exported with passphrase (or set GITM_SHELF_PASSPHRASE)")
+	shelfImportCmd.Flags().BoolVarP(&shelfAskPassphrase, "ask-passphrase", "p", false, "Prompt for a masked decryption passphrase interactively")
 	shelfImportCmd.Flags().BoolVar(&shelfApplyWT, "apply", false, "Apply snapshot changes to disk (default false = safe dry-run preview)")
 	shelfImportCmd.Flags().BoolVar(&shelfForceApply, "force", false, "Allow applying over uncommitted local edits (creates automatic checkpoint first)")
 

@@ -376,23 +376,25 @@ func TestP1_5_WhoamiAndStatusWarmLatency(t *testing.T) {
 // A) No-gh fallback works cleanly, B) 401/403 vs Repository-not-found separation, C) Cancel/error preserves .git/config,
 // D) Cross-OS NO_COLOR/non-TTY clean output, E) Zero PAT/secret leaks in stdout/stderr/errors.
 func TestModernCLI_AuthStatusLoginAndPushRecoveryDetection(t *testing.T) {
-	// Check A: Sign-in method ordering with and without `gh` CLI
-	withoutGH := buildSignInMethodOptions("github.com", false)
-	if len(withoutGH) == 0 || withoutGH[0].id != "pat" {
-		t.Fatalf("without gh CLI, expected guided PAT option first, got %+v", withoutGH)
+	// Check A: Native zero-gh browser sign-in is #1 on GitHub (never requires gh CLI); PAT is #1 on GitLab
+	ghOpts := buildSignInMethodOptions("github.com")
+	if len(ghOpts) < 2 || ghOpts[0].id != "github-browser" || ghOpts[1].id != "pat" {
+		t.Fatalf("on github.com, expected native github-browser then pat, got %+v", ghOpts)
 	}
-	for _, m := range withoutGH {
-		if m.id == "gh-web" {
-			t.Fatalf("gh-web must NOT be offered when gh CLI is unavailable")
+	for _, m := range ghOpts {
+		if strings.Contains(strings.ToLower(m.label), "'gh'") {
+			t.Fatalf("sign-in menu must never require external gh CLI: %+v", m)
 		}
 	}
-	withGH := buildSignInMethodOptions("github.com", true)
-	if len(withGH) < 2 || withGH[0].id != "gh-web" || withGH[1].id != "pat" {
-		t.Fatalf("with gh CLI on github.com, expected gh-web then pat, got %+v", withGH)
+	gitlabOpts := buildSignInMethodOptions("gitlab.com")
+	if len(gitlabOpts) == 0 || gitlabOpts[0].id != "pat" {
+		t.Fatalf("on gitlab.com, expected guided PAT first, got %+v", gitlabOpts)
 	}
-	gitlabWithGH := buildSignInMethodOptions("gitlab.com", true)
-	if len(gitlabWithGH) == 0 || gitlabWithGH[0].id != "pat" {
-		t.Fatalf("on gitlab.com, expected guided PAT first even when gh is installed, got %+v", gitlabWithGH)
+	if cid := services.ResolveGitHubDeviceClientID(""); cid != services.DefaultGitHubOAuthClientID || cid == "" {
+		t.Fatalf("expected built-in public GitHub OAuth Client ID, got %q", cid)
+	}
+	if cid := services.ResolveGitHubDeviceClientID("custom-id"); cid != "custom-id" {
+		t.Fatalf("expected explicit client ID override to win, got %q", cid)
 	}
 
 	// Check B: Distinct classification of definitive 401/403 vs ambiguous Repository-not-found vs non-auth errors

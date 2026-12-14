@@ -2,6 +2,12 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.5] - 2026-12-14
+
+### Added
+- **100% Native Zero-`gh` GitHub Browser Sign-In:** Embedded GitMultiverse's public GitHub OAuth App Client ID (`RFC 8628` Device Flow — zero client secret, zero external `gh` CLI required) with automatic one-time code clipboard copy across `gitm auth login`, `gitm auth github --device-flow`, `gitm init`, `gitm use`, `gitm push` 403 recovery, and the Desktop App (`GITM_GITHUB_CLIENT_ID` / `--client-id` override still supported).
+- **Masked Shelf Passphrase Prompts (`--ask-passphrase` / `-p` & `GITM_SHELF_PASSPHRASE`):** `gitm shelf export` and `gitm shelf import` support interactive masked passphrase prompts (and auto-prompt on passphrase-locked `.gmshelf` imports) so passphrases never need to appear in shell history or terminal recordings.
+
 ## [2.5.4] - 2026-12-14
 
 ### Added

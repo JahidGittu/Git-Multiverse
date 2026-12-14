@@ -178,30 +178,27 @@ func runAuth(cmd *cobra.Command, provider string) error {
 		if provider != "github" {
 			return fmt.Errorf("device flow is currently supported for GitHub only")
 		}
-		if clientID == "" {
-			var err error
-			clientID, err = InputString("GitHub OAuth App Client ID:", "", true)
-			if err != nil {
-				if IsInterrupt(err) {
-					fmt.Println("\n  Cancelled.")
-					return nil
-				}
-				return err
-			}
-		}
-		df, err := services.StartGitHubDeviceFlow(clientID, nil)
+		clientID = services.ResolveGitHubDeviceClientID(clientID)
+		df, err := services.StartGitHubDeviceFlowCodeOnly(clientID, nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("\n  Open: %s\n", df.VerificationURI)
-		fmt.Printf("  Enter code: %s\n", df.UserCode)
-		fmt.Println("  Waiting for browser authorization...")
+		copied := services.CopyTextToClipboard(df.UserCode)
+		codeLine := uiBold(df.UserCode)
+		if copied {
+			codeLine += "  " + uiDim("(copied to clipboard)")
+		}
+		fmt.Println()
+		uiKV("One-time code", codeLine)
+		uiKV("Open URL", uiCyan(df.VerificationURI))
+		_ = services.OpenBrowserURL(df.VerificationURI)
+		uiInfo("Waiting for browser authorization...")
 		oauthToken, err := services.PollGitHubDeviceToken(context.Background(), clientID, df)
 		if err != nil {
 			return err
 		}
 		token = oauthToken.AccessToken
-		fmt.Println("  ✅ Authorization successful!")
+		uiSuccess("Authorization successful!")
 	}
 
 	if token == "" {
