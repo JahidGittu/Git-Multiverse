@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 $packageArgs = @{
   packageName    = 'gitmultiverse'
   unzipLocation  = "$(Split-Path -Parent $MyInvocation.MyCommand.Definition)"
-  url64bit       = 'https://github.com/JahidGittu/Git-Multiverse/releases/download/v2.5.6/GitMultiverse-Windows-amd64-2.5.6.zip'
-  checksum64     = 'e7999cb2978b12339ef000d64234369a917b5860bb8f3e58e5d3e38ef1457be5'
+  url64bit       = 'https://github.com/JahidGittu/Git-Multiverse/releases/download/v2.5.7/GitMultiverse-Windows-amd64-2.5.7.zip'
+  checksum64     = '7223181683b72b63045e19d2342dd84248ac4dfd8a9eb021fc5c594183d8a20f'
   checksumType64 = 'sha256'
 }
 

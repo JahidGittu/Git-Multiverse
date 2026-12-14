@@ -94,7 +94,7 @@ gitm version
 ### Docker (`ghcr.io` — Multi-Arch `amd64` / `arm64`)
 
 ```bash
-docker run --rm ghcr.io/jahidgittu/gitm:latest version
+docker run --rm ghcr.io/jahidgittu/git-multiverse:latest version
 ```
 
 ### Build from Source

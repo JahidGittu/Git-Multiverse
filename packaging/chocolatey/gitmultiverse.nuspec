@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>gitmultiverse</id>
-    <version>2.5.6</version>
+    <version>2.5.7</version>
     <title>GitMultiverse (gitm CLI)</title>
     <authors>Jahid Hossen</authors>
     <owners>JahidGittu</owners>
@@ -15,7 +15,7 @@
     <tags>git cli multi-account ssh env secrets post-quantum devtools security</tags>
     <summary>Multi-account Git identity isolation, post-quantum .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff.</summary>
     <description>GitMultiverse isolates per-folder Git identities, HTTPS credentials, and SSH keys so personal, freelance, and client work never collide with HTTP 403 errors. Includes native GitHub browser sign-in (Device Flow), post-quantum age .env encryption with disk-free RAM execution, hidden pre-AI checkpoints, fail-closed commit/push secret guards, and encrypted .gmshelf bundles for transferring unfinished work across laptops.</description>
-    <releaseNotes>https://github.com/JahidGittu/Git-Multiverse/releases/tag/v2.5.6</releaseNotes>
+    <releaseNotes>https://github.com/JahidGittu/Git-Multiverse/releases/tag/v2.5.7</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

@@ -24,18 +24,21 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
+            CHECKOUT_REF="${GITHUB_REF_NAME}"
           else
             TAG="${{ github.event.inputs.tag }}"
+            CHECKOUT_REF="main"
           fi
           TAG="${TAG:-v2.5.7}"
           VER="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.meta.outputs.tag }}
+          ref: ${{ steps.meta.outputs.checkout_ref }}
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -59,8 +62,8 @@ jobs:
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
           tags: |
-            ghcr.io/jahidgittu/gitm:${{ steps.meta.outputs.version }}
-            ghcr.io/jahidgittu/gitm:latest
+            ghcr.io/jahidgittu/git-multiverse:${{ steps.meta.outputs.version }}
+            ghcr.io/jahidgittu/git-multiverse:latest
           labels: |
             org.opencontainers.image.source=https://github.com/JahidGittu/Git-Multiverse
             org.opencontainers.image.description=Multi-account Git identity isolation, post-quantum .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff

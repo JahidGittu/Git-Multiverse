@@ -1,8 +1,8 @@
-# Created for GitMultiverse v2.5.6
+# Created for GitMultiverse v2.5.7
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: JahidGittu.GitMultiverse
-PackageVersion: 2.5.6
+PackageVersion: 2.5.7
 PackageLocale: en-US
 Publisher: JahidGittu
 PublisherUrl: https://github.com/JahidGittu
@@ -24,7 +24,7 @@ Tags:
 - env
 - secrets
 - post-quantum
-ReleaseNotesUrl: https://github.com/JahidGittu/Git-Multiverse/releases/tag/v2.5.6
+ReleaseNotesUrl: https://github.com/JahidGittu/Git-Multiverse/releases/tag/v2.5.7
 Documentations:
 - DocumentLabel: Guide
   DocumentUrl: https://github.com/JahidGittu/Git-Multiverse/blob/main/docs/GUIDE.md
