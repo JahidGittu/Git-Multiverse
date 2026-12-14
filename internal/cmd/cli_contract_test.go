@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
@@ -160,6 +161,7 @@ func TestP1_3_ReadOnlyCommandsCreateZeroDiskFilesOnEmptyHome(t *testing.T) {
 		{"whoami"},
 		{"doctor"},
 		{"rule", "list"},
+		{"auth", "status"},
 	}
 	for _, args := range commands {
 		home := t.TempDir()
@@ -368,4 +370,63 @@ func TestP1_5_WhoamiAndStatusWarmLatency(t *testing.T) {
 		t.Fatalf("warm status exited %d", code)
 	}
 	t.Logf("CLI latency: cold whoami=%v, warm whoami=%v, warm status=%v", coldWhoami, warmWhoami, warmStatus)
+}
+
+// TestModernCLI_AuthStatusLoginAndPushRecoveryDetection verifies the modern gh/create-next-app CLI flows:
+// read-only `auth status`, non-interactive `auth login` safety, push auth-error classification, and safe browser URL checks.
+func TestModernCLI_AuthStatusLoginAndPushRecoveryDetection(t *testing.T) {
+	// 1. Push auth/permission error classifier accuracy
+	positives := []string{
+		"remote: Permission to client/repo.git denied to personal.\nfatal: unable to access 'https://github.com/client/repo.git/': The requested URL returned error: 403",
+		"fatal: Authentication failed for 'https://github.com/org/private.git/'",
+		"remote: Repository not found.\nfatal: repository 'https://github.com/newclient/secret.git/' not found",
+		"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+	}
+	for _, s := range positives {
+		if !isAuthOrPermissionPushError(s) {
+			t.Errorf("expected auth error classifier to match: %q", s)
+		}
+	}
+	negatives := []string{
+		"! [rejected] main -> main (non-fast-forward)\nhint: Updates were rejected because the remote contains work that you do not have locally.",
+		"remote: error: GH013: Repository rule violations found for refs/heads/main.\n- GITHUB PUSH PROTECTION",
+		"remote: error: GH001: Large files detected. File exceeds GitHub's file size limit of 100.00 MB",
+	}
+	for _, s := range negatives {
+		if isAuthOrPermissionPushError(s) {
+			t.Errorf("expected auth error classifier NOT to match non-auth error: %q", s)
+		}
+	}
+
+	// 2. OpenBrowserURL strictly rejects non-HTTP(S) schemes
+	for _, badURL := range []string{"file:///etc/passwd", "javascript:alert(1)", "cmd://calc", ""} {
+		if err := services.OpenBrowserURL(badURL); err == nil {
+			t.Errorf("expected OpenBrowserURL(%q) to reject unsafe scheme", badURL)
+		}
+	}
+
+	// 3. CLI `gitm auth status` & non-interactive `gitm auth login`
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	outEmpty, errEmpty, codeEmpty := runCLI(t, bin, work, home, nil, "auth", "status")
+	if codeEmpty != 0 || !strings.Contains(outEmpty, "No accounts configured") {
+		t.Fatalf("expected clean empty auth status (exit 0), got code=%d out=%q err=%q", codeEmpty, outEmpty, errEmpty)
+	}
+
+	_, errLogin, codeLogin := runCLI(t, bin, work, home, nil, "auth", "login")
+	if codeLogin == 0 || !strings.Contains(errLogin, "requires a TTY") || strings.Contains(errLogin, "Incorrect function") {
+		t.Fatalf("expected non-interactive auth login to fail cleanly with TTY hint, got code=%d err=%q", codeLogin, errLogin)
+	}
+
+	_, errAdd, codeAdd := runCLI(t, bin, work, home, nil, "account", "add", "--name", "client-x", "--email", "dev@clientx.dev", "--username", "clientxdev", "--provider", "github")
+	if codeAdd != 0 {
+		t.Fatalf("account add failed (%d): %s", codeAdd, errAdd)
+	}
+	outPop, errPop, codePop := runCLI(t, bin, work, home, nil, "auth", "status")
+	if codePop != 0 || !strings.Contains(outPop, "client-x") || !strings.Contains(outPop, "dev@clientx.dev") {
+		t.Fatalf("expected auth status to list client-x, got code=%d out=%q err=%q", codePop, outPop, errPop)
+	}
 }

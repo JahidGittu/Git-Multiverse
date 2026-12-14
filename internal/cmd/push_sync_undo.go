@@ -10,10 +10,12 @@ import (
 	"strings"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/JahidGittu/Git-Multiverse/internal/repository"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
+	"gorm.io/gorm"
 )
 
 var pushCmd = &cobra.Command{
@@ -176,14 +178,221 @@ Examples:
 		// Auto-diagnose failure cleanly with plain-English remediation hints
 		if db, dbErr := initDB(); dbErr == nil {
 			ctx := context.Background()
-			user, _ := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
-			if insp, iErr := services.AnalyzeAndDiagnoseError(db, ctx, user.ID, ".", errText); iErr == nil && len(insp.Issues) > 0 {
-				top := insp.Issues[0]
-				fmt.Fprintf(os.Stderr, "\n🛡️  [GitMultiverse Rescue] %s\n   Cause: %s\n   Fix:   %s\n", top.Title, top.RootCause, top.FixCommand)
+			user, uErr := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+			if uErr == nil {
+				if insp, iErr := services.AnalyzeAndDiagnoseError(db, ctx, user.ID, ".", errText); iErr == nil && len(insp.Issues) > 0 {
+					top := insp.Issues[0]
+					uiErrorBox("[GitMultiverse Rescue] "+top.Title, top.RootCause, top.FixCommand)
+				}
+
+				// Interactive self-healing auth recovery on 403/401/private-404:
+				// Show clear error FIRST, then let the user sign in or switch accounts inline and retry push immediately.
+				if isAuthOrPermissionPushError(errText) && IsInteractiveTTY() && !yesFlag && !services.IsNonInteractiveEnv() {
+					if recovered, recErr := recoverPushAuthInteractive(ctx, db, user, gitArgs); recErr == nil && recovered {
+						return nil
+					}
+				}
 			}
 		}
 		return err
 	},
+}
+
+// isAuthOrPermissionPushError reports whether git push stderr indicates an authentication,
+// wrong-account 403, or wrong-account private-repo 404 failure eligible for inline sign-in recovery.
+func isAuthOrPermissionPushError(stderr string) bool {
+	low := strings.ToLower(stderr)
+	// Never misclassify GitHub Push Protection (GH013) or large-file blocks (GH001) as auth failures.
+	if strings.Contains(low, "gh013") || strings.Contains(low, "gh001") || strings.Contains(low, "push protection") {
+		return false
+	}
+	authSignals := []string{
+		"returned error: 403",
+		"http 403",
+		"denied to ",
+		"permission denied (publickey)",
+		"returned error: 401",
+		"http 401",
+		"authentication failed",
+		"invalid username or token",
+		"invalid username or password",
+		"could not read username",
+		"repository not found",
+		"could not read from remote repository",
+		"no stored credential",
+	}
+	for _, sig := range authSignals {
+		if strings.Contains(low, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+// recoverPushAuthInteractive offers an inline gh-style auth fix (sign in new account, switch
+// existing account, or update token), permanently binds the repo, and retries git push once.
+func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.User, gitArgs []string) (bool, error) {
+	remoteHost := "github.com"
+	remoteOwner := ""
+	if out, rErr := pkgGit.SafeReadOnly(".", "remote", "get-url", "origin").Output(); rErr == nil {
+		if raw := strings.TrimSpace(string(out)); raw != "" {
+			parsed := pkgGit.ParseURL(raw)
+			if parsed.Host != "" {
+				remoteHost = parsed.Host
+			}
+			remoteOwner = parsed.Owner
+		}
+	}
+
+	accountRepo := repository.NewAccountRepository(db)
+	accounts, _ := accountRepo.FindByUserID(ctx, user.ID)
+
+	ownerAlreadySaved := false
+	for _, a := range accounts {
+		if remoteOwner != "" && (strings.EqualFold(a.Username, remoteOwner) || strings.EqualFold(a.Name, remoteOwner)) {
+			ownerAlreadySaved = true
+			break
+		}
+	}
+
+	type recoveryChoice struct {
+		id    string
+		label string
+	}
+	var choices []recoveryChoice
+	if remoteOwner != "" && !ownerAlreadySaved {
+		choices = append(choices, recoveryChoice{
+			id:    "signin-new",
+			label: fmt.Sprintf("Sign in to '%s' (or another new account via Browser / PAT) & retry push", remoteOwner),
+		})
+	}
+	if len(accounts) > 0 {
+		choices = append(choices, recoveryChoice{
+			id:    "switch",
+			label: "Switch this repository to an existing GitMultiverse account & retry push",
+		})
+	}
+	if remoteOwner == "" || ownerAlreadySaved {
+		choices = append(choices, recoveryChoice{
+			id:    "signin-new",
+			label: "Sign in to a new GitHub / GitLab account (Browser / PAT) & retry push",
+		})
+	}
+	if len(accounts) > 0 {
+		choices = append(choices, recoveryChoice{
+			id:    "refresh-token",
+			label: "Update / re-authenticate token for an existing account & retry push",
+		})
+	}
+	choices = append(choices, recoveryChoice{
+		id:    "cancel",
+		label: "Cancel (keep error and exit)",
+	})
+
+	labels := make([]string, len(choices))
+	for i, c := range choices {
+		labels[i] = c.label
+	}
+
+	targetDesc := remoteHost
+	if remoteOwner != "" {
+		targetDesc = remoteHost + "/" + remoteOwner
+	}
+	fmt.Println()
+	sel, err := SelectOption(fmt.Sprintf("Fix authentication for %s and retry push now?", targetDesc), labels, 0)
+	if err != nil {
+		return false, err
+	}
+
+	var targetAcc *models.Account
+	switch choices[sel].id {
+	case "cancel":
+		return false, nil
+
+	case "signin-new":
+		acc, cErr := connectAccountInteractiveCLI(ctx, db, user, remoteHost, remoteOwner)
+		if cErr != nil {
+			return false, cErr
+		}
+		targetAcc = acc
+
+	case "switch":
+		defaultIdx := 0
+		for i, a := range accounts {
+			if remoteOwner != "" && (strings.EqualFold(a.Username, remoteOwner) || strings.EqualFold(a.Name, remoteOwner)) {
+				defaultIdx = i
+				break
+			}
+		}
+		acc, addNew, sErr := SelectAccountOrAdd(accounts, "Select account to bind to this repository:", defaultIdx)
+		if sErr != nil {
+			return false, sErr
+		}
+		if addNew {
+			acc, sErr = connectAccountInteractiveCLI(ctx, db, user, remoteHost, remoteOwner)
+			if sErr != nil {
+				return false, sErr
+			}
+		}
+		targetAcc = acc
+
+	case "refresh-token":
+		acc, sErr := SelectAccount(accounts, "Select account whose token you want to update:", 0)
+		if sErr != nil {
+			return false, sErr
+		}
+		if strings.EqualFold(acc.Provider, models.ProviderGitHub) && isGHCLIAvailable() {
+			mIdx, mErr := SelectOption("How would you like to authenticate "+acc.Name+"?", []string{
+				"Sign in with Browser via GitHub CLI ('gh')",
+				"Paste a new Personal Access Token (PAT)",
+			}, 0)
+			if mErr != nil {
+				return false, mErr
+			}
+			if mIdx == 0 {
+				if updated, gErr := loginViaGHCLIAndImport(ctx, db, user, remoteHost, acc.Username); gErr == nil && updated != nil {
+					targetAcc = updated
+				} else if gErr != nil {
+					return false, gErr
+				}
+			}
+		}
+		if targetAcc == nil {
+			tok, tErr := InputPassword(fmt.Sprintf("Paste new Personal Access Token for %s:", acc.Name), true)
+			if tErr != nil {
+				return false, tErr
+			}
+			if err := services.StorePAT(db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "pat"); err != nil {
+				return false, err
+			}
+			uiSuccess(fmt.Sprintf("Updated encrypted token for %s.", uiBold(acc.Name)))
+			targetAcc = acc
+		}
+	}
+
+	if targetAcc == nil {
+		return false, nil
+	}
+
+	// Ensure chosen account has push auth ready before retrying
+	ensureAccountAuthInInit(ctx, db, user, targetAcc, "", false)
+
+	// Permanently bind this repository to targetAcc so the error never recurs on future pushes.
+	if _, swErr := services.SwitchProfile(db, ctx, user.ID, targetAcc.Name, services.ScopeLocal, "."); swErr != nil {
+		return false, fmt.Errorf("failed to bind '%s' to this repository: %w", targetAcc.Name, swErr)
+	}
+	uiSuccess(fmt.Sprintf("Bound this repository permanently to %s <%s>.", uiBold(targetAcc.Name), targetAcc.Email))
+	uiInfo("Retrying 'git " + strings.Join(gitArgs, " ") + "'...")
+
+	retryCmd := exec.Command("git", gitArgs...)
+	retryCmd.Stdin = os.Stdin
+	retryCmd.Stdout = os.Stdout
+	retryCmd.Stderr = os.Stderr
+	if rErr := retryCmd.Run(); rErr != nil {
+		return false, rErr
+	}
+	uiSuccess(fmt.Sprintf("Push succeeded! '%s' is saved for this repo — future pushes will work automatically.", targetAcc.Name))
+	return true, nil
 }
 
 var syncCmd = &cobra.Command{

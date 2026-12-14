@@ -243,6 +243,11 @@ func exchangeCode(cfg OAuthConfig, code, redirectURI, codeVerifier string) (*OAu
 	return &token, nil
 }
 
+// OpenBrowserURL safely launches an HTTP(S) URL in the OS default browser.
+func OpenBrowserURL(rawURL string) error {
+	return openBrowser(rawURL)
+}
+
 func openBrowser(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {

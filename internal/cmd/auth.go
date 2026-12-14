@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
 	"github.com/JahidGittu/Git-Multiverse/internal/repository"
@@ -12,28 +13,113 @@ import (
 
 var authCmd = &cobra.Command{
 	Use:   "auth",
-	Short: "Login with OAuth or PAT to import accounts and credentials automatically",
-	Long: `Authenticate with GitHub or GitLab via OAuth (Browser or Device Flow) or Personal
-Access Token and automatically import profiles, organizations, emails, and tokens.
+	Short: "Sign in to GitHub/GitLab accounts and inspect push auth status",
+	Long: `Modern interactive authentication workflow (similar to 'gh auth login' and 'gh auth status').
+Sign in via browser (GitHub CLI bridge), guided Personal Access Token, or OAuth Device Flow,
+automatically importing profiles, verified emails, organizations, and encrypted HTTPS credentials.
 
-Run without subcommand for interactive menu (↑↓ arrow keys).
 Examples:
-  gitm auth github --device-flow --client-id YOUR_OAUTH_CLIENT_ID
-  gitm auth github --client-id YOUR_ID --client-secret YOUR_SECRET
-  gitm auth github --token ghp_xxx`,
+  gitm auth login
+  gitm auth status
+  gitm auth github --token ghp_xxx
+  gitm auth github --device-flow --client-id YOUR_OAUTH_CLIENT_ID`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Println("\n  🔐 OAuth / Token Import (↑↓ select, Enter to run)")
-		idx, err := SelectOption("Import from which provider?", []string{"GitHub", "GitLab"}, 0)
-		if err != nil {
-			if IsInterrupt(err) {
-				fmt.Println("\n  Cancelled.")
-				return nil
-			}
-			return err
-		}
-		children := []*cobra.Command{authGitHubCmd, authGitLabCmd}
-		return children[idx].RunE(children[idx], nil)
+		return runAuthLoginWizard()
 	},
+}
+
+var authLoginCmd = &cobra.Command{
+	Use:   "login",
+	Short: "Interactive browser / PAT sign-in wizard to connect a Git account",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runAuthLoginWizard()
+	},
+}
+
+var authStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show connected accounts and HTTPS/SSH authentication readiness (read-only)",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg := config.NewConfig()
+		db, err := config.OpenDBReadOnlyIfExists(cfg)
+		if err != nil || db == nil {
+			uiBanner("GitMultiverse Auth Status", "No accounts configured yet.")
+			uiInfo("Run 'gitm auth login' to connect your first GitHub or GitLab account.")
+			return nil
+		}
+		ctx := context.Background()
+		user, err := repository.NewUserRepository(db).FindGuest(ctx)
+		if err != nil {
+			uiBanner("GitMultiverse Auth Status", "No accounts configured yet.")
+			uiInfo("Run 'gitm auth login' to connect your first GitHub or GitLab account.")
+			return nil
+		}
+		accounts, err := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+		if err != nil || len(accounts) == 0 {
+			uiBanner("GitMultiverse Auth Status", "No accounts configured yet.")
+			uiInfo("Run 'gitm auth login' to connect your first GitHub or GitLab account.")
+			return nil
+		}
+
+		uiBanner("GitMultiverse Auth Status", fmt.Sprintf("%d connected account(s)", len(accounts)))
+		for _, acc := range accounts {
+			badge := uiDim("[" + acc.Provider + "]")
+			if acc.IsDefault {
+				badge = uiCyan("[" + acc.Provider + " · default]")
+			}
+			hasPAT := services.HasPAT(db, ctx, acc.ID)
+			hasSSH := acc.SSHKeyID != nil
+			var authParts []string
+			if hasPAT {
+				authParts = append(authParts, uiGreen("HTTPS token saved"))
+			}
+			if hasSSH {
+				authParts = append(authParts, uiGreen("SSH key linked"))
+			}
+			if len(authParts) == 0 {
+				authParts = append(authParts, uiYellow("no saved token/SSH yet"))
+			}
+			fmt.Printf("  %s %s %s\n", uiGreen("●"), uiBold(acc.Name), badge)
+			uiKV("Email", acc.Email)
+			if acc.Username != "" {
+				uiKV("Username", acc.Username)
+			}
+			uiKV("Auth", strings.Join(authParts, " · "))
+			fmt.Println()
+		}
+		return nil
+	},
+}
+
+func runAuthLoginWizard() error {
+	if !IsInteractiveTTY() {
+		return errNonInteractivePrompt("gitm auth login")
+	}
+	db, err := initDB()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+	if err != nil {
+		return err
+	}
+	uiBanner("GitMultiverse Sign-In", "Connect a GitHub or GitLab account for zero-403 push isolation")
+	acc, err := connectAccountInteractiveCLI(ctx, db, user, "", "")
+	if err != nil {
+		if IsInterrupt(err) {
+			fmt.Println("\n  Cancelled.")
+			return nil
+		}
+		return err
+	}
+	fmt.Println()
+	uiKV("Account", acc.Name)
+	uiKV("Email", acc.Email)
+	uiKV("Next", fmt.Sprintf("Run '%s' in any project or '%s' in a new folder", uiCyan("gitm use "+acc.Name), uiCyan("gitm init")))
+	return nil
 }
 
 var authGitHubCmd = &cobra.Command{
@@ -168,6 +254,6 @@ func init() {
 		cmd.Flags().Bool("device-flow", false, "Use GitHub Device Flow OAuth (no client secret needed)")
 	}
 
-	authCmd.AddCommand(authGitHubCmd, authGitLabCmd)
+	authCmd.AddCommand(authLoginCmd, authStatusCmd, authGitHubCmd, authGitLabCmd)
 	RootCmd.AddCommand(authCmd)
 }

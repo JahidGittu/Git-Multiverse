@@ -66,18 +66,43 @@ Examples:
 		if accountName == "" {
 			accountRepo := repository.NewAccountRepository(db)
 			accounts, err := accountRepo.FindByUserID(context.Background(), user.ID)
-			if err != nil || len(accounts) == 0 {
-				return fmt.Errorf("no accounts. Add one with: gitm account add")
-			}
-			acc, err := SelectAccount(accounts, "Select account to use:", 0)
 			if err != nil {
-				if IsInterrupt(err) {
-					fmt.Println("\n  Cancelled.")
-					return nil
-				}
 				return err
 			}
-			accountName = acc.Name
+			if len(accounts) == 0 {
+				if !IsInteractiveTTY() {
+					return errNonInteractivePrompt("Select account to use")
+				}
+				acc, cErr := connectAccountInteractiveCLI(context.Background(), db, user, "", "")
+				if cErr != nil {
+					if IsInterrupt(cErr) {
+						fmt.Println("\n  Cancelled.")
+						return nil
+					}
+					return cErr
+				}
+				accountName = acc.Name
+			} else {
+				acc, addNew, selErr := SelectAccountOrAdd(accounts, "Select account to use:", 0)
+				if selErr != nil {
+					if IsInterrupt(selErr) {
+						fmt.Println("\n  Cancelled.")
+						return nil
+					}
+					return selErr
+				}
+				if addNew {
+					acc, selErr = connectAccountInteractiveCLI(context.Background(), db, user, "", "")
+					if selErr != nil {
+						if IsInterrupt(selErr) {
+							fmt.Println("\n  Cancelled.")
+							return nil
+						}
+						return selErr
+					}
+				}
+				accountName = acc.Name
+			}
 		}
 
 		result, err := services.SwitchProfile(db, context.Background(), user.ID, accountName, scope, dir)
@@ -85,28 +110,29 @@ Examples:
 			return err
 		}
 
-		fmt.Printf("\n✅ Switched to: %s (%s <%s>)\n", result.Account, result.DisplayName, result.Email)
-		fmt.Printf("   Scope:   %s\n", result.Scope)
+		fmt.Println()
+		uiSuccess(fmt.Sprintf("Switched to %s (%s <%s>)", uiBold(result.Account), result.DisplayName, result.Email))
+		uiKV("Scope", result.Scope)
 		if result.SSHKey != "" {
-			fmt.Printf("   SSH Key: %s", result.SSHKey)
+			sshVal := result.SSHKey
 			if result.SSHHostAlias != "" {
-				fmt.Printf(" (Host alias: %s)", result.SSHHostAlias)
+				sshVal += fmt.Sprintf(" (Host alias: %s)", result.SSHHostAlias)
 			}
-			fmt.Println()
+			uiKV("SSH Key", sshVal)
 		}
 		if result.CredentialHelper {
-			fmt.Println("   HTTPS:   !gitm credential helper bound (scoped by namespace & path)")
+			uiKV("HTTPS", "!gitm credential helper bound (scoped by namespace & path)")
 		} else if !result.HasStoredToken {
-			fmt.Println("   HTTPS:   (no stored PAT/OAuth token yet — run 'gitm account credential set' for 403-free HTTPS push)")
+			uiKV("HTTPS", "no saved token yet — run 'gitm auth login' for 403-free HTTPS push")
 		}
 		if result.GPGKey != "" {
-			fmt.Printf("   GPG Key: %s (signing enabled)\n", result.GPGKey)
+			uiKV("GPG Key", result.GPGKey+" (signing enabled)")
 		}
 		if result.Directory != "" {
-			fmt.Printf("   Path:    %s\n", result.Directory)
+			uiKV("Path", result.Directory)
 		}
 		for _, w := range result.Warnings {
-			fmt.Printf("   ⚠ %s\n", w)
+			uiWarn(w)
 		}
 		return nil
 	},

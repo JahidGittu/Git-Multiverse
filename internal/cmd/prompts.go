@@ -41,10 +41,7 @@ func SelectAccount(accounts []models.Account, message string, defaultIdx int) (*
 	if !IsInteractiveTTY() {
 		return nil, errNonInteractivePrompt(message)
 	}
-	options := make([]string, len(accounts))
-	for i, acc := range accounts {
-		options[i] = fmt.Sprintf("%-15s %-30s (%s)", acc.Name, truncate(acc.Email, 30), acc.Provider)
-	}
+	options := formatAccountPickerOptions(accounts)
 
 	var idx int
 	prompt := &survey.Select{
@@ -57,6 +54,48 @@ func SelectAccount(accounts []models.Account, message string, defaultIdx int) (*
 		return nil, err
 	}
 	return &accounts[idx], nil
+}
+
+// SelectAccountOrAdd shows a modern arrow-key account picker with an inline "+ Sign in / Add new account" option.
+// Returns (selectedAccount, addNewChosen, err).
+func SelectAccountOrAdd(accounts []models.Account, message string, defaultIdx int) (*models.Account, bool, error) {
+	if !IsInteractiveTTY() {
+		return nil, false, errNonInteractivePrompt(message)
+	}
+	options := formatAccountPickerOptions(accounts)
+	addNewOption := "+ Sign in / Add a new GitHub or GitLab account"
+	options = append(options, addNewOption)
+
+	if defaultIdx < 0 || defaultIdx >= len(options) {
+		defaultIdx = 0
+	}
+
+	var idx int
+	prompt := &survey.Select{
+		Message:  message,
+		Options:  options,
+		PageSize: 12,
+		Default:  defaultIdx,
+	}
+	if err := survey.AskOne(prompt, &idx); err != nil {
+		return nil, false, err
+	}
+	if idx == len(accounts) {
+		return nil, true, nil
+	}
+	return &accounts[idx], false, nil
+}
+
+func formatAccountPickerOptions(accounts []models.Account) []string {
+	options := make([]string, len(accounts))
+	for i, acc := range accounts {
+		tag := acc.Provider
+		if acc.IsDefault {
+			tag += " · default"
+		}
+		options[i] = fmt.Sprintf("%-18s %-30s [%s]", truncate(acc.Name, 18), truncate(acc.Email, 30), tag)
+	}
+	return options
 }
 
 // InputString prompts for a single-line string with optional default.

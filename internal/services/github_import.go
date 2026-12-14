@@ -46,11 +46,13 @@ type GitLabUser struct {
 }
 
 type ImportResult struct {
-	AccountsCreated int      `json:"accountsCreated"`
-	PatternsCreated int      `json:"patternsCreated"`
-	OrgsImported    []string `json:"orgsImported"`
-	Emails          []string `json:"emails"`
-	SSHKeysFound    int      `json:"sshKeysFound"`
+	AccountsCreated    int       `json:"accountsCreated"`
+	PatternsCreated    int       `json:"patternsCreated"`
+	OrgsImported       []string  `json:"orgsImported"`
+	Emails             []string  `json:"emails"`
+	SSHKeysFound       int       `json:"sshKeysFound"`
+	PrimaryAccountID   uuid.UUID `json:"primaryAccountId,omitempty"`
+	PrimaryAccountName string    `json:"primaryAccountName,omitempty"`
 }
 
 // ImportFromGitHub fetches the user profile, emails, organizations, and SSH
@@ -129,6 +131,10 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 	}
 
 	// Persist encrypted credential for gitm credential helper if token provided
+	if existing.ID != uuid.Nil {
+		result.PrimaryAccountID = existing.ID
+		result.PrimaryAccountName = existing.Name
+	}
 	if existing.ID != uuid.Nil && token != "" {
 		if err := StorePAT(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth"); err != nil {
 			return nil, fmt.Errorf("save GitHub token for %s: %w", existing.Name, err)
@@ -269,6 +275,10 @@ func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 				result.PatternsCreated++
 			}
 		}
+	}
+	if existing.ID != uuid.Nil {
+		result.PrimaryAccountID = existing.ID
+		result.PrimaryAccountName = existing.Name
 	}
 	if existing.ID != uuid.Nil && token != "" {
 		if err := StorePAT(db, ctx, userID, existing.ID, "gitlab", user.Username, token, "oauth"); err != nil {

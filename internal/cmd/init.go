@@ -155,6 +155,7 @@ Examples:
 				selectedAcc = &accounts[0]
 			}
 		} else {
+			uiBanner("GitMultiverse · Initialize Repository", fmt.Sprintf("Target folder: %s", absTarget))
 			defaultIdx := 0
 			for i, acc := range accounts {
 				if acc.IsDefault {
@@ -162,13 +163,31 @@ Examples:
 					break
 				}
 			}
-			selectedAcc, err = SelectAccount(accounts, "Select account for this repository:", defaultIdx)
+			var addNew bool
+			selectedAcc, addNew, err = SelectAccountOrAdd(accounts, "Select account for this repository:", defaultIdx)
 			if err != nil {
 				if IsInterrupt(err) {
 					fmt.Println("\n  Cancelled.")
 					return nil
 				}
 				return err
+			}
+			if addNew {
+				hintHost := ""
+				hintUser := ""
+				if remoteFlag != "" {
+					p := pkgGit.ParseURL(remoteFlag)
+					hintHost = p.Host
+					hintUser = p.Owner
+				}
+				selectedAcc, err = connectAccountInteractiveCLI(ctx, db, user, hintHost, hintUser)
+				if err != nil {
+					if IsInterrupt(err) {
+						fmt.Println("\n  Cancelled.")
+						return nil
+					}
+					return err
+				}
 			}
 		}
 
@@ -223,37 +242,40 @@ Examples:
 			}
 		}
 
-		fmt.Println("\n✅ Repository initialized & profile bound!")
-		fmt.Printf("   Path:       %s\n", absTarget)
-		fmt.Printf("   Identity:   %s <%s> (%s)\n", res.DisplayName, res.Email, selectedAcc.Name)
+		fmt.Println()
+		uiSuccess(uiBold("Repository initialized & account bound!"))
+		uiKV("Path", absTarget)
+		uiKV("Branch", branchFlag)
+		uiKV("Identity", fmt.Sprintf("%s <%s> (%s)", res.DisplayName, res.Email, selectedAcc.Name))
 		if createdGitignore {
-			fmt.Println("   Safeguard:  Seeded clean .gitignore (.env* protected)")
+			uiKV("Safeguard", "Seeded clean .gitignore (.env* protected)")
 		}
 		if remoteURL != "" {
-			fmt.Printf("   Remote:     origin -> %s\n", remoteURL)
+			uiKV("Remote", "origin -> "+remoteURL)
 		}
 		switch {
 		case isSSHRemote:
 			if res.SSHKey != "" {
-				fmt.Printf("   Push Auth:  Ready (SSH key %s bound)\n", res.SSHKey)
+				uiKV("Push Auth", fmt.Sprintf("Ready (SSH key %s bound)", res.SSHKey))
 			} else {
-				fmt.Println("   Push Auth:  Ready (SSH remote configured)")
+				uiKV("Push Auth", "Ready (SSH remote configured)")
 			}
 		case remoteURL != "" && (strings.HasPrefix(strings.ToLower(remoteURL), "https://") || strings.HasPrefix(strings.ToLower(remoteURL), "http://")):
 			if hasPAT || res.CredentialHelper {
-				fmt.Println("   Push Auth:  Ready (HTTPS via !gitm credential helper)")
+				uiKV("Push Auth", "Ready (HTTPS via !gitm credential helper)")
 			} else {
-				fmt.Println("   Push Auth:  HTTPS remote (will prompt automatically on your first git push)")
+				uiKV("Push Auth", "HTTPS remote (will prompt automatically on your first git push)")
 			}
 		case hasPAT && hasSSH:
-			fmt.Println("   Push Auth:  Ready (HTTPS PAT + SSH key configured)")
+			uiKV("Push Auth", "Ready (HTTPS PAT + SSH key configured)")
 		case hasPAT || res.CredentialHelper:
-			fmt.Println("   Push Auth:  Ready (HTTPS via !gitm credential helper)")
+			uiKV("Push Auth", "Ready (HTTPS via !gitm credential helper)")
 		case hasSSH:
-			fmt.Printf("   Push Auth:  Ready (SSH key %s bound)\n", res.SSHKey)
+			uiKV("Push Auth", fmt.Sprintf("Ready (SSH key %s bound)", res.SSHKey))
 		default:
-			fmt.Println("   Push Auth:  Will prompt automatically on your first git push")
+			uiKV("Push Auth", "Will prompt automatically on your first git push")
 		}
+		fmt.Println()
 		return nil
 	},
 }

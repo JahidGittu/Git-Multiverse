@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -17,6 +18,234 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	githubNewPATURL = "https://github.com/settings/tokens/new?description=GitMultiverse&scopes=repo,read:user,user:email,read:org"
+	gitlabNewPATURL = "https://gitlab.com/-/user_settings/personal_access_tokens?name=GitMultiverse&scopes=read_user,write_repository"
+)
+
+// isGHCLIAvailable reports whether GitHub CLI (`gh`) is installed on PATH.
+func isGHCLIAvailable() bool {
+	_, err := exec.LookPath("gh")
+	return err == nil
+}
+
+// loginViaGHCLIAndImport runs interactive `gh auth login --web` for host, reads the fresh
+// token, imports full profile/emails/orgs into GitMultiverse's encrypted vault, and returns the bound account.
+func loginViaGHCLIAndImport(ctx context.Context, db *gorm.DB, user *models.User, host, hintUsername string) (*models.Account, error) {
+	if !IsInteractiveTTY() {
+		return nil, errNonInteractivePrompt("GitHub browser sign-in")
+	}
+	if !isGHCLIAvailable() {
+		return nil, fmt.Errorf("GitHub CLI ('gh') is not installed on PATH; install from https://cli.github.com or use a Personal Access Token")
+	}
+	cleanHost := strings.TrimSpace(host)
+	if cleanHost == "" || strings.EqualFold(cleanHost, "github") {
+		cleanHost = "github.com"
+	}
+
+	uiInfo(fmt.Sprintf("Launching browser sign-in for %s via GitHub CLI ('gh')...", cleanHost))
+	ghCmd := exec.Command("gh", "auth", "login", "--hostname", cleanHost, "--git-protocol", "https", "--web")
+	ghCmd.Stdin = os.Stdin
+	ghCmd.Stdout = os.Stdout
+	ghCmd.Stderr = os.Stderr
+	if err := ghCmd.Run(); err != nil {
+		return nil, fmt.Errorf("GitHub browser sign-in did not complete: %w", err)
+	}
+
+	// Prefer hinted username if it was just signed in; otherwise fall back to newly active gh account.
+	var tok string
+	var tErr error
+	if strings.TrimSpace(hintUsername) != "" {
+		tok, tErr = services.ImportGHTokenForHostAndUser(cleanHost, hintUsername)
+	}
+	if tErr != nil || tok == "" {
+		tok, tErr = services.ImportGHTokenForHostAndUser(cleanHost, "")
+	}
+	if tErr != nil || tok == "" {
+		return nil, fmt.Errorf("browser sign-in finished, but could not read token from 'gh auth token': %v", tErr)
+	}
+
+	res, impErr := services.ImportFromGitHub(db, ctx, user.ID, tok)
+	if impErr != nil {
+		return nil, impErr
+	}
+	uiSuccess(fmt.Sprintf("Connected GitHub account %s and saved encrypted token to vault.", uiBold(res.PrimaryAccountName)))
+	return findAccountAfterImport(ctx, db, user.ID, res)
+}
+
+func findAccountAfterImport(ctx context.Context, db *gorm.DB, userID uuid.UUID, res *services.ImportResult) (*models.Account, error) {
+	accountRepo := repository.NewAccountRepository(db)
+	if res != nil && res.PrimaryAccountID != uuid.Nil {
+		if acc, err := accountRepo.FindByID(ctx, res.PrimaryAccountID); err == nil && acc != nil {
+			return acc, nil
+		}
+	}
+	accounts, err := accountRepo.FindByUserID(ctx, userID)
+	if err != nil || len(accounts) == 0 {
+		return nil, fmt.Errorf("account was imported but could not be loaded")
+	}
+	if res != nil && res.PrimaryAccountName != "" {
+		for i := range accounts {
+			if strings.EqualFold(accounts[i].Name, res.PrimaryAccountName) {
+				return &accounts[i], nil
+			}
+		}
+	}
+	return &accounts[len(accounts)-1], nil
+}
+
+// connectAccountInteractiveCLI runs a modern gh/create-next-app style inline sign-in wizard
+// and returns the newly connected (or updated) GitMultiverse account ready for immediate binding.
+func connectAccountInteractiveCLI(ctx context.Context, db *gorm.DB, user *models.User, hintHost, hintUsername string) (*models.Account, error) {
+	if !IsInteractiveTTY() {
+		return nil, errNonInteractivePrompt("Connect a new Git account")
+	}
+
+	lowHost := strings.ToLower(strings.TrimSpace(hintHost))
+	isGitLabHint := strings.Contains(lowHost, "gitlab")
+	hasGH := isGHCLIAvailable() && !isGitLabHint
+
+	type methodEntry struct {
+		id    string
+		label string
+	}
+	var methods []methodEntry
+	if hasGH {
+		methods = append(methods, methodEntry{
+			id:    "gh-web",
+			label: "Sign in with Browser via GitHub CLI ('gh') — fastest, no manual token",
+		})
+	}
+	methods = append(methods,
+		methodEntry{
+			id:    "pat",
+			label: "Sign in with Personal Access Token (GitHub / GitLab — guided browser link)",
+		},
+		methodEntry{
+			id:    "device",
+			label: "Sign in with GitHub Device Flow (OAuth App Client ID)",
+		},
+		methodEntry{
+			id:    "import-local",
+			label: "Auto-import existing local Git / SSH identities from this PC",
+		},
+		methodEntry{
+			id:    "manual",
+			label: "Create local / SSH profile manually",
+		},
+	)
+
+	labels := make([]string, len(methods))
+	for i, m := range methods {
+		labels[i] = m.label
+	}
+
+	title := "Connect a new Git account:"
+	if hintUsername != "" {
+		title = fmt.Sprintf("Connect account for '%s':", hintUsername)
+	}
+	sel, err := SelectOption(title, labels, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	switch methods[sel].id {
+	case "gh-web":
+		host := "github.com"
+		if hintHost != "" && !strings.Contains(lowHost, "gitlab") {
+			host = hintHost
+		}
+		return loginViaGHCLIAndImport(ctx, db, user, host, hintUsername)
+
+	case "pat":
+		defaultProv := 0
+		if isGitLabHint {
+			defaultProv = 1
+		}
+		provIdx, pErr := SelectOption("Select Git platform:", []string{"GitHub", "GitLab"}, defaultProv)
+		if pErr != nil {
+			return nil, pErr
+		}
+		tokenURL := githubNewPATURL
+		provName := "GitHub"
+		if provIdx == 1 {
+			tokenURL = gitlabNewPATURL
+			provName = "GitLab"
+		}
+		fmt.Println()
+		uiInfo(fmt.Sprintf("Create a %s token with repo/user scopes here:", provName))
+		fmt.Printf("    %s\n", uiCyan(tokenURL))
+		if openNow, cErr := Confirm(fmt.Sprintf("Open %s token page in your browser now?", provName), false); cErr == nil && openNow {
+			if bErr := services.OpenBrowserURL(tokenURL); bErr != nil {
+				uiWarn(fmt.Sprintf("Could not open browser automatically: %v", bErr))
+			}
+		}
+		tok, tErr := InputPassword(fmt.Sprintf("Paste %s Personal Access Token:", provName), true)
+		if tErr != nil {
+			return nil, tErr
+		}
+		var res *services.ImportResult
+		var impErr error
+		if provIdx == 0 {
+			res, impErr = services.ImportFromGitHub(db, ctx, user.ID, tok)
+		} else {
+			res, impErr = services.ImportFromGitLab(db, ctx, user.ID, tok)
+		}
+		if impErr != nil {
+			return nil, impErr
+		}
+		uiSuccess(fmt.Sprintf("Connected %s account %s and saved encrypted token to vault.", provName, uiBold(res.PrimaryAccountName)))
+		return findAccountAfterImport(ctx, db, user.ID, res)
+
+	case "device":
+		clientID, cErr := InputString("GitHub OAuth App Client ID:", "", true)
+		if cErr != nil {
+			return nil, cErr
+		}
+		df, dErr := services.StartGitHubDeviceFlow(clientID, nil)
+		if dErr != nil {
+			return nil, dErr
+		}
+		fmt.Println()
+		uiInfo(fmt.Sprintf("Open: %s", uiCyan(df.VerificationURI)))
+		uiInfo(fmt.Sprintf("Code: %s", uiBold(df.UserCode)))
+		_ = services.OpenBrowserURL(df.VerificationURI)
+		uiInfo("Waiting for browser authorization...")
+		oauthToken, pErr := services.PollGitHubDeviceToken(ctx, clientID, df)
+		if pErr != nil {
+			return nil, pErr
+		}
+		res, impErr := services.ImportFromGitHub(db, ctx, user.ID, oauthToken.AccessToken)
+		if impErr != nil {
+			return nil, impErr
+		}
+		uiSuccess(fmt.Sprintf("Authorized & connected %s!", uiBold(res.PrimaryAccountName)))
+		return findAccountAfterImport(ctx, db, user.ID, res)
+
+	case "import-local":
+		added, sshCount, impErr := importLocalAccountsAndSSHCLI(ctx, db, user.ID)
+		if impErr != nil {
+			return nil, impErr
+		}
+		if added == 0 {
+			uiWarn("No new local Git identities found; switching to manual setup.")
+			return createAccountInteractiveAndReturnCLI(ctx, db, user.ID)
+		}
+		uiSuccess(fmt.Sprintf("Imported %d local profile(s) and %d SSH key(s).", added, sshCount))
+		accounts, aErr := repository.NewAccountRepository(db).FindByUserID(ctx, user.ID)
+		if aErr != nil || len(accounts) == 0 {
+			return nil, fmt.Errorf("no accounts available after import")
+		}
+		if len(accounts) == 1 {
+			return &accounts[0], nil
+		}
+		return SelectAccount(accounts, "Choose the imported account to use:", len(accounts)-1)
+
+	default:
+		return createAccountInteractiveAndReturnCLI(ctx, db, user.ID)
+	}
+}
+
 // ensureAccountsAvailableInteractive handles 0-account setups cleanly inside CLI commands like `gitm init` or `gitm commit`.
 func ensureAccountsAvailableInteractive(ctx context.Context, db *gorm.DB, user *models.User, skipPrompts bool) ([]models.Account, error) {
 	accountRepo := repository.NewAccountRepository(db)
@@ -27,62 +256,14 @@ func ensureAccountsAvailableInteractive(ctx context.Context, db *gorm.DB, user *
 	if len(accounts) > 0 {
 		return accounts, nil
 	}
-	if skipPrompts || services.IsNonInteractiveEnv() {
-		return nil, fmt.Errorf("no accounts configured. Add one with 'gitm account add' or 'gitm auth github'")
+	if skipPrompts || !IsInteractiveTTY() {
+		return nil, fmt.Errorf("no accounts configured. Add one with 'gitm auth login' or 'gitm account add'")
 	}
 
-	fmt.Println("\n  No GitMultiverse accounts configured yet — let's set up your first account:")
-	idx, selErr := SelectOption("Choose setup method:", []string{
-		"Paste GitHub / GitLab Personal Access Token (auto-fills profile & enables 403-free push)",
-		"Auto-import existing local Git / SSH identities from this PC",
-		"Create profile manually (SSH or local identity)",
-	}, 0)
-	if selErr != nil {
-		return nil, selErr
+	uiBanner("Welcome to GitMultiverse", "No Git accounts connected yet — let's connect your first account.")
+	if _, err := connectAccountInteractiveCLI(ctx, db, user, "", ""); err != nil {
+		return nil, err
 	}
-
-	switch idx {
-	case 0:
-		provIdx, pErr := SelectOption("Platform:", []string{"GitHub", "GitLab"}, 0)
-		if pErr != nil {
-			return nil, pErr
-		}
-		tok, tErr := InputPassword("Paste Personal Access Token (PAT):", true)
-		if tErr != nil {
-			return nil, tErr
-		}
-		if provIdx == 0 {
-			res, impErr := services.ImportFromGitHub(db, ctx, user.ID, tok)
-			if impErr != nil {
-				return nil, impErr
-			}
-			fmt.Printf("  ✅ Imported %d GitHub account(s) & saved encrypted PAT.\n", res.AccountsCreated)
-		} else {
-			res, impErr := services.ImportFromGitLab(db, ctx, user.ID, tok)
-			if impErr != nil {
-				return nil, impErr
-			}
-			fmt.Printf("  ✅ Imported %d GitLab account(s) & saved encrypted PAT.\n", res.AccountsCreated)
-		}
-	case 1:
-		added, sshCount, impErr := importLocalAccountsAndSSHCLI(ctx, db, user.ID)
-		if impErr != nil {
-			return nil, impErr
-		}
-		if added == 0 {
-			fmt.Println("  No local Git accounts detected; switching to manual setup.")
-			if err := createAccountInteractiveCLI(ctx, db, user.ID); err != nil {
-				return nil, err
-			}
-		} else {
-			fmt.Printf("  ✅ Imported %d local profile(s) and %d SSH key(s).\n", added, sshCount)
-		}
-	default:
-		if err := createAccountInteractiveCLI(ctx, db, user.ID); err != nil {
-			return nil, err
-		}
-	}
-
 	return accountRepo.FindByUserID(ctx, user.ID)
 }
 
@@ -148,10 +329,10 @@ func importLocalAccountsAndSSHCLI(ctx context.Context, db *gorm.DB, userID uuid.
 	return accountsAdded, sshKeysAdded, nil
 }
 
-func createAccountInteractiveCLI(ctx context.Context, db *gorm.DB, userID uuid.UUID) error {
+func createAccountInteractiveAndReturnCLI(ctx context.Context, db *gorm.DB, userID uuid.UUID) (*models.Account, error) {
 	name, email, username, provider, isDefault, token, err := runAccountAddInteractive()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	account := &models.Account{
 		UserID:      userID,
@@ -165,15 +346,15 @@ func createAccountInteractiveCLI(ctx context.Context, db *gorm.DB, userID uuid.U
 		Settings:    models.MapJSON{"displayName": name},
 	}
 	if err := repository.NewAccountRepository(db).Create(ctx, account); err != nil {
-		return err
+		return nil, err
 	}
 	createDefaultPatternsForAccount(ctx, db, account.ID, username, email)
 	if token != "" {
 		if err := services.StorePAT(db, ctx, userID, account.ID, provider, username, token, "pat"); err != nil {
-			fmt.Printf("  ⚠️  Account created, but could not save token: %v\n", err)
+			uiWarn(fmt.Sprintf("Account created, but could not save token: %v", err))
 		}
 	}
-	return nil
+	return account, nil
 }
 
 func createDefaultPatternsForAccount(ctx context.Context, db *gorm.DB, accountID uuid.UUID, username, email string) {
@@ -226,26 +407,53 @@ func ensureAccountAuthInInit(ctx context.Context, db *gorm.DB, user *models.User
 		return hasPAT, hasSSH
 	}
 
-	fmt.Printf("\n  ℹ️  '%s' does not have an HTTPS token or linked SSH key yet.\n", acc.Name)
-	idx, err := SelectOption("Set up push auth now (so git push works on first try)?", []string{
+	fmt.Printf("\n  %s '%s' does not have an HTTPS token or linked SSH key yet.\n", uiCyan("•"), uiBold(acc.Name))
+	var authChoices []string
+	var authIDs []string
+	if strings.EqualFold(acc.Provider, models.ProviderGitHub) && isGHCLIAvailable() {
+		authChoices = append(authChoices, "Sign in with Browser via GitHub CLI ('gh') — 1-click web login")
+		authIDs = append(authIDs, "gh-web")
+	}
+	authChoices = append(authChoices,
 		"Paste Personal Access Token (PAT) for HTTPS push",
 		"Link an existing SSH key (~/.ssh)",
 		"Skip for now (git push will prompt automatically when needed)",
-	}, 0)
+	)
+	authIDs = append(authIDs, "pat", "ssh", "skip")
+
+	idx, err := SelectOption("Set up push auth now (so git push works on first try)?", authChoices, 0)
 	if err != nil {
 		return hasPAT, hasSSH
 	}
 
-	switch idx {
-	case 0:
+	switch authIDs[idx] {
+	case "gh-web":
+		if _, gErr := loginViaGHCLIAndImport(ctx, db, user, "github.com", acc.Username); gErr == nil {
+			hasPAT = services.HasPAT(db, ctx, acc.ID)
+			if !hasPAT && acc.Username != "" {
+				if tok, tErr := services.ImportGHTokenForAccount(acc.Username); tErr == nil && tok != "" {
+					if services.StorePAT(db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "gh-cli") == nil {
+						hasPAT = true
+					}
+				}
+			}
+		} else {
+			uiWarn(gErr.Error())
+		}
+	case "pat":
+		tokenURL := githubNewPATURL
+		if strings.EqualFold(acc.Provider, models.ProviderGitLab) {
+			tokenURL = gitlabNewPATURL
+		}
+		uiInfo(fmt.Sprintf("Token page: %s", uiCyan(tokenURL)))
 		tok, tErr := InputPassword(fmt.Sprintf("Enter PAT for %s (%s):", acc.Name, acc.Provider), false)
 		if tErr == nil && tok != "" {
 			if err := services.StorePAT(db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "pat"); err == nil {
 				hasPAT = true
-				fmt.Println("  ✅ Encrypted PAT saved to vault.")
+				uiSuccess("Encrypted PAT saved to vault.")
 			}
 		}
-	case 1:
+	case "ssh":
 		_, _, _ = importLocalAccountsAndSSHCLI(ctx, db, user.ID)
 		keys, kErr := repository.NewSSHKeyRepository(db).FindByUserID(ctx, user.ID)
 		if kErr == nil && len(keys) > 0 {
@@ -259,10 +467,10 @@ func ensureAccountAuthInInit(ctx context.Context, db *gorm.DB, user *models.User
 				_ = db.WithContext(ctx).Model(&models.Account{}).Where("id = ?", acc.ID).Update("ssh_key_id", &keyID).Error
 				acc.SSHKeyID = &keyID
 				hasSSH = true
-				fmt.Printf("  ✅ Linked SSH key '%s' to %s.\n", keys[kIdx].Name, acc.Name)
+				uiSuccess(fmt.Sprintf("Linked SSH key '%s' to %s.", keys[kIdx].Name, acc.Name))
 			}
 		} else {
-			fmt.Println("  No SSH keys found in ~/.ssh. Create one anytime via 'gitm ssh-key generate'.")
+			uiInfo("No SSH keys found in ~/.ssh. Create one anytime via 'gitm ssh-key generate'.")
 		}
 	}
 	return hasPAT, hasSSH
