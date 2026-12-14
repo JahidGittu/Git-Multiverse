@@ -6,11 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlecAivazis/survey/v2"
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
@@ -18,26 +17,23 @@ import (
 
 // runAccountAddInteractive prompts for account details (arrow keys, input fields, and optional inline PAT).
 func runAccountAddInteractive() (name, email, username, provider string, isDefault bool, token string, err error) {
+	if !IsInteractiveTTY() {
+		return "", "", "", "", false, "", fmt.Errorf("non-interactive mode requires flags: gitm account add --name <name> --email <email> --username <user>")
+	}
 	fmt.Println("\n  Add Git Account (use arrow keys ↑↓ to select, Enter to confirm)")
 
-	if err := survey.AskOne(&survey.Input{
-		Message: "Profile name:",
-		Help:    "e.g. personal, work, github-org",
-	}, &name, survey.WithValidator(survey.Required)); err != nil {
+	name, err = InputString("Profile name (e.g. personal, work):", "", true)
+	if err != nil {
 		return "", "", "", "", false, "", err
 	}
 
-	if err := survey.AskOne(&survey.Input{
-		Message: "Email:",
-		Help:    "Git commit author email",
-	}, &email, survey.WithValidator(survey.Required)); err != nil {
+	email, err = InputString("Email (Git commit author email):", "", true)
+	if err != nil {
 		return "", "", "", "", false, "", err
 	}
 
-	if err := survey.AskOne(&survey.Input{
-		Message: "Username:",
-		Help:    "Git provider username",
-	}, &username, survey.WithValidator(survey.Required)); err != nil {
+	username, err = InputString("Username (Git provider username):", "", true)
+	if err != nil {
 		return "", "", "", "", false, "", err
 	}
 
@@ -53,10 +49,8 @@ func runAccountAddInteractive() (name, email, username, provider string, isDefau
 		token = strings.TrimSpace(tok)
 	}
 
-	if err := survey.AskOne(&survey.Confirm{
-		Message: "Set as default account?",
-		Default: false,
-	}, &isDefault); err != nil {
+	isDefault, err = Confirm("Set as default account?", false)
+	if err != nil {
 		return "", "", "", "", false, "", err
 	}
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -56,12 +56,33 @@ type FeatureConfig struct {
 	AutoPermissions bool
 }
 
-// NewConfig creates a new Config instance
+// Dir returns the canonical GitMultiverse configuration directory without creating it on disk (P1-3).
+// Precedence: GITM_CONFIG_DIR -> $XDG_CONFIG_HOME/gitmultiverse -> ~/.config/gitmultiverse.
+func Dir() string {
+	if custom := strings.TrimSpace(os.Getenv("GITM_CONFIG_DIR")); custom != "" {
+		return filepath.Clean(custom)
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(filepath.Clean(xdg), "gitmultiverse")
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		return filepath.Join(os.TempDir(), "gitmultiverse")
+	}
+	return filepath.Join(homeDir, ".config", "gitmultiverse")
+}
+
+// DefaultDBPath returns the default SQLite database path without creating any directories on disk.
+func DefaultDBPath() string {
+	return filepath.Join(Dir(), "gitmultiverse.db")
+}
+
+// NewConfig creates a new Config instance without performing any filesystem writes (P1-3).
 func NewConfig() *Config {
 	return &Config{
 		Database: DatabaseConfig{
 			Driver: getEnv("DB_DRIVER", "sqlite"),
-			DSN:    getEnv("DB_DSN", getDefaultDBPath()),
+			DSN:    getEnv("DB_DSN", DefaultDBPath()),
 			Debug:  getEnvBool("DB_DEBUG", false),
 		},
 		Server: ServerConfig{
@@ -70,7 +91,7 @@ func NewConfig() *Config {
 			Mode: getEnv("SERVER_MODE", "development"),
 		},
 		Security: SecurityConfig{
-			JWTSecret: getJWTSecret(),
+			JWTSecret: getJWTSecretReadOnly(),
 			HashCost:  getEnvInt("HASH_COST", 14),
 		},
 		Features: FeatureConfig{
@@ -116,60 +137,50 @@ func getEnvBool(key string, defaultValue bool) bool {
 	return defaultValue
 }
 
-// getJWTSecret gets the JWT secret from environment or generates a cryptographically random secret.
-func getJWTSecret() string {
-	secret := strings.TrimSpace(getEnv("JWT_SECRET", ""))
-	if secret != "" {
+// getJWTSecretReadOnly reads JWT_SECRET or an existing .jwt_secret file without ever creating
+// directories or writing files on disk (read-only CLI commands stay zero-write, P1-3).
+func getJWTSecretReadOnly() string {
+	if secret := strings.TrimSpace(getEnv("JWT_SECRET", "")); secret != "" {
 		return secret
 	}
-
-	homeDir, err := os.UserHomeDir()
-	if err == nil && homeDir != "" {
-		secretPath := filepath.Join(homeDir, ".config", "gitmultiverse", ".jwt_secret")
-		if data, rErr := os.ReadFile(secretPath); rErr == nil {
-			if trimmed := strings.TrimSpace(string(data)); len(trimmed) >= 32 {
-				return trimmed
-			}
-		}
-		rawBytes := make([]byte, 32)
-		if _, rErr := rand.Read(rawBytes); rErr == nil {
-			secret = hex.EncodeToString(rawBytes)
-			if mkErr := os.MkdirAll(filepath.Dir(secretPath), 0700); mkErr == nil {
-				if f, oErr := os.OpenFile(secretPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); oErr == nil {
-					_, _ = f.WriteString(secret)
-					_ = f.Close()
-					return secret
-				}
-				if data, rErr := os.ReadFile(secretPath); rErr == nil {
-					if trimmed := strings.TrimSpace(string(data)); len(trimmed) >= 32 {
-						return trimmed
-					}
-				}
-			}
-			return secret
+	secretPath := filepath.Join(Dir(), ".jwt_secret")
+	if data, rErr := os.ReadFile(secretPath); rErr == nil {
+		if trimmed := strings.TrimSpace(string(data)); len(trimmed) >= 32 {
+			return trimmed
 		}
 	}
-
-	// Ephemeral per-process CSPRNG secret if disk persistence failed (never use a hardcoded static string).
+	// Ephemeral per-process CSPRNG secret (never persisted during CLI startup).
 	rawBytes := make([]byte, 32)
 	_, _ = rand.Read(rawBytes)
 	return hex.EncodeToString(rawBytes)
 }
 
-// getDefaultDBPath returns the default database path for SQLite
-func getDefaultDBPath() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		log.Printf("Error getting home directory: %v, using temp", err)
-		homeDir = os.TempDir()
+// OpenDBReadOnlyIfExists opens an existing SQLite database in read-only mode without creating
+// directories, DB files, or WAL sidecar files. Returns (nil, os.ErrNotExist) when no DB exists yet (P1-3).
+func OpenDBReadOnlyIfExists(cfg *Config) (*gorm.DB, error) {
+	if cfg == nil {
+		cfg = NewConfig()
 	}
-	dbDir := filepath.Join(homeDir, ".config", "gitmultiverse")
-	if err := os.MkdirAll(dbDir, 0700); err != nil {
-		log.Printf("Error creating database directory: %v, using temp", err)
-		dbDir = filepath.Join(os.TempDir(), "gitmultiverse")
-		_ = os.MkdirAll(dbDir, 0700)
+	if cfg.Database.Driver == "sqlite" {
+		dsn := cfg.Database.DSN
+		if !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
+			info, err := os.Stat(dsn)
+			if err != nil {
+				return nil, err
+			}
+			if info.IsDir() || info.Size() == 0 {
+				return nil, os.ErrNotExist
+			}
+			roDSN := dsn + "?_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
+			if strings.Contains(dsn, "?") {
+				roDSN = dsn + "&_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
+			}
+			return gorm.Open(sqlite.Open(roDSN), &gorm.Config{
+				Logger: logger.Discard,
+			})
+		}
 	}
-	return filepath.Join(dbDir, "gitmultiverse.db")
+	return InitializeDB(cfg)
 }
 
 func buildSQLiteDSN(rawDSN string) string {
@@ -189,12 +200,17 @@ func buildSQLiteDSN(rawDSN string) string {
 	return rawDSN + sep + strings.Join(params, "&")
 }
 
-// InitializeDB initializes the database connection
+// InitializeDB initializes the database connection (creating the config directory only when writing).
 func InitializeDB(cfg *Config) (*gorm.DB, error) {
 	var dialector gorm.Dialector
 
 	switch cfg.Database.Driver {
 	case "sqlite":
+		if !strings.Contains(cfg.Database.DSN, ":memory:") && !strings.Contains(cfg.Database.DSN, "mode=memory") {
+			if err := os.MkdirAll(filepath.Dir(cfg.Database.DSN), 0700); err != nil {
+				return nil, fmt.Errorf("create config directory: %w", err)
+			}
+		}
 		dialector = sqlite.Open(buildSQLiteDSN(cfg.Database.DSN))
 	case "postgres":
 		dialector = postgres.Open(cfg.Database.DSN)

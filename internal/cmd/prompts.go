@@ -2,12 +2,31 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/AlecAivazis/survey/v2/terminal"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	"golang.org/x/term"
 )
+
+// IsInteractiveTTY is the single authoritative check for whether CLI prompts may run.
+// Returns true ONLY when both stdin and stdout are attached to a real terminal AND
+// GITM_NONINTERACTIVE / CI environment guards are not set.
+func IsInteractiveTTY() bool {
+	if services.IsNonInteractiveEnv() {
+		return false
+	}
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+// errNonInteractivePrompt returns a clear, actionable error instead of letting survey crash with
+// Windows "Incorrect function." or hang on EOF when stdin/stdout is not a TTY.
+func errNonInteractivePrompt(message string) error {
+	return fmt.Errorf("interactive prompt %q requires a TTY (pass explicit flags or --yes in non-interactive/CI mode)", strings.TrimSpace(message))
+}
 
 // IsInterrupt returns true if err is Ctrl+C (user cancelled).
 func IsInterrupt(err error) bool {
@@ -18,6 +37,9 @@ func IsInterrupt(err error) bool {
 func SelectAccount(accounts []models.Account, message string, defaultIdx int) (*models.Account, error) {
 	if len(accounts) == 0 {
 		return nil, fmt.Errorf("no accounts available")
+	}
+	if !IsInteractiveTTY() {
+		return nil, errNonInteractivePrompt(message)
 	}
 	options := make([]string, len(accounts))
 	for i, acc := range accounts {
@@ -39,6 +61,9 @@ func SelectAccount(accounts []models.Account, message string, defaultIdx int) (*
 
 // InputString prompts for a single-line string with optional default.
 func InputString(message, defaultVal string, required bool) (string, error) {
+	if !IsInteractiveTTY() {
+		return "", errNonInteractivePrompt(message)
+	}
 	prompt := &survey.Input{
 		Message: message,
 		Default: defaultVal,
@@ -56,6 +81,9 @@ func InputString(message, defaultVal string, required bool) (string, error) {
 
 // InputPassword prompts for sensitive input (tokens, passwords) with masked input.
 func InputPassword(message string, required bool) (string, error) {
+	if !IsInteractiveTTY() {
+		return "", errNonInteractivePrompt(message)
+	}
 	prompt := &survey.Password{
 		Message: message,
 	}
@@ -75,6 +103,9 @@ func SelectOption(message string, options []string, defaultIdx int) (int, error)
 	if len(options) == 0 {
 		return -1, fmt.Errorf("no options available")
 	}
+	if !IsInteractiveTTY() {
+		return -1, errNonInteractivePrompt(message)
+	}
 	var idx int
 	prompt := &survey.Select{
 		Message:  message,
@@ -90,6 +121,9 @@ func SelectOption(message string, options []string, defaultIdx int) (int, error)
 
 // Confirm shows a y/n prompt.
 func Confirm(message string, defaultVal bool) (bool, error) {
+	if !IsInteractiveTTY() {
+		return false, errNonInteractivePrompt(message)
+	}
 	var out bool
 	prompt := &survey.Confirm{
 		Message: message,
@@ -121,6 +155,9 @@ func SelectOptionWithValue(message string, options []string, defaultVal string) 
 func MultiSelectAccount(accounts []models.Account, message string) ([]*models.Account, error) {
 	if len(accounts) == 0 {
 		return nil, fmt.Errorf("no accounts available")
+	}
+	if !IsInteractiveTTY() {
+		return nil, errNonInteractivePrompt(message)
 	}
 	options := make([]string, len(accounts))
 	for i, acc := range accounts {

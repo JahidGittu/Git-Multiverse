@@ -7,11 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"gorm.io/gorm"
 )
 
 // sshKeyCmd represents the ssh-key command
@@ -234,13 +235,54 @@ var sshKeyListCmd = &cobra.Command{
 	},
 }
 
+// resolveSSHKeyByIDOrPrefix resolves a full UUID, 8-char short ID, unique UUID prefix, or exact key name (P1-8).
+func resolveSSHKeyByIDOrPrefix(ctx context.Context, db *gorm.DB, sshKeyRepo *repository.SSHKeyRepository, rawArg string) (*models.SSHKey, error) {
+	q := strings.TrimSpace(rawArg)
+	if q == "" {
+		return nil, fmt.Errorf("SSH key ID or prefix is required")
+	}
+	if id, parseErr := uuid.Parse(q); parseErr == nil {
+		key, err := sshKeyRepo.FindByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("SSH key not found: %w", err)
+		}
+		return key, nil
+	}
+	user, uErr := repository.NewUserRepository(db).FindGuest(ctx)
+	if uErr != nil {
+		return nil, fmt.Errorf("no user found")
+	}
+	keys, kErr := sshKeyRepo.FindByUserID(ctx, user.ID)
+	if kErr != nil {
+		return nil, fmt.Errorf("failed to list SSH keys: %w", kErr)
+	}
+	low := strings.ToLower(q)
+	var matches []models.SSHKey
+	for _, k := range keys {
+		if strings.HasPrefix(strings.ToLower(k.ID.String()), low) || strings.EqualFold(k.Name, q) {
+			matches = append(matches, k)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("SSH key %q not found (run 'gitm ssh-key list' to view key IDs)", q)
+	}
+	if len(matches) > 1 {
+		var desc []string
+		for _, m := range matches {
+			desc = append(desc, fmt.Sprintf("%s (%s)", m.ID.String()[:8], m.Name))
+		}
+		return nil, fmt.Errorf("ambiguous SSH key prefix %q matches %d keys: %s — provide more characters", q, len(matches), strings.Join(desc, ", "))
+	}
+	return &matches[0], nil
+}
+
 // sshKeyDeleteCmd represents the ssh-key delete command
 var sshKeyDeleteCmd = &cobra.Command{
-	Use:     "delete [key-id]",
+	Use:     "delete [key-id-or-prefix]",
 	Aliases: []string{"del"},
-	Short:   "Delete an SSH key",
-	Long:  "Delete an SSH key. Run without ID for interactive selection (↑↓ arrow keys).",
-	Args:  cobra.MaximumNArgs(1),
+	Short:   "Delete an SSH key by full UUID, 8-char short ID, prefix, or name",
+	Long:    "Delete an SSH key. Accepts full UUID, 8-char short ID from 'ssh-key list', unique prefix, or key name.",
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		force, _ := cmd.Flags().GetBool("force")
 
@@ -254,13 +296,9 @@ var sshKeyDeleteCmd = &cobra.Command{
 
 		var key *models.SSHKey
 		if len(args) > 0 {
-			id, parseErr := uuid.Parse(args[0])
-			if parseErr != nil {
-				return fmt.Errorf("invalid key ID: %w", parseErr)
-			}
-			key, err = sshKeyRepo.FindByID(ctx, id)
+			key, err = resolveSSHKeyByIDOrPrefix(ctx, db, sshKeyRepo, args[0])
 			if err != nil {
-				return fmt.Errorf("SSH key not found: %w", err)
+				return err
 			}
 		} else {
 			user, uErr := repository.NewUserRepository(db).FindGuest(ctx)
@@ -290,8 +328,18 @@ var sshKeyDeleteCmd = &cobra.Command{
 
 		// Confirm deletion
 		if !force {
-			ok, err := Confirm(fmt.Sprintf("Delete SSH key '%s' (%s)?", key.Name, key.Fingerprint), false)
-			if err != nil || !ok {
+			if !IsInteractiveTTY() {
+				return fmt.Errorf("non-interactive mode requires --force to delete SSH key '%s'", key.Name)
+			}
+			ok, cErr := Confirm(fmt.Sprintf("Delete SSH key '%s' (%s)?", key.Name, key.Fingerprint), false)
+			if cErr != nil {
+				if IsInterrupt(cErr) {
+					fmt.Println("  Cancelled.")
+					return nil
+				}
+				return cErr
+			}
+			if !ok {
 				fmt.Println("  Cancelled.")
 				return nil
 			}
@@ -309,9 +357,9 @@ var sshKeyDeleteCmd = &cobra.Command{
 
 // sshKeyShowCmd represents the ssh-key show command
 var sshKeyShowCmd = &cobra.Command{
-	Use:   "show [key-id]",
+	Use:   "show [key-id-or-prefix]",
 	Short: "Show SSH key details",
-	Long:  "Display the public key. Run without ID for interactive selection (↑↓ arrow keys).",
+	Long:  "Display the public key. Accepts full UUID, 8-char short ID, unique prefix, or key name.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		db, err := initDB()
@@ -324,13 +372,9 @@ var sshKeyShowCmd = &cobra.Command{
 
 		var key *models.SSHKey
 		if len(args) > 0 {
-			id, parseErr := uuid.Parse(args[0])
-			if parseErr != nil {
-				return fmt.Errorf("invalid key ID: %w", parseErr)
-			}
-			key, err = sshKeyRepo.FindByID(ctx, id)
+			key, err = resolveSSHKeyByIDOrPrefix(ctx, db, sshKeyRepo, args[0])
 			if err != nil {
-				return fmt.Errorf("SSH key not found: %w", err)
+				return err
 			}
 		} else {
 			user, uErr := repository.NewUserRepository(db).FindGuest(ctx)

@@ -6,19 +6,96 @@ package services
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 )
 
+const (
+	unixKeystoreSentinel = "GMK-KEYSTORE:v1"
+	unixKeystoreService  = "dev.gitmultiverse.master-key"
+	unixKeystoreAccount  = "default"
+)
+
+func unixKeystoreDisabled() bool {
+	return os.Getenv("GITM_DISABLE_OS_KEYSTORE") == "1"
+}
+
+func storeUnixOSKeystore(rawHex string) error {
+	if unixKeystoreDisabled() {
+		return fmt.Errorf("OS keystore disabled via GITM_DISABLE_OS_KEYSTORE")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("security"); err != nil {
+			return err
+		}
+		cmd := exec.Command("security", "add-generic-password", "-U", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w", rawHex)
+		return cmd.Run()
+	case "linux":
+		if _, err := exec.LookPath("secret-tool"); err != nil {
+			return err
+		}
+		cmd := exec.Command("secret-tool", "store", "--label=GitMultiverse Master Key", "service", unixKeystoreService, "account", unixKeystoreAccount)
+		cmd.Stdin = strings.NewReader(rawHex)
+		return cmd.Run()
+	default:
+		return fmt.Errorf("unsupported OS keystore on %s", runtime.GOOS)
+	}
+}
+
+func loadUnixOSKeystore() (string, error) {
+	if unixKeystoreDisabled() {
+		return "", fmt.Errorf("OS keystore disabled")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command("security", "find-generic-password", "-s", unixKeystoreService, "-a", unixKeystoreAccount, "-w").Output()
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(out)), nil
+	case "linux":
+		out, err := exec.Command("secret-tool", "lookup", "service", unixKeystoreService, "account", unixKeystoreAccount).Output()
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(out)), nil
+	default:
+		return "", fmt.Errorf("unsupported OS keystore on %s", runtime.GOOS)
+	}
+}
+
 func sealMasterKeyForStorage(rawHex string) (string, error) {
-	return strings.TrimSpace(rawHex), nil
+	key := strings.TrimSpace(rawHex)
+	if len(key) < 32 {
+		return "", fmt.Errorf("cannot seal invalid master key")
+	}
+	if err := storeUnixOSKeystore(key); err == nil {
+		return unixKeystoreSentinel, nil
+	}
+	// Headless fallback: 0600 file only when OS keystore is unavailable; surfaced via warning/doctor.
+	_, _ = fmt.Fprintln(os.Stderr, "[GitMultiverse] Warning: OS keystore unavailable; falling back to 0600 master key file.")
+	return key, nil
 }
 
 func unsealMasterKeyFromStorage(stored string) (string, bool, error) {
-	key := strings.TrimSpace(stored)
-	if len(key) < 32 {
+	trimmed := strings.TrimSpace(stored)
+	if trimmed == unixKeystoreSentinel {
+		key, err := loadUnixOSKeystore()
+		if err != nil || len(key) < 32 {
+			return "", false, fmt.Errorf("cannot read master key from OS keystore: %w", err)
+		}
+		return key, false, nil
+	}
+	if len(trimmed) < 32 {
 		return "", false, fmt.Errorf("stored device master key is invalid or corrupted")
 	}
-	return key, false, nil
+	// Attempt one-time migration of legacy plaintext hex key into OS keystore when available.
+	if err := storeUnixOSKeystore(trimmed); err == nil {
+		return trimmed, true, nil
+	}
+	return trimmed, false, nil
 }
 
 func writeExclusivePrivateFile(path string, data []byte) error {

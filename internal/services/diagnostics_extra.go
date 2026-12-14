@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -39,7 +39,9 @@ type SupportBundleResult struct {
 	ChecksFail   int    `json:"checksFail"`
 }
 
-var embeddedCredRegex = regexp.MustCompile(`(https?://)[^@\s/]+:[^@\s/]+@`)
+var (
+	embeddedCredRegex = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^@\s/]+@`)
+)
 
 // TestRepoAuth executes a strictly non-interactive `git ls-remote --heads` probe against the repository's remote
 // so users can verify push/fetch authentication in real time without pushing a commit.
@@ -174,8 +176,8 @@ func BuildSupportBundle(db *gorm.DB, ctx context.Context, userID uuid.UUID, acti
 		if insp, err := InspectRepoConfig(db, ctx, userID, activeRepoPath); err == nil {
 			sb.WriteString("\n## Active Repository Snapshot\n")
 			fmt.Fprintf(&sb, "Path:               %s\n", sanitizeBundleText(insp.RepoPath))
-			fmt.Fprintf(&sb, "ActiveAccount:      %s\n", insp.ActiveAccount)
-			fmt.Fprintf(&sb, "MatchedAccount:     %s\n", insp.MatchedAccount)
+			fmt.Fprintf(&sb, "ActiveAccount:      %s\n", redactIdentityNameForBundle(insp.ActiveAccount))
+			fmt.Fprintf(&sb, "MatchedAccount:     %s\n", redactIdentityNameForBundle(insp.MatchedAccount))
 			fmt.Fprintf(&sb, "CredentialNamespace:%s\n", insp.EffectiveNamespace)
 			fmt.Fprintf(&sb, "UseHttpPath:        %v\n", insp.UseHttpPath)
 			fmt.Fprintf(&sb, "GlobalHookInstalled:%v\n", insp.GlobalHookInstalled)
@@ -203,11 +205,31 @@ func BuildSupportBundle(db *gorm.DB, ctx context.Context, userID uuid.UUID, acti
 	}, nil
 }
 
+func redactIdentityNameForBundle(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 2 {
+		return "***"
+	}
+	return s[:1] + "***" + s[len(s)-1:]
+}
+
 func sanitizeBundleText(input string) string {
 	out := embeddedCredRegex.ReplaceAllString(input, "${1}<redacted>@")
+	// Redact multi-line PEM blocks first
+	out = pemBlockMultiLineRe.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
+	// Reuse T1 secret scanner rules (tokens, JWTs, DB URIs, PEM headers, etc.)
+	out = redactSecretsInline(out)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out = strings.ReplaceAll(out, home, "~")
-		out = strings.ReplaceAll(out, strings.ReplaceAll(home, "\\", "/"), "~")
+		out = strings.ReplaceAll(out, strings.ToLower(home), "~")
+		slashHome := strings.ReplaceAll(home, "\\", "/")
+		out = strings.ReplaceAll(out, slashHome, "~")
+		out = strings.ReplaceAll(out, strings.ToLower(slashHome), "~")
 	}
 	return out
 }
+
+var pemBlockMultiLineRe = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)

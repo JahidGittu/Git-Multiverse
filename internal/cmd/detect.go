@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 
 	"github.com/spf13/cobra"
 )

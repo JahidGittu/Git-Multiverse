@@ -6,17 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/pkg/detection"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -74,6 +73,14 @@ func (gi *GitInterceptor) InterceptCommand(args []string) error {
 	}
 
 	subcmd, rest := parseLeadingGlobalGitFlags(args)
+	// R5: Enforce GITM_AGENT_STRICT=1 blocking destructive agent commands before passthrough or dispatch.
+	if IsAgentStrictMode() {
+		if strictErr := CheckAgentStrictCommand(subcmd, rest); strictErr != nil {
+			fmt.Fprintf(os.Stderr, "\n  [GitMultiverse Agent Guard] %v\n\n", strictErr)
+			return strictErr
+		}
+	}
+
 	switch subcmd {
 	case "clone":
 		for _, a := range rest {
@@ -158,45 +165,67 @@ func ParseCloneArgs(args []string) (repoURL string, targetPath string, otherArgs
 	return repoURL, targetPath, otherArgs
 }
 
+// sanitizeCloneFlags enforces a strict allowlist of safe `git clone` flags,
+// rejecting all `-c`/`--config` (including compact `-ckey=val`), `-u`/`--upload-pack`,
+// `--template`, `--config-env`, and any unknown option.
 func sanitizeCloneFlags(otherArgs []string) ([]string, error) {
-	blockedFlags := map[string]bool{
-		"-u": true, "--upload-pack": true, "--template": true, "--config-env": true,
+	allowedNoValue := map[string]bool{
+		"--single-branch": true, "--no-single-branch": true,
+		"--recurse-submodules": true, "--recursive": true,
+		"--shallow-submodules": true, "--no-shallow-submodules": true,
+		"--no-tags": true, "--mirror": true, "--bare": true,
+		"--quiet": true, "-q": true, "--verbose": true, "-v": true,
+		"--progress": true, "--no-checkout": true, "-n": true,
+		"--sparse": true, "--dissociate": true, "--no-hardlinks": true,
+		"--shared": true, "-s": true, "--local": true, "-l": true,
+	}
+	allowedWithValue := map[string]bool{
+		"--depth": true, "--branch": true, "-b": true,
+		"--filter": true, "--origin": true, "-o": true,
+		"--jobs": true, "-j": true, "--shallow-since": true,
+		"--shallow-exclude": true, "--reference": true, "--reference-if-able": true,
 	}
 	var clean []string
 	for i := 0; i < len(otherArgs); i++ {
 		a := otherArgs[i]
-		low := strings.ToLower(a)
-		if low == "-c" || low == "--config" {
+		low := strings.ToLower(strings.TrimSpace(a))
+		if low == "" {
+			continue
+		}
+		// Explicitly block config injection (-c, -cfoo=bar, --config, --config-env), upload-pack (-u), template
+		if low == "-c" || strings.HasPrefix(low, "-c") && !strings.HasPrefix(low, "--") ||
+			low == "--config" || strings.HasPrefix(low, "--config=") ||
+			low == "--config-env" || strings.HasPrefix(low, "--config-env=") ||
+			low == "-u" || strings.HasPrefix(low, "-u") && !strings.HasPrefix(low, "--") ||
+			low == "--upload-pack" || strings.HasPrefix(low, "--upload-pack=") ||
+			low == "--template" || strings.HasPrefix(low, "--template=") {
+			return nil, fmt.Errorf("disallowed git clone flag blocked for security: %s", a)
+		}
+		if eqIdx := strings.IndexByte(low, '='); eqIdx > 0 {
+			flagName := low[:eqIdx]
+			if allowedWithValue[flagName] || flagName == "--recurse-submodules" {
+				clean = append(clean, a)
+				continue
+			}
+			return nil, fmt.Errorf("clone flag %q is not on the managed clone allowlist", flagName)
+		}
+		if allowedNoValue[low] {
+			clean = append(clean, a)
+			continue
+		}
+		if allowedWithValue[low] {
 			if i+1 >= len(otherArgs) {
-				return nil, fmt.Errorf("missing config value after %s", a)
+				return nil, fmt.Errorf("missing value after clone flag %s", a)
 			}
-			kv := strings.ToLower(otherArgs[i+1])
-			if strings.HasPrefix(kv, "core.sshcommand=") ||
-				strings.HasPrefix(kv, "core.fsmonitor=") ||
-				strings.HasPrefix(kv, "credential.helper=") ||
-				strings.HasPrefix(kv, "core.hookspath=") ||
-				strings.HasPrefix(kv, "protocol.") {
-				return nil, fmt.Errorf("disallowed git config override during managed clone: %s", otherArgs[i+1])
+			val := otherArgs[i+1]
+			if strings.HasPrefix(strings.TrimSpace(val), "-") {
+				return nil, fmt.Errorf("unsafe value %q for clone flag %s", val, a)
 			}
-			clean = append(clean, a, otherArgs[i+1])
+			clean = append(clean, a, val)
 			i++
 			continue
 		}
-		if strings.HasPrefix(low, "--config=") || strings.HasPrefix(low, "-c=") {
-			val := strings.SplitN(low, "=", 2)[1]
-			if strings.HasPrefix(val, "core.sshcommand=") ||
-				strings.HasPrefix(val, "core.fsmonitor=") ||
-				strings.HasPrefix(val, "credential.helper=") ||
-				strings.HasPrefix(val, "core.hookspath=") ||
-				strings.HasPrefix(val, "protocol.") {
-				return nil, fmt.Errorf("disallowed git config override during managed clone: %s", a)
-			}
-		}
-		flagName := strings.SplitN(low, "=", 2)[0]
-		if blockedFlags[flagName] {
-			return nil, fmt.Errorf("flag %s is blocked during managed clone for security", flagName)
-		}
-		clean = append(clean, a)
+		return nil, fmt.Errorf("clone flag %q is not on the managed clone allowlist", a)
 	}
 	return clean, nil
 }
@@ -383,7 +412,7 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 		cmdArgs = append(cmdArgs, targetPath)
 	}
 
-	cmd := exec.Command(resolveRealGitBinary(), cmdArgs...)
+	cmd := pkgGit.SafeWithBinary(resolveRealGitBinary(), "", cmdArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -466,8 +495,7 @@ func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Acco
 
 	gitBin := resolveRealGitBinary()
 	for _, cmdArgs := range commands {
-		cmd := HiddenCmd(gitBin, cmdArgs...)
-		cmd.Dir = repoPath
+		cmd := pkgGit.SafeWithBinary(gitBin, repoPath, cmdArgs...)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
@@ -528,7 +556,7 @@ func getPatternID(pattern *models.Pattern) *uuid.UUID {
 
 // PassthroughGitBinary passes commands directly to the real git binary, preventing self-recursion.
 func PassthroughGitBinary(args []string) error {
-	cmd := exec.Command(resolveRealGitBinary(), args...)
+	cmd := pkgGit.SafeWithBinary(resolveRealGitBinary(), "", args...)
 	cmd.Env = append(os.Environ(), "GITM_PASSTHROUGH=1")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -60,15 +60,15 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           cd frontend && npm ci && npm run build && cd ..
           mkdir -p cmd/GitMultiverse/bin dist-desktop
-          go build -ldflags "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o cmd/GitMultiverse/bin/gitm ./cmd/cli
+          go build -ldflags "-s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$VERSION" -o cmd/GitMultiverse/bin/gitm ./cmd/gitm
           go build -ldflags "-s -w" -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
           cp cmd/GitMultiverse/bin/gitm dist-desktop/gitm
           if [ "$RUNNER_OS" = "Linux" ]; then
-            go build -tags desktop,production,webkit2_41 -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
+            go build -tags desktop,production,webkit2_41 -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
             tar -czf "GitMultiverse-Desktop-Linux-amd64-$VERSION.tar.gz" -C dist-desktop GitMultiverse gitm
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-Linux-amd64-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            go build -tags desktop,production -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
+            go build -tags desktop,production -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
             tar -czf "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" -C dist-desktop GitMultiverse gitm
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           fi

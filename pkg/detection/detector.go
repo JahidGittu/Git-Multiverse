@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/pkg/git"
 )
 
 // DetectionResult represents the result of account detection

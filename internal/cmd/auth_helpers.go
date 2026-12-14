@@ -9,11 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/AlecAivazis/survey/v2"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -308,10 +307,13 @@ func applyRepoErgonomicDefaults(repoDir string) {
 	}
 }
 
-// confirmInteractiveSimple asks a single survey confirm with interrupt handling.
+// confirmInteractiveSimple asks a single guarded confirm prompt (returns false in non-TTY).
 func confirmInteractiveSimple(msg string, def bool) bool {
-	var ok bool
-	if err := survey.AskOne(&survey.Confirm{Message: msg, Default: def}, &ok); err != nil {
+	if !IsInteractiveTTY() {
+		return false
+	}
+	ok, err := Confirm(msg, def)
+	if err != nil {
 		return false
 	}
 	return ok

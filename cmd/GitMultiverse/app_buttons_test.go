@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 )
 
 func runGitTest(t *testing.T, dir string, args ...string) string {

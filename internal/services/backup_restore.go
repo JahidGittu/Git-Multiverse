@@ -16,22 +16,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/ssh"
 	"gorm.io/gorm"
 )
 
 type BackupData struct {
-	Version     string             `json:"version"`
-	CreatedAt   time.Time          `json:"createdAt"`
-	Accounts    []BackupAccount    `json:"accounts"`
-	Patterns    []BackupPattern    `json:"patterns"`
-	Credentials []BackupCredential `json:"credentials,omitempty"`
-	SSHKeys     []BackupSSHKey     `json:"sshKeys,omitempty"`
-	Rules       []DirectoryRule    `json:"rules,omitempty"`
-	Settings    models.MapJSON     `json:"settings,omitempty"`
+	Version          string             `json:"version"`
+	CreatedAt        time.Time          `json:"createdAt"`
+	Accounts         []BackupAccount    `json:"accounts"`
+	Patterns         []BackupPattern    `json:"patterns"`
+	Credentials      []BackupCredential `json:"credentials,omitempty"`
+	SSHKeys          []BackupSSHKey     `json:"sshKeys,omitempty"`
+	EnvVaultIdentity string             `json:"envVaultIdentity,omitempty"`
+	Rules            []DirectoryRule    `json:"rules,omitempty"`
+	Settings         models.MapJSON     `json:"settings,omitempty"`
 }
 
 type BackupAccount struct {
@@ -163,6 +165,9 @@ func CreateBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, includeSec
 	}
 
 	if includeSecrets {
+		if envIDRaw, eErr := ExportLocalEnvIdentityRaw(); eErr == nil && envIDRaw != "" {
+			backup.EnvVaultIdentity = envIDRaw
+		}
 		var keys []models.SSHKey
 		if err := db.WithContext(ctx).Where("user_id = ?", userID).Find(&keys).Error; err != nil {
 			return nil, fmt.Errorf("failed to load SSH keys: %w", err)
@@ -213,8 +218,8 @@ func SaveBackup(backup *BackupData, outputPath, password string) error {
 				break
 			}
 		}
-		if len(backup.Credentials) > 0 || hasPrivKey {
-			return fmt.Errorf("a backup password is required to protect access tokens and SSH private keys")
+		if len(backup.Credentials) > 0 || hasPrivKey || strings.TrimSpace(backup.EnvVaultIdentity) != "" {
+			return fmt.Errorf("a backup password is required to protect access tokens, env vault keys, and SSH private keys")
 		}
 	}
 
@@ -222,18 +227,36 @@ func SaveBackup(backup *BackupData, outputPath, password string) error {
 	if err != nil {
 		return fmt.Errorf("failed to serialize backup: %w", err)
 	}
+	defer zeroByteSlice(data)
 
+	outBytes := data
 	if password != "" {
-		data, err = encrypt(data, password)
+		outBytes, err = encrypt(data, password)
 		if err != nil {
 			return fmt.Errorf("failed to encrypt backup: %w", err)
 		}
 	}
 
-	if err := os.WriteFile(outputPath, data, 0600); err != nil {
+	if err := os.WriteFile(outputPath, outBytes, 0600); err != nil {
 		return fmt.Errorf("failed to write backup file: %w", err)
 	}
 	return nil
+}
+
+// ListAccountsWithStoredPATs returns the names of accounts whose stored HTTPS PATs would be omitted
+// if a backup is exported without includeSecrets=true.
+func ListAccountsWithStoredPATs(db *gorm.DB, ctx context.Context, userID uuid.UUID) []string {
+	var accounts []models.Account
+	if err := db.WithContext(ctx).Where("user_id = ?", userID).Find(&accounts).Error; err != nil {
+		return nil
+	}
+	var names []string
+	for _, acc := range accounts {
+		if tok, err := GetPAT(db, ctx, acc.ID); err == nil && tok != "" {
+			names = append(names, acc.Name)
+		}
+	}
+	return names
 }
 
 // LoadBackup reads and parses a backup file, enforcing decryption on encrypted envelopes and refusing plaintext downgrade when a password is specified.
@@ -246,7 +269,7 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 		return nil, fmt.Errorf("failed to read backup file: %w", err)
 	}
 
-	if bytes.HasPrefix(data, backupMagicV3) || bytes.HasPrefix(data, backupMagicV2) {
+	if bytes.HasPrefix(data, backupMagicV4) || bytes.HasPrefix(data, backupMagicV3) || bytes.HasPrefix(data, backupMagicV2) {
 		if password == "" {
 			return nil, fmt.Errorf("this backup file is encrypted — enter the backup password to restore it")
 		}
@@ -254,6 +277,7 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
 		}
+		defer zeroByteSlice(data)
 	} else if password != "" {
 		// Fail closed when password is provided: never allow plaintext JSON to bypass passphrase verification!
 		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
@@ -263,6 +287,7 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
 		}
+		defer zeroByteSlice(data)
 	}
 
 	var backup BackupData
@@ -467,6 +492,12 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 	}
 
 	var postErrs []string
+	// R6: Restore post-quantum .env vault identity so .env.gitm files open seamlessly after OS format!
+	if strings.TrimSpace(backup.EnvVaultIdentity) != "" {
+		if err := RestoreLocalEnvIdentityRaw(backup.EnvVaultIdentity); err != nil {
+			postErrs = append(postErrs, fmt.Sprintf("env vault identity: %v", err))
+		}
+	}
 	for _, bc := range backup.Credentials {
 		if bc.Token == "" {
 			continue
@@ -507,16 +538,25 @@ func RestoreBackup(db *gorm.DB, ctx context.Context, userID uuid.UUID, backup *B
 var (
 	backupMagicV2 = []byte("GMV2")
 	backupMagicV3 = []byte("GMV3")
+	backupMagicV4 = []byte("GMV4") // Argon2id (t=3, m=64 MiB, p=4) + AES-256-GCM + AAD(magic||salt)
 )
 
-const backupSaltSize = 16
+const (
+	backupSaltSize       = 16
+	argon2Time           = 3
+	argon2MemoryKiB      = 64 * 1024
+	argon2Threads        = 4
+	argon2KeyLen         = 32
+)
 
 func encrypt(plaintext []byte, password string) ([]byte, error) {
 	salt := make([]byte, backupSaltSize)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return nil, err
 	}
-	key := pbkdf2.Key([]byte(password), salt, pbkdf2Iterations, 32, sha256.New)
+	key := argon2.IDKey([]byte(password), salt, argon2Time, argon2MemoryKiB, argon2Threads, argon2KeyLen)
+	defer zeroByteSlice(key)
+
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -532,13 +572,13 @@ func encrypt(plaintext []byte, password string) ([]byte, error) {
 		return nil, err
 	}
 
-	aad := make([]byte, 0, len(backupMagicV3)+backupSaltSize)
-	aad = append(aad, backupMagicV3...)
+	aad := make([]byte, 0, len(backupMagicV4)+backupSaltSize)
+	aad = append(aad, backupMagicV4...)
 	aad = append(aad, salt...)
 
 	sealed := gcm.Seal(nil, nonce, plaintext, aad)
-	out := make([]byte, 0, len(backupMagicV3)+backupSaltSize+len(nonce)+len(sealed))
-	out = append(out, backupMagicV3...)
+	out := make([]byte, 0, len(backupMagicV4)+backupSaltSize+len(nonce)+len(sealed))
+	out = append(out, backupMagicV4...)
 	out = append(out, salt...)
 	out = append(out, nonce...)
 	out = append(out, sealed...)
@@ -546,6 +586,34 @@ func encrypt(plaintext []byte, password string) ([]byte, error) {
 }
 
 func decrypt(ciphertext []byte, password string) ([]byte, error) {
+	if bytes.HasPrefix(ciphertext, backupMagicV4) {
+		if len(ciphertext) < len(backupMagicV4)+backupSaltSize {
+			return nil, fmt.Errorf("encrypted backup envelope is truncated")
+		}
+		rest := ciphertext[len(backupMagicV4):]
+		salt := rest[:backupSaltSize]
+		payload := rest[backupSaltSize:]
+		key := argon2.IDKey([]byte(password), salt, argon2Time, argon2MemoryKiB, argon2Threads, argon2KeyLen)
+		defer zeroByteSlice(key)
+
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		nonceSize := gcm.NonceSize()
+		if len(payload) < nonceSize+gcm.Overhead() {
+			return nil, fmt.Errorf("ciphertext too short")
+		}
+		aad := make([]byte, 0, len(backupMagicV4)+backupSaltSize)
+		aad = append(aad, backupMagicV4...)
+		aad = append(aad, salt...)
+		return gcm.Open(nil, payload[:nonceSize], payload[nonceSize:], aad)
+	}
+
 	decryptPBKDF2 := func(magic, aad []byte) ([]byte, error) {
 		if len(ciphertext) < len(magic)+backupSaltSize {
 			return nil, fmt.Errorf("encrypted backup envelope is truncated")
@@ -554,6 +622,7 @@ func decrypt(ciphertext []byte, password string) ([]byte, error) {
 		salt := rest[:backupSaltSize]
 		payload := rest[backupSaltSize:]
 		key := pbkdf2.Key([]byte(password), salt, pbkdf2Iterations, 32, sha256.New)
+		defer zeroByteSlice(key)
 		block, err := aes.NewCipher(key)
 		if err != nil {
 			return nil, err
@@ -577,14 +646,18 @@ func decrypt(ciphertext []byte, password string) ([]byte, error) {
 	}
 
 	if bytes.HasPrefix(ciphertext, backupMagicV3) {
+		_, _ = fmt.Fprintln(os.Stderr, "[GitMultiverse] Note: restoring legacy PBKDF2 (GMV3) backup; re-export with 'gitm backup' to upgrade to Argon2id (GMV4).")
 		return decryptPBKDF2(backupMagicV3, backupMagicV3)
 	}
 	if bytes.HasPrefix(ciphertext, backupMagicV2) {
+		_, _ = fmt.Fprintln(os.Stderr, "[GitMultiverse] Note: restoring legacy PBKDF2 (GMV2) backup; re-export with 'gitm backup' to upgrade to Argon2id (GMV4).")
 		return decryptPBKDF2(backupMagicV2, nil)
 	}
 
-	// Legacy v1 unsalted SHA-256 format fallback (non-GMV2/GMV3 payloads only)
+	// Legacy v1 unsalted SHA-256 format fallback (read-only deprecation path)
+	_, _ = fmt.Fprintln(os.Stderr, "[GitMultiverse] Warning: restoring deprecated v1 backup format; re-export with 'gitm backup' to upgrade to Argon2id (GMV4).")
 	key := sha256.Sum256([]byte(password))
+	defer zeroByteSlice(key[:])
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err

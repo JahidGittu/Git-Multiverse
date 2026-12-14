@@ -38,7 +38,7 @@ try {
 Write-Host "[3/6] Build CLI & Interceptor..." -ForegroundColor Yellow
 try {
     New-Item -ItemType Directory -Path bin -Force | Out-Null
-    go build -o bin/gitm.exe ./cmd/cli
+    go build -o bin/gitm.exe ./cmd/gitm
     if ($LASTEXITCODE -ne 0) { throw "gitm build failed ($LASTEXITCODE)" }
     go build -o bin/git-interceptor.exe ./cmd/git-interceptor
     if ($LASTEXITCODE -ne 0) { throw "interceptor build failed ($LASTEXITCODE)" }
@@ -80,7 +80,7 @@ Write-Host "[5/6] golangci-lint..." -ForegroundColor Yellow
 try {
     $lintCmd = Get-Command golangci-lint -ErrorAction SilentlyContinue
     if ($lintCmd) {
-        golangci-lint run --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/... ./pkg/...
+        golangci-lint run --build-tags "" ./cmd/gitm/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/... ./pkg/...
         Write-Host "  PASS" -ForegroundColor Green
     } else {
         Write-Host "  SKIP (install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest)" -ForegroundColor Gray

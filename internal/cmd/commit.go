@@ -8,9 +8,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
@@ -32,16 +33,38 @@ Examples:
 		msgFlag, _ := cmd.Flags().GetString("message")
 		allFlag, _ := cmd.Flags().GetBool("all")
 		amendFlag, _ := cmd.Flags().GetBool("amend")
+		resetAuthorFlag, _ := cmd.Flags().GetBool("reset-author")
 		noVerify, _ := cmd.Flags().GetBool("no-verify")
 		yesFlag, _ := cmd.Flags().GetBool("yes")
+		allowSecrets, _ := cmd.Flags().GetBool("allow-secrets")
+		allowConflictMarkers, _ := cmd.Flags().GetBool("allow-conflict-markers")
 		suggestFlag, _ := cmd.Flags().GetBool("suggest")
+
+		// T1-E: Pre-commit safety check MUST run BEFORE invoking any external/BYOK LLM via --suggest.
+		if suggestFlag && !allowSecrets {
+			if safety, sErr := services.InspectRepoPreCommitSafety("."); sErr == nil && safety != nil {
+				if len(safety.EnvFiles) > 0 || len(safety.SecretFindings) > 0 {
+					for _, envF := range safety.EnvFiles {
+						fmt.Printf("\n  🛑 Blocked before AI suggest: sensitive file staged: %s\n", envF)
+					}
+					for _, sec := range safety.SecretFindings {
+						fmt.Printf("\n  🛑 Blocked before AI suggest: [%s] in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
+					}
+					return newSafetyBlockError("commit blocked by pre-commit safety guard before LLM suggest (unstage/encrypt secrets or pass --allow-secrets explicitly)")
+				}
+			}
+		}
 
 		if suggestFlag && msgFlag == "" {
 			sug, sErr := services.SuggestCommitMessage(cmd.Context(), ".")
 			if sErr != nil {
 				return sErr
 			}
-			fmt.Printf("\n  Suggested message [%s]: %s\n", sug.Provider, sug.Message)
+			if sug.FromUnstaged {
+				fmt.Printf("\n  Suggested message [%s, from unstaged working-tree diff]: %s\n", sug.Provider, sug.Message)
+			} else {
+				fmt.Printf("\n  Suggested message [%s]: %s\n", sug.Provider, sug.Message)
+			}
 			if services.IsNonInteractiveEnv() || yesFlag {
 				msgFlag = sug.Message
 			} else {
@@ -54,7 +77,11 @@ Examples:
 		}
 
 		if msgFlag != "" || allFlag || amendFlag {
-			return runSafeCommitCLI(msgFlag, allFlag, amendFlag, noVerify, yesFlag)
+			return runSafeCommitCLI(msgFlag, allFlag, amendFlag, resetAuthorFlag, noVerify, yesFlag, allowSecrets, allowConflictMarkers)
+		}
+
+		if !IsInteractiveTTY() {
+			return fmt.Errorf("non-interactive mode requires -m \"message\", --suggest, or a subcommand (list, rename, reauth, reauth-all)")
 		}
 
 		fmt.Println("\n  📝 Commit Management (↑↓ select, Enter to run)")
@@ -77,14 +104,14 @@ Examples:
 			if mErr != nil {
 				return mErr
 			}
-			return runSafeCommitCLI(msg, false, false, false, false)
+			return runSafeCommitCLI(msg, false, false, false, false, false, false, false)
 		}
 		children := []*cobra.Command{commitListCmd, commitRenameCmd, commitReauthCmd, commitReauthAllCmd}
 		return children[idx-1].RunE(children[idx-1], nil)
 	},
 }
 
-func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) error {
+func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, yesFlag, allowSecrets, allowConflictMarkers bool) error {
 	if locked, stale, lockPath, _ := services.CheckRepoIndexLock("."); locked && stale && !services.IsNonInteractiveEnv() {
 		if yesFlag || confirmInteractiveSimple(fmt.Sprintf("Found stale lock (%s). Remove cleanly?", lockPath), true) {
 			if _, err := services.ClearStaleIndexLock("."); err != nil {
@@ -131,38 +158,67 @@ func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) e
 		}
 	}
 
-	if !noVerify {
+	// R8: Never commit unresolved merge/rebase/cherry-pick/revert conflicts or leftover conflict markers.
+	if opState, opErr := services.InspectRepoOpState("."); opErr == nil && opState != nil && len(opState.UnmergedPaths) > 0 {
+		opLabel := opState.OperationName()
+		if opLabel == "" {
+			opLabel = "conflict"
+		}
+		return newSafetyBlockError(fmt.Sprintf("commit blocked during in-progress %s: unresolved conflicted file(s): %s. Resolve conflicts and stage resolved files before committing", opLabel, strings.Join(opState.UnmergedPaths, ", ")))
+	}
+	if !allowConflictMarkers {
+		if markers, mErr := services.FindStagedConflictMarkers(".", stageAll); mErr == nil && len(markers) > 0 {
+			for _, mk := range markers {
+				fmt.Printf("\n  🛑 Conflict marker (%s) detected in %s:%d\n", mk.Marker, mk.File, mk.LineNum)
+			}
+			first := markers[0]
+			return newSafetyBlockError(fmt.Sprintf("commit blocked by conflict-marker guard: unresolved %s in %s:%d (resolve conflicts or pass --allow-conflict-markers explicitly)", first.Marker, first.File, first.LineNum))
+		}
+	}
+
+	// T1-A: Secret and sensitive-file guards ALWAYS fail closed. Neither -y, CI=true,
+	// GITM_NONINTERACTIVE=1, nor --no-verify bypasses them; only explicit --allow-secrets does.
+	if !allowSecrets {
 		if safety, sErr := services.InspectRepoPreCommitSafety("."); sErr == nil && safety != nil {
+			var blockedEnv []string
 			for _, envF := range safety.EnvFiles {
-				fmt.Printf("\n  ⚠️  Sensitive file staged: %s (should not be committed!)\n", envF)
-				if !yesFlag && !services.IsNonInteractiveEnv() {
+				fmt.Printf("\n  🛑 Sensitive file staged: %s (must not be committed!)\n", envF)
+				if !yesFlag && IsInteractiveTTY() {
 					if confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' & add to .gitignore (keeps disk file)?", envF), true) {
 						_ = services.AddFileToRepoGitignore(".", envF)
+						continue
 					}
-				} else if !yesFlag && !services.IsCIEnv() {
-					return fmt.Errorf("commit blocked in non-interactive shell: sensitive file '%s' is staged (add to .gitignore, --yes, or --no-verify)", envF)
+				}
+				blockedEnv = append(blockedEnv, envF)
+			}
+			if len(blockedEnv) > 0 {
+				return newSafetyBlockError(fmt.Sprintf("commit blocked by safety guard: sensitive file(s) staged: %s (unstage, run 'gitm env lock', or pass --allow-secrets explicitly)", strings.Join(blockedEnv, ", ")))
+			}
+
+			if !noVerify {
+				var blockedLarge []string
+				for _, lf := range safety.LargeFiles {
+					mb := float64(lf.SizeBytes) / (1024 * 1024)
+					fmt.Printf("\n  ⚠️  Staged file >95MB: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
+					if !yesFlag && IsInteractiveTTY() {
+						if confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' so future push is not blocked?", lf.File), true) {
+							_ = pkgGit.Safe(".", "reset", "HEAD", "--", lf.File).Run()
+							continue
+						}
+					}
+					blockedLarge = append(blockedLarge, lf.File)
+				}
+				if len(blockedLarge) > 0 {
+					return newSafetyBlockError(fmt.Sprintf("commit blocked by safety guard: oversized file(s) >95MB staged: %s (unstage or pass --allow-secrets)", strings.Join(blockedLarge, ", ")))
 				}
 			}
-			for _, lf := range safety.LargeFiles {
-				mb := float64(lf.SizeBytes) / (1024 * 1024)
-				fmt.Printf("\n  ⚠️  Staged file >95MB: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
-				if !yesFlag && !services.IsNonInteractiveEnv() {
-					if confirmInteractiveSimple(fmt.Sprintf("Unstage '%s' so future push is not blocked?", lf.File), true) {
-						_ = services.HiddenCmd("git", "reset", "HEAD", "--", lf.File).Run()
-					}
-				} else if !yesFlag && !services.IsCIEnv() {
-					return fmt.Errorf("commit blocked in non-interactive shell: oversized file '%s' (>95MB) is staged", lf.File)
+
+			if len(safety.SecretFindings) > 0 {
+				for _, sec := range safety.SecretFindings {
+					fmt.Printf("\n  🛑 Secret pattern [%s] detected in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
 				}
-			}
-			for _, sec := range safety.SecretFindings {
-				fmt.Printf("\n  🛑 Secret pattern [%s] detected in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
-				if !yesFlag && !services.IsNonInteractiveEnv() {
-					if !confirmInteractiveSimple("Commit anyway despite detected secret?", false) {
-						return fmt.Errorf("commit aborted to protect detected secret")
-					}
-				} else if !yesFlag && !services.IsCIEnv() {
-					return fmt.Errorf("commit aborted in non-interactive shell: %s detected in %s:%d", sec.RuleName, sec.File, sec.LineNum)
-				}
+				first := safety.SecretFindings[0]
+				return newSafetyBlockError(fmt.Sprintf("commit blocked by safety guard: %s detected in %s:%d (remove secret or pass --allow-secrets explicitly)", first.RuleName, first.File, first.LineNum))
 			}
 		}
 	}
@@ -182,6 +238,11 @@ func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) e
 	}
 	if amend {
 		gitArgs = append(gitArgs, "--amend")
+		if resetAuthor {
+			gitArgs = append(gitArgs, "--reset-author")
+		}
+	} else if resetAuthor {
+		gitArgs = append(gitArgs, "--reset-author")
 	}
 	if noVerify {
 		gitArgs = append(gitArgs, "--no-verify")
@@ -193,11 +254,26 @@ func runSafeCommitCLI(message string, stageAll, amend, noVerify, yesFlag bool) e
 	c.Stdin = os.Stdin
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
+	// R13: When --reset-author is passed, bind author and committer explicitly from the active Git config/account.
+	if resetAuthor {
+		activeNameOut, _ := pkgGit.SafeReadOnly(".", "config", "user.name").Output()
+		activeEmailOut, _ := pkgGit.SafeReadOnly(".", "config", "user.email").Output()
+		activeName := strings.TrimSpace(string(activeNameOut))
+		activeEmail := strings.TrimSpace(string(activeEmailOut))
+		if activeName != "" && activeEmail != "" {
+			c.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME="+activeName,
+				"GIT_AUTHOR_EMAIL="+activeEmail,
+				"GIT_COMMITTER_NAME="+activeName,
+				"GIT_COMMITTER_EMAIL="+activeEmail,
+			)
+		}
+	}
 	if err := c.Run(); err != nil {
 		return err
 	}
-	nameOut, _ := services.HiddenCmd("git", "config", "user.name").Output()
-	emailOut, _ := services.HiddenCmd("git", "config", "user.email").Output()
+	nameOut, _ := pkgGit.SafeReadOnly(".", "config", "user.name").Output()
+	emailOut, _ := pkgGit.SafeReadOnly(".", "config", "user.email").Output()
 	fmt.Printf("  ✅ Committed [%s · %s]\n", strings.TrimSpace(string(nameOut)), strings.TrimSpace(string(emailOut)))
 	return nil
 }
@@ -520,8 +596,11 @@ func init() {
 	commitCmd.Flags().StringP("message", "m", "", "Commit message")
 	commitCmd.Flags().BoolP("all", "a", false, "Stage modified tracked files (-a)")
 	commitCmd.Flags().Bool("amend", false, "Amend the previous commit")
-	commitCmd.Flags().Bool("no-verify", false, "Skip pre-commit guards")
-	commitCmd.Flags().BoolP("yes", "y", false, "Skip interactive confirmations")
+	commitCmd.Flags().Bool("reset-author", false, "Reset commit author and committer to the active account when amending")
+	commitCmd.Flags().Bool("no-verify", false, "Pass --no-verify to git commit (does not bypass secret protection)")
+	commitCmd.Flags().BoolP("yes", "y", false, "Skip non-safety confirmations (never bypasses secret protection)")
+	commitCmd.Flags().Bool("allow-secrets", false, "Explicitly override secret/sensitive-file commit protection")
+	commitCmd.Flags().Bool("allow-conflict-markers", false, "Explicitly override conflict-marker commit protection")
 	commitCmd.Flags().Bool("suggest", false, "Draft a redacted commit message via local Ollama/BYOK or file heuristic")
 
 	commitListCmd.Flags().Int("last", 50, "Number of commits to show")

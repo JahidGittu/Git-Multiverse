@@ -91,7 +91,7 @@ try {
 
     if (-not $SkipBuild) {
         Test-SandboxStep "Build gitm.exe & git-interceptor.exe" {
-            & go build -o (Join-Path $repoRoot "bin\gitm.exe") ./cmd/cli 2>&1 | Out-Null
+            & go build -o (Join-Path $repoRoot "bin\gitm.exe") ./cmd/gitm 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "gitm build failed" }
             & go build -o (Join-Path $repoRoot "bin\git-interceptor.exe") ./cmd/git-interceptor 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "git-interceptor build failed" }
@@ -248,7 +248,7 @@ try {
             Set-Content -Path "handler.go" -Value "package main`n// BROKEN BY AI EDIT\n" -Encoding UTF8
             $listOut = (& $gitm checkpoint list 2>&1) | Out-String
             if ($listOut -notmatch "before refactor") { throw "checkpoint missing from list" }
-            & $gitm checkpoint restore 2>&1 | Out-Null
+            & $gitm checkpoint restore --yes 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "checkpoint restore failed" }
             $reverted = Get-Content "handler.go" -Raw
             if ($reverted -notmatch "v1 safe") { throw "handler.go not restored to checkpoint!" }
@@ -264,11 +264,16 @@ try {
         if ($LASTEXITCODE -ne 0 -or !(Test-Path $shelfFile)) { throw "shelf export failed" }
 
         # Refuse importing over non-empty plain folder without .git
-        & $gitm shelf import $shelfFile $plainNoiseDir --passphrase "Sbx!Pass123" 2>&1 | Out-Null
+        & $gitm shelf import $shelfFile $plainNoiseDir --passphrase "Sbx!Pass123" --apply 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) { throw "security error: shelf import should refuse populated non-.git folder!" }
         $global:LASTEXITCODE = 0
 
+        # Dry-run default previews without modifying target folder
         & $gitm shelf import $shelfFile $laptopBRepo --passphrase "Sbx!Pass123" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "shelf import dry-run preview failed" }
+        if (Test-Path (Join-Path $laptopBRepo ".git\HEAD")) { throw "dry-run unexpectedly extracted .git!" }
+
+        & $gitm shelf import $shelfFile $laptopBRepo --passphrase "Sbx!Pass123" --apply 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "shelf import to clean target failed" }
         if (!(Test-Path (Join-Path $laptopBRepo ".git\HEAD"))) { throw "target .git missing after import" }
         if (!(Test-Path (Join-Path $laptopBRepo "uncommitted_note.txt"))) { throw "working tree delta missing after import" }
@@ -279,7 +284,7 @@ try {
     # 9. Encrypted Backup / Restore & Diagnostics
     $bkFile = Join-Path $sandboxExport "vault.backup.json"
     Test-SandboxStep "gitm backup/restore & gitm doctor + status + rescue" {
-        & $gitm backup --output $bkFile --password "Backup!Pass1" 2>&1 | Out-Null
+        & $gitm backup --output $bkFile --password "Backup!Pass1" --include-keys 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0 -or !(Test-Path $bkFile)) { throw "backup failed" }
         & $gitm restore --input $bkFile --password "Backup!Pass1" --force 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "restore failed" }

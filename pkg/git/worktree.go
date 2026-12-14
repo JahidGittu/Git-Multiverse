@@ -3,11 +3,69 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
+
+// GitDirInfo holds resolved repository paths that work identically in main repos,
+// linked worktrees, and submodules (where `.git` is a pointer file, not a directory).
+type GitDirInfo struct {
+	GitDir           string
+	CommonDir        string
+	TopLevel         string
+	IsLinkedWorktree bool
+	WorktreeID       string
+}
+
+// ResolveGitDir resolves the exact git-dir, git-common-dir, and worktree top-level via
+// hardened `git rev-parse`, returning a deterministic short WorktreeID for per-worktree isolation.
+func ResolveGitDir(dir string) (*GitDirInfo, error) {
+	if strings.TrimSpace(dir) == "" {
+		dir = "."
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	out, err := SafeReadOnly(absDir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel").Output()
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
+	if len(lines) < 3 {
+		return nil, os.ErrNotExist
+	}
+	gitDir := filepath.Clean(strings.TrimSpace(lines[0]))
+	commonDir := filepath.Clean(strings.TrimSpace(lines[1]))
+	topLevel := filepath.Clean(strings.TrimSpace(lines[2]))
+	linked := !strings.EqualFold(gitDir, commonDir)
+	wtID := "main"
+	if linked {
+		sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(gitDir))))
+		base := filepath.Base(gitDir)
+		var slug strings.Builder
+		for _, r := range strings.ToLower(base) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				slug.WriteRune(r)
+			}
+		}
+		if slug.Len() > 0 {
+			wtID = slug.String() + "-" + hex.EncodeToString(sum[:4])
+		} else {
+			wtID = "wt-" + hex.EncodeToString(sum[:6])
+		}
+	}
+	return &GitDirInfo{
+		GitDir:           gitDir,
+		CommonDir:        commonDir,
+		TopLevel:         topLevel,
+		IsLinkedWorktree: linked,
+		WorktreeID:       wtID,
+	}, nil
+}
 
 // IsValidGitWorktree strictly checks whether dir itself is an intact Git working tree root.
 // It inspects only dir/.git directly via Lstat (never walking parent directories), validates
@@ -69,8 +127,7 @@ func ResolveGitWorktreeRoot(dir string) (string, bool) {
 		return "", false
 	}
 
-	cmd := exec.Command("git", "-C", absDir, "rev-parse", "--show-toplevel")
-	hideWindow(cmd)
+	cmd := SafeReadOnly(absDir, "rev-parse", "--show-toplevel")
 	out, gErr := cmd.Output()
 	if gErr != nil {
 		return "", false

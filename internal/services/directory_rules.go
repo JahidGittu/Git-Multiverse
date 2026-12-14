@@ -7,7 +7,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 )
 
 type DirectoryRule struct {
@@ -19,8 +20,7 @@ type DirectoryRule struct {
 }
 
 func getProfilesDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "gitmultiverse", "profiles")
+	return filepath.Join(config.Dir(), "profiles")
 }
 
 // expandHomePath resolves a leading ~ or ~/ against os.UserHomeDir().
@@ -69,16 +69,22 @@ func AddDirectoryRule(dir, accountName, email, authorName string) error {
 }
 
 // AddDirectoryRuleForAccount writes a full profile .gitconfig including credential
-// namespace/username isolation and SSH command isolation, bound via includeIf.
+// namespace/username isolation, SSH command isolation, and signing config bound via includeIf (P1-6).
 func AddDirectoryRuleForAccount(dir string, account *models.Account) error {
 	if account == nil {
 		return fmt.Errorf("account cannot be nil")
 	}
 	sshKeyName := ""
+	sshPubKey := ""
 	if account.SSHKey != nil && account.SSHKey.Name != "" {
 		sshKeyName = account.SSHKey.Name
+		sshPubKey = strings.TrimSpace(account.SSHKey.PublicKey)
 	}
-	return writeDirectoryRule(dir, account.Name, account.Email, account.AuthorName(), account.Username, sshKeyName)
+	gpgKey := strings.TrimSpace(account.GPGKeyID)
+	if gpgKey == "" {
+		gpgKey = getAccountGPGKey(*account)
+	}
+	return writeDirectoryRuleFull(dir, account.Name, account.Email, account.AuthorName(), account.Username, sshKeyName, sshPubKey, gpgKey)
 }
 
 func sanitizeGitConfigLineVal(s string) string {
@@ -102,6 +108,10 @@ func safeProfileFilenameSlug(accountName string) string {
 }
 
 func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKeyName string) error {
+	return writeDirectoryRuleFull(dir, accountName, email, authorName, credUsername, sshKeyName, "", "")
+}
+
+func writeDirectoryRuleFull(dir, accountName, email, authorName, credUsername, sshKeyName, sshPubKey, gpgKey string) error {
 	absDir, err := ValidateSafeDirectoryPath(dir)
 	if err != nil {
 		return fmt.Errorf("invalid directory: %w", err)
@@ -126,12 +136,19 @@ func writeDirectoryRule(dir, accountName, email, authorName, credUsername, sshKe
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "[user]\n\tname = %s\n\temail = %s\n", EscapeGitConfigValue(cleanAuthor), EscapeGitConfigValue(cleanEmail))
+	if gpgKey != "" {
+		fmt.Fprintf(&b, "\tsigningkey = %s\n", EscapeGitConfigValue(sanitizeGitConfigLineVal(gpgKey)))
+		fmt.Fprintf(&b, "[commit]\n\tgpgsign = true\n")
+	} else if sshPubKey != "" {
+		fmt.Fprintf(&b, "\tsigningkey = %s\n", EscapeGitConfigValue(sanitizeGitConfigLineVal(sshPubKey)))
+		fmt.Fprintf(&b, "[gpg]\n\tformat = ssh\n")
+	}
 	if cleanAcct != "" {
 		fmt.Fprintf(&b, "[gitmultiverse]\n\taccount = %s\n", EscapeGitConfigValue(cleanAcct))
 	}
+	fmt.Fprintf(&b, "[credential]\n\tnamespace = %s\n", EscapeGitConfigValue("gitmultiverse:"+safeName))
 	if cleanCredUser != "" {
-		fmt.Fprintf(&b, "[credential]\n\tnamespace = %s\n\tusername = %s\n",
-			EscapeGitConfigValue("gitmultiverse:"+safeName), EscapeGitConfigValue(cleanCredUser))
+		fmt.Fprintf(&b, "\tusername = %s\n", EscapeGitConfigValue(cleanCredUser))
 	}
 	if sshKeyName != "" && ValidateSSHKeyName(sshKeyName) == nil {
 		if home, hErr := os.UserHomeDir(); hErr == nil {

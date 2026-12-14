@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
@@ -49,14 +49,34 @@ var checkpointListCmd = &cobra.Command{
 	},
 }
 
-var checkpointRestoreCmd = &cobra.Command{
-	Use:   "restore [id]",
-	Short: "Restore working tree back to a saved checkpoint (creates a safety undo snapshot first)",
-	Args:  cobra.MaximumNArgs(1),
+var checkpointDiffCmd = &cobra.Command{
+	Use:   "diff <id>",
+	Short: "Show changes between a saved checkpoint and the current working tree",
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		diffText, err := services.DiffCheckpoint(".", strings.TrimSpace(args[0]))
+		if err != nil {
+			return err
+		}
+		fmt.Println(diffText)
+		return nil
+	},
+}
+
+var checkpointRestoreCmd = &cobra.Command{
+	Use:   "restore [id] [-- path...]",
+	Short: "Restore working tree (or specific paths) back to a saved checkpoint",
+	Args:  cobra.ArbitraryArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		forceFlag, _ := cmd.Flags().GetBool("force")
+		yesFlag, _ := cmd.Flags().GetBool("yes")
 		target := ""
+		var paths []string
 		if len(args) > 0 {
 			target = strings.TrimSpace(args[0])
+		}
+		if len(args) > 1 {
+			paths = args[1:]
 		}
 		if target == "" {
 			list, err := services.ListCheckpoints(".")
@@ -66,7 +86,10 @@ var checkpointRestoreCmd = &cobra.Command{
 			if len(list) == 0 {
 				return fmt.Errorf("no checkpoints saved yet for this repository")
 			}
-			if services.IsNonInteractiveEnv() {
+			if !IsInteractiveTTY() {
+				if !yesFlag {
+					return fmt.Errorf("non-interactive mode requires a checkpoint ID (gitm checkpoint restore <id>) or --yes to restore latest (%s)", list[0].ID)
+				}
 				target = list[0].ID
 			} else {
 				opts := make([]string, len(list))
@@ -84,15 +107,22 @@ var checkpointRestoreCmd = &cobra.Command{
 			}
 		}
 
-		res, err := services.RestoreCheckpoint(".", target)
+		res, err := services.RestoreCheckpointWithOptions(".", target, services.CheckpointRestoreOptions{
+			Force: forceFlag,
+			Paths: paths,
+		})
 		if err != nil {
 			return err
 		}
 		fmt.Printf("\n  Restored checkpoint %s (%s)\n", res.RestoredRef, res.RestoredMessage)
+		if len(res.RestoredPaths) > 0 {
+			fmt.Printf("  Restored %d selected path(s): %s\n", len(res.RestoredPaths), strings.Join(res.RestoredPaths, ", "))
+		}
 		if res.RemovedUntracked > 0 {
 			fmt.Printf("  Cleaned up %d post-checkpoint untracked file(s) (ignored .env kept intact).\n", res.RemovedUntracked)
 		}
 		if res.SafetyUndoRef != "" {
+			fmt.Printf("  Before-restore safety checkpoint: %s\n", res.SafetyUndoRef)
 			fmt.Printf("  Undo this restore anytime: gitm checkpoint restore %s\n", res.SafetyUndoRef)
 		}
 		return nil
@@ -128,6 +158,9 @@ func listCheckpointsCLI(repoDir string) error {
 		if cp.BeforeRestore {
 			tag = " [undo-backup]"
 		}
+		if cp.LegacyFlat {
+			tag += " [legacy]"
+		}
 		fmt.Printf("  %-20s [%s]  %s%s (%s)\n",
 			cp.ID, cp.Branch, cp.Message, tag, cp.CreatedAt.Local().Format("2006-01-02 15:04:05"))
 	}
@@ -136,6 +169,8 @@ func listCheckpointsCLI(repoDir string) error {
 }
 
 func init() {
-	checkpointCmd.AddCommand(checkpointSaveCmd, checkpointListCmd, checkpointRestoreCmd, checkpointPruneCmd)
+	checkpointRestoreCmd.Flags().Bool("force", false, "Allow restoring a checkpoint created in another linked worktree")
+	checkpointRestoreCmd.Flags().BoolP("yes", "y", false, "Restore latest checkpoint in non-interactive mode when no ID is given")
+	checkpointCmd.AddCommand(checkpointSaveCmd, checkpointListCmd, checkpointDiffCmd, checkpointRestoreCmd, checkpointPruneCmd)
 	RootCmd.AddCommand(checkpointCmd)
 }

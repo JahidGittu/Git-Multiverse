@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )

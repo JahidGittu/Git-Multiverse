@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/cmd"
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/cmd"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -28,7 +28,7 @@ var embeddedBinaries embed.FS
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.5.1"
+var appVersion = "2.5.2"
 
 var (
 	db  *gorm.DB

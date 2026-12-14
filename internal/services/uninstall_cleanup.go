@@ -278,18 +278,37 @@ func cleanPowerShellProfile(profilePath string) bool {
 
 	lines := strings.Split(content, "\n")
 	var kept []string
+	inMarkedBlock := false
 	inBlock := false
 	braceDepth := 0
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		if strings.Contains(trimmed, "# >>> GitMultiverse") {
+			inMarkedBlock = true
+			continue
+		}
+		if inMarkedBlock {
+			if strings.Contains(trimmed, "# <<< GitMultiverse") {
+				inMarkedBlock = false
+			}
+			continue
+		}
 		if strings.Contains(trimmed, "# GitMultiverse") {
 			inBlock = true
 			braceDepth = 0
 			continue
 		}
 		if inBlock {
+			prevDepth := braceDepth
 			braceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+			// R11: If this line closes the prompt block's opening brace(s) (prevDepth > 0 && braceDepth <= 0),
+			// consume the closing '}' line too so zero dangling braces remain in the profile.
+			if prevDepth > 0 && braceDepth <= 0 {
+				braceDepth = 0
+				inBlock = false
+				continue
+			}
 			if braceDepth > 0 ||
 				strings.Contains(trimmed, "gitm prompt") ||
 				strings.Contains(strings.ToLower(trimmed), "gitmultiverse") ||
@@ -321,24 +340,41 @@ func cleanUnixStyleShellProfile(profilePath string) bool {
 		return false
 	}
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if !strings.Contains(content, "# GitMultiverse") && !strings.Contains(strings.ToLower(content), "gitmultiverse") {
+	if !strings.Contains(content, "# GitMultiverse") && !strings.Contains(content, "# >>> GitMultiverse") && !strings.Contains(strings.ToLower(content), "gitmultiverse") {
 		return false
 	}
 
 	lines := strings.Split(content, "\n")
 	var kept []string
+	inMarkedBlock := false
 	inBlock := false
 	braceDepth := 0
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(line)
+		if strings.Contains(trimmed, "# >>> GitMultiverse") {
+			inMarkedBlock = true
+			continue
+		}
+		if inMarkedBlock {
+			if strings.Contains(trimmed, "# <<< GitMultiverse") {
+				inMarkedBlock = false
+			}
+			continue
+		}
 		if strings.Contains(line, "# GitMultiverse") {
 			inBlock = true
 			braceDepth = 0
 			continue
 		}
 		if inBlock {
+			prevDepth := braceDepth
 			braceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+			// R11: Consume closing '}' line of a GitMultiverse shell function block without leaving dangling braces.
+			if prevDepth > 0 && braceDepth <= 0 {
+				braceDepth = 0
+				continue
+			}
 			if braceDepth > 0 ||
 				strings.Contains(lower, "gitm prompt") ||
 				strings.Contains(lower, "__gitm_prompt") ||

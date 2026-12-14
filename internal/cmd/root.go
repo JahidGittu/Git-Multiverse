@@ -6,16 +6,24 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
-var Version = "2.5.1"
+var (
+	Version   = "2.5.2"
+	Commit    = "dev"
+	BuildDate = "unknown"
+)
 
 var RootCmd = &cobra.Command{
-	Use:   "gitm",
-	Short: "GitMultiverse - Zero-403 Multi-Account Git Cockpit",
+	Use:           "gitm",
+	Short:         "GitMultiverse - Zero-403 Multi-Account Git Cockpit",
+	SilenceUsage:  true,
+	SilenceErrors: true,
+	Args:          rejectUnknownGroupArgs,
 	Long: `GitMultiverse isolates per-folder Git identities, HTTPS credentials, and SSH keys
 so personal, freelance, and client work never collide.
 
@@ -36,6 +44,12 @@ Power & plumbing subcommands (account, rule, clone, scan, ssh-key, hook,
 backup, restore, pattern, detect, doctor) remain available by name.`,
 	Version: Version,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := rejectUnknownGroupArgs(cmd, args); err != nil {
+			return err
+		}
+		if !IsInteractiveTTY() {
+			return cmd.Help()
+		}
 		printCurrentRepoBanner()
 
 		fmt.Println("  GitMultiverse (arrow keys + Enter):")
@@ -138,14 +152,67 @@ func printCurrentRepoBanner() {
 	fmt.Println("────────────────────────────────────────────────────────────")
 }
 
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print GitMultiverse CLI, build, and Git version information",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		gitVer := "not found"
+		if out, err := pkgGit.SafeReadOnly("", "--version").Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				gitVer = s
+			}
+		}
+		fmt.Printf("gitm %s (commit: %s, built: %s, git: %s)\n", Version, Commit, BuildDate, gitVer)
+		return nil
+	},
+}
+
+// applyGroupCommandValidators ensures every command with child subcommands rejects unknown
+// positional subcommand typos with exit code 2 instead of silently returning exit 0 (P1-2).
+func applyGroupCommandValidators(c *cobra.Command) {
+	if c == nil {
+		return
+	}
+	if len(c.Commands()) > 0 {
+		if c.Args == nil {
+			c.Args = rejectUnknownGroupArgs
+		}
+		if c.Run == nil && c.RunE == nil {
+			c.RunE = groupCommandHelpRunE
+		}
+	}
+	for _, child := range c.Commands() {
+		applyGroupCommandValidators(child)
+	}
+}
+
 func Execute() error {
+	applyGroupCommandValidators(RootCmd)
 	return RootCmd.Execute()
+}
+
+// ExecuteWithCode executes the root CLI command, prints any error exactly once to stderr
+// (plus usage once on usage errors), and returns the documented exit code (0/1/2/3).
+func ExecuteWithCode() int {
+	applyGroupCommandValidators(RootCmd)
+	failedCmd, err := RootCmd.ExecuteC()
+	if err == nil {
+		return ExitOK
+	}
+	code := ExitCode(err)
+	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	if code == ExitUsage && failedCmd != nil {
+		fmt.Fprintf(os.Stderr, "\n%s", failedCmd.UsageString())
+	}
+	return code
 }
 
 func init() {
 	RootCmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose output")
 	RootCmd.PersistentFlags().BoolP("quiet", "q", false, "Suppress non-essential output")
 	RootCmd.PersistentFlags().StringP("config", "c", "", "Config file path")
+	RootCmd.AddCommand(versionCmd)
 
 	// Keep --help laser-focused on the core daily workflow while leaving all
 	// plumbing & power-user commands 100% runnable by name.
@@ -162,18 +229,10 @@ func init() {
 }
 
 func getConfigDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting home directory: %v\n", err)
-		os.Exit(1)
-	}
-
-	configDir := filepath.Join(home, ".config", "gitmultiverse")
-
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	configDir := config.Dir()
+	if err := os.MkdirAll(configDir, 0700); err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating config directory: %v\n", err)
 		os.Exit(1)
 	}
-
 	return configDir
 }

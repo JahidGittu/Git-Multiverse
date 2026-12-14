@@ -12,16 +12,13 @@ import (
 // installCmd represents the install command
 var installCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Install GitMultiverse git interceptor",
-	Long: `Install the GitMultiverse git interceptor to automatically handle Git accounts.
+	Short: "[experimental] Install GitMultiverse git PATH interceptor",
+	Long: `[EXPERIMENTAL] Install the GitMultiverse git PATH interceptor.
 
-This command will:
-1. Build the git-interceptor binary
-2. Add it to your PATH with higher priority than the system git
-3. Configure your shell to use the interceptor
-
-The interceptor works transparently - it only activates during 'git clone' commands
-and passes all other commands through to the real git binary.`,
+Note: Most users do NOT need PATH interception. GitMultiverse's core isolation works
+with standard git via 'gitm rule add' (includeIf), '!gitm credential', and 'gitm hook install'.
+The git-interceptor binary is marked [experimental] while evaluating full retirement on Windows
+(see docs/design/git-interceptor-decision.md).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		force, _ := cmd.Flags().GetBool("force")
 

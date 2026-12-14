@@ -5,7 +5,7 @@
 ### Option 1: Go Install (Recommended for developers)
 
 ```bash
-go install github.com/gitmultiverse/gitmultiverse/cmd/cli@latest
+go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@latest
 ```
 
 ### Option 2: Homebrew (macOS / Linux)

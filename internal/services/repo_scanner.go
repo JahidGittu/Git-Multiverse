@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/pkg/detection"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"gorm.io/gorm"
 )
 

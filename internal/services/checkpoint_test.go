@@ -103,9 +103,10 @@ func TestSuggestCommitMessage_SecretRedactionAndTimeoutCircuitBreaker(t *testing
 	_ = os.WriteFile(filepath.Join(repoDir, "auth", "login.go"), []byte("package auth\nconst secretKey = \"ghp_1234567890abcdef1234567890\"\n"), 0644)
 	runGitTestCmd(t, repoDir, "add", "auth/login.go")
 
-	// Test slow LLM hits 2.5s circuit breaker and cleanly returns scrubbed heuristic draft
+	// Test slow LLM hits configurable GITM_LLM_TIMEOUT circuit breaker and cleanly returns scrubbed heuristic draft
+	t.Setenv("GITM_LLM_TIMEOUT", "1s")
 	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(4 * time.Second)
+		time.Sleep(2500 * time.Millisecond)
 	}))
 	defer slowSrv.Close()
 	t.Setenv("GITM_LLM_API_URL", slowSrv.URL)

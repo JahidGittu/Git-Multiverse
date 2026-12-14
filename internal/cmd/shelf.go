@@ -7,23 +7,24 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
 var shelfCmd = &cobra.Command{
 	Use:   "shelf",
-	Short: "Portable .gmshelf handoff & smart LAN / sync-folder multi-device sync",
+	Short: "Portable .gmshelf handoff & smart sync-folder multi-device sync (LAN is [experimental])",
 	Long: `Share repositories cleanly across laptops without raw folder leaks or split-brain overwrites:
   gitm shelf export               Export compact encrypted .gmshelf snapshot (valid .git only)
-  gitm shelf import <file> [dir]  Safely unpack .gmshelf into a target Git folder
-  gitm shelf receive              Listen on LAN with a rate-limited 6-digit pairing PIN
-  gitm shelf pair <addr> --pin N  Pair with another device over TLS 1.3
+  gitm shelf import <file> [dir]  Dry-run preview (default) or --apply unpack of .gmshelf
   gitm shelf inbox                List snapshots waiting inside mapped sync folder
   gitm shelf policy [mode]        Set routing policy: paused | auto | lan-only | folder
-  gitm shelf devices              List locally paired peer devices`,
+  gitm shelf devices              List locally paired peer devices
+  gitm shelf receive              [experimental: GITM_EXPERIMENTAL_LAN=1] Listen on LAN with TLS 1.3
+  gitm shelf pair <addr> --pin N  [experimental: GITM_EXPERIMENTAL_LAN=1] Pair with a LAN peer`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return listPairedDevicesCLI()
 	},
@@ -34,6 +35,7 @@ var (
 	shelfPassphrase string
 	shelfIncludeEnv bool
 	shelfApplyWT    bool
+	shelfForceApply bool
 	shelfPin        string
 	shelfDestRoot   string
 	shelfLoopback   bool
@@ -60,6 +62,13 @@ var shelfExportCmd = &cobra.Command{
 		}
 		fmt.Printf("\n  Exported encrypted shelf snapshot -> %s (%.1f KB)\n", res.OutPath, float64(res.SizeBytes)/1024)
 		fmt.Printf("  Snapshot ID: %s  |  Files: %d\n", res.Manifest.SnapshotID, res.Manifest.UntrackedFiles)
+		if len(res.Manifest.SkippedFiles) > 0 {
+			fmt.Printf("  ⚠️  Skipped %d oversized file(s):\n", len(res.Manifest.SkippedFiles))
+			for _, sf := range res.Manifest.SkippedFiles {
+				fmt.Printf("     - %s\n", sf)
+			}
+			return fmt.Errorf("partial export: %d file(s) exceeded the 32 MiB shelf limit", len(res.Manifest.SkippedFiles))
+		}
 		return nil
 	},
 }
@@ -89,11 +98,30 @@ var shelfImportCmd = &cobra.Command{
 		} else {
 			db = nil
 		}
-		res, err := services.ImportRepoShelfBundle(cmd.Context(), db, userID, bundlePath, targetDir, shelfPassphrase, shelfApplyWT)
+		res, err := services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, shelfPassphrase, services.ShelfImportOptions{
+			ApplyWorktree: shelfApplyWT,
+			Force:         shelfForceApply,
+		})
 		if err != nil {
 			return err
 		}
+		if res.DryRun {
+			fmt.Printf("\n  [Dry-Run Preview] %s -> %s (no files modified)\n", res.Manifest.RepoName, res.TargetRepoDir)
+			fmt.Printf("  Files to add (%d):     %s\n", len(res.PreviewAdded), strings.Join(res.PreviewAdded, ", "))
+			fmt.Printf("  Files to overwrite (%d): %s\n", len(res.PreviewChanged), strings.Join(res.PreviewChanged, ", "))
+			if len(res.PreviewEnvFiles) > 0 {
+				fmt.Printf("  Encrypted .env files (%d): %s\n", len(res.PreviewEnvFiles), strings.Join(res.PreviewEnvFiles, ", "))
+			}
+			if res.ConflictDetail != "" {
+				fmt.Printf("  Warning: %s\n", res.ConflictDetail)
+			}
+			fmt.Printf("  Pass --apply to extract into %s (add --force if repo has uncommitted edits).\n", res.TargetRepoDir)
+			return nil
+		}
 		fmt.Printf("\n  Imported %s -> %s\n", res.Manifest.RepoName, res.TargetRepoDir)
+		if res.SafetyCheckpointID != "" {
+			fmt.Printf("  Safety checkpoint created before overwrite: %s\n", res.SafetyCheckpointID)
+		}
 		if res.ImportedRef != "" {
 			fmt.Printf("  Git ref: %s\n", res.ImportedRef)
 		}
@@ -110,8 +138,12 @@ var shelfImportCmd = &cobra.Command{
 
 var shelfReceiveCmd = &cobra.Command{
 	Use:   "receive",
-	Short: "Listen on office/home Wi-Fi with TLS 1.3 and a 6-digit single-use pairing PIN",
+	Short: "[experimental] Listen on office/home Wi-Fi with TLS 1.3 (requires GITM_EXPERIMENTAL_LAN=1)",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if !services.IsExperimentalLANEnabled() {
+			return fmt.Errorf("LAN sync is currently [experimental] and disabled by default. Set GITM_EXPERIMENTAL_LAN=1 to opt in, or use Sync Folder / 'gitm shelf export'")
+		}
 		destRoot := strings.TrimSpace(shelfDestRoot)
 		if destRoot == "" {
 			roots := services.ResolveDefaultWorkspaceRoots()
@@ -154,9 +186,12 @@ var shelfReceiveCmd = &cobra.Command{
 
 var shelfPairCmd = &cobra.Command{
 	Use:   "pair <ip:port>",
-	Short: "Pair with a listening LAN peer device using its 6-digit PIN",
+	Short: "[experimental] Pair with a listening LAN peer device (requires GITM_EXPERIMENTAL_LAN=1)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if !services.IsExperimentalLANEnabled() {
+			return fmt.Errorf("LAN pairing is currently [experimental] and disabled by default. Set GITM_EXPERIMENTAL_LAN=1 to opt in")
+		}
 		if strings.TrimSpace(shelfPin) == "" {
 			return fmt.Errorf("--pin is required (read 6-digit PIN shown on peer)")
 		}
@@ -255,7 +290,8 @@ func init() {
 	shelfExportCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", false, "Pack .env files separately in encrypted zero-knowledge pocket")
 
 	shelfImportCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if exported with --passphrase")
-	shelfImportCmd.Flags().BoolVar(&shelfApplyWT, "apply", true, "Apply non-conflicting working tree changes cleanly")
+	shelfImportCmd.Flags().BoolVar(&shelfApplyWT, "apply", false, "Apply snapshot changes to disk (default false = safe dry-run preview)")
+	shelfImportCmd.Flags().BoolVar(&shelfForceApply, "force", false, "Allow applying over uncommitted local edits (creates automatic checkpoint first)")
 
 	shelfReceiveCmd.Flags().StringVar(&shelfDestRoot, "dest", "", "Destination workspace folder for incoming repositories")
 	shelfReceiveCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Passphrase for incoming encrypted pockets")

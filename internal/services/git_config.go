@@ -10,7 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -339,14 +340,17 @@ func collectGitConfigPaths(home string) []string {
 			add(m)
 		}
 	}
-	profilesDir := filepath.Join(home, ".config", "gitmultiverse", "profiles")
+	profilesDir := filepath.Join(config.Dir(), "profiles")
 	if matches, err := filepath.Glob(filepath.Join(profilesDir, "*.gitconfig")); err == nil {
 		for _, m := range matches {
 			add(m)
 		}
 	}
 
-	mainCfg := filepath.Join(home, ".gitconfig")
+	mainCfg := strings.TrimSpace(os.Getenv("GIT_CONFIG_GLOBAL"))
+	if mainCfg == "" {
+		mainCfg = filepath.Join(home, ".gitconfig")
+	}
 	if data, err := os.ReadFile(mainCfg); err == nil {
 		inInclude := false
 		for _, line := range strings.Split(string(data), "\n") {
@@ -507,7 +511,14 @@ func deriveAliasFromSSHKeyName(fileName string) string {
 
 func isPlaceholderName(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	return low == "" || low == "your name" || low == "your_name" || low == "user name"
+	if low == "" {
+		return false // Empty local value inherits global config cleanly (P1-13)
+	}
+	switch low {
+	case "your name", "your_name", "user name", "john doe", "jane doe", "first last":
+		return true
+	}
+	return false
 }
 
 func isDiscoverableGitEmail(email string) bool {

@@ -9,9 +9,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
@@ -37,6 +38,7 @@ Examples:
 		followTags, _ := cmd.Flags().GetBool("follow-tags")
 		setUpstream, _ := cmd.Flags().GetBool("set-upstream")
 		skipCheck, _ := cmd.Flags().GetBool("no-verify")
+		allowSecrets, _ := cmd.Flags().GetBool("allow-secrets")
 
 		if locked, stale, lockPath, _ := services.CheckRepoIndexLock("."); locked && stale && !yesFlag && !services.IsNonInteractiveEnv() {
 			if confirmInteractiveSimple(fmt.Sprintf("Found stale lock (%s) with no running Git. Remove it?", lockPath), true) {
@@ -79,31 +81,48 @@ Examples:
 				if safety.DetachedHEAD {
 					fmt.Println("\n  ⚠️  You are in detached HEAD state. Run 'gitm undo' to save your commits onto a branch first.")
 				}
-				for _, envF := range safety.EnvFiles {
-					fmt.Printf("\n  ⚠️  Unpushed sensitive file detected: %s (risk of GitHub GH013 block!)\n", envF)
-					if !yesFlag && !services.IsNonInteractiveEnv() {
-						if confirmInteractiveSimple(fmt.Sprintf("Scrub '%s' from unpushed commits (keeping local disk file) & ignore it?", envF), true) {
-							if _, scErr := services.ScrubUnpushedFile(".", envF); scErr != nil {
-								return scErr
+				if !allowSecrets {
+					var blockedEnv []string
+					for _, envF := range safety.EnvFiles {
+						fmt.Printf("\n  🛑 Unpushed sensitive file detected: %s (risk of GitHub GH013 block!)\n", envF)
+						if !yesFlag && !services.IsNonInteractiveEnv() {
+							if confirmInteractiveSimple(fmt.Sprintf("Scrub '%s' from unpushed commits (keeping local disk file) & ignore it?", envF), true) {
+								if _, scErr := services.ScrubUnpushedFile(".", envF); scErr != nil {
+									return scErr
+								}
+								fmt.Printf("  ✅ Scrubbed '%s' from unpushed history and added to .gitignore\n", envF)
+								continue
 							}
-							fmt.Printf("  ✅ Scrubbed '%s' from unpushed history and added to .gitignore\n", envF)
 						}
-					} else if !yesFlag && !services.IsCIEnv() {
-						return fmt.Errorf("push blocked in non-interactive shell: unpushed sensitive file '%s' detected (scrub with interactive 'gitm push' or override with --yes/--no-verify)", envF)
+						blockedEnv = append(blockedEnv, envF)
 					}
-				}
-				for _, lf := range safety.LargeFiles {
-					mb := float64(lf.SizeBytes) / (1024 * 1024)
-					fmt.Printf("\n  ⚠️  Large file >95MB detected in unpushed commits: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
-					if !yesFlag && !services.IsNonInteractiveEnv() {
-						if confirmInteractiveSimple(fmt.Sprintf("Remove '%s' from unpushed commits (keeping disk copy) & ignore it?", lf.File), false) {
-							if _, scErr := services.ScrubUnpushedFile(".", lf.File); scErr != nil {
-								return scErr
-							}
-							fmt.Printf("  ✅ Removed large blob '%s' from unpushed history\n", lf.File)
+					if len(blockedEnv) > 0 {
+						return newSafetyBlockError(fmt.Sprintf("push blocked by safety guard: unpushed sensitive file(s): %s (scrub unpushed history or pass --allow-secrets explicitly)", strings.Join(blockedEnv, ", ")))
+					}
+					if len(safety.SecretFindings) > 0 {
+						for _, sec := range safety.SecretFindings {
+							fmt.Printf("\n  🛑 Unpushed secret [%s] detected in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
 						}
-					} else if !yesFlag && !services.IsCIEnv() {
-						return fmt.Errorf("push blocked in non-interactive shell: unpushed file '%s' exceeds 95MB GitHub limit", lf.File)
+						first := safety.SecretFindings[0]
+						return newSafetyBlockError(fmt.Sprintf("push blocked by safety guard: unpushed %s detected in %s:%d (scrub/rotate or pass --allow-secrets explicitly)", first.RuleName, first.File, first.LineNum))
+					}
+					var blockedLarge []string
+					for _, lf := range safety.LargeFiles {
+						mb := float64(lf.SizeBytes) / (1024 * 1024)
+						fmt.Printf("\n  ⚠️  Large file >95MB detected in unpushed commits: %s (%.1f MB — GitHub blocks >100MB)\n", lf.File, mb)
+						if !yesFlag && !services.IsNonInteractiveEnv() {
+							if confirmInteractiveSimple(fmt.Sprintf("Remove '%s' from unpushed commits (keeping disk copy) & ignore it?", lf.File), false) {
+								if _, scErr := services.ScrubUnpushedFile(".", lf.File); scErr != nil {
+									return scErr
+								}
+								fmt.Printf("  ✅ Removed large blob '%s' from unpushed history\n", lf.File)
+								continue
+							}
+						}
+						blockedLarge = append(blockedLarge, lf.File)
+					}
+					if len(blockedLarge) > 0 {
+						return fmt.Errorf("push blocked by safety guard: unpushed file(s) >95MB: %s (scrub or pass --allow-secrets explicitly)", strings.Join(blockedLarge, ", "))
 					}
 				}
 				if len(safety.UnpushedTagNames) > 0 && !tagsFlag && !followTags && !yesFlag && !services.IsNonInteractiveEnv() {
@@ -250,6 +269,9 @@ var undoCmd = &cobra.Command{
 		if moveBranch != "" {
 			return moveUnpushedToBranch(".", moveBranch)
 		}
+		if !IsInteractiveTTY() {
+			return fmt.Errorf("non-interactive mode requires --move <branch> (e.g. gitm undo --move feat/my-work)")
+		}
 
 		idx, err := SelectOption("Ctrl+Z for Git — what do you want to undo or rescue?", []string{
 			"Fix last commit message (safe amend)",
@@ -334,13 +356,95 @@ func moveUnpushedToBranch(repoDir, newBranch string) error {
 	if cleanBranch == "" {
 		return fmt.Errorf("branch name cannot be empty")
 	}
-	c := exec.Command("git", "-C", repoDir, "switch", "-c", cleanBranch)
-	c.Stdout = os.Stdout
-	c.Stderr = os.Stderr
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("create branch %s: %w", cleanBranch, err)
+	info, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
+		return fmt.Errorf("not a valid Git repository: %w", err)
 	}
-	fmt.Printf("✅ Switched your unpushed work cleanly onto branch '%s'.\n", cleanBranch)
+	root := info.TopLevel
+
+	// R13: Require clean working tree before rewinding the source branch.
+	wt, wErr := services.GetRepoWorkingTree(root)
+	if wErr != nil {
+		return wErr
+	}
+	if !wt.Clean {
+		return fmt.Errorf("working tree has uncommitted changes (%d file(s)); commit, stash, or checkpoint before running 'gitm undo --move %s'", len(wt.Files), cleanBranch)
+	}
+
+	srcBranchOut, bErr := pkgGit.SafeReadOnly(root, "symbolic-ref", "--short", "HEAD").Output()
+	if bErr != nil {
+		return fmt.Errorf("cannot move unpushed commits from detached HEAD; check out a branch first")
+	}
+	srcBranch := strings.TrimSpace(string(srcBranchOut))
+	if srcBranch == cleanBranch {
+		return fmt.Errorf("target branch %q is the same as the current branch", cleanBranch)
+	}
+
+	headOut, hErr := pkgGit.SafeReadOnly(root, "rev-parse", "HEAD").Output()
+	if hErr != nil {
+		return fmt.Errorf("repository has no commits to move yet")
+	}
+	headSHA := strings.TrimSpace(string(headOut))
+
+	// Resolve safe rewind target for source branch:
+	// 1. Upstream tracking ref (@{u})
+	// 2. Remote origin/<srcBranch> merge-base
+	// 3. Oldest unpushed commit's parent (--not --remotes)
+	// 4. Local-only fallback: HEAD~1
+	rewindSHA := ""
+	if upOut, uErr := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "@{u}").Output(); uErr == nil {
+		rewindSHA = strings.TrimSpace(string(upOut))
+	} else if mbOut, mErr := pkgGit.SafeReadOnly(root, "merge-base", "HEAD", "refs/remotes/origin/"+srcBranch).Output(); mErr == nil {
+		rewindSHA = strings.TrimSpace(string(mbOut))
+	} else if unpOut, rErr := pkgGit.SafeReadOnly(root, "rev-list", "--reverse", "HEAD", "--not", "--remotes").Output(); rErr == nil {
+		lines := strings.Fields(strings.TrimSpace(string(unpOut)))
+		if len(lines) > 0 {
+			if pOut, pErr := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", lines[0]+"^").Output(); pErr == nil {
+				rewindSHA = strings.TrimSpace(string(pOut))
+			}
+		}
+	}
+	if rewindSHA == "" {
+		if pOut, pErr := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD~1").Output(); pErr == nil {
+			rewindSHA = strings.TrimSpace(string(pOut))
+		}
+	}
+	if rewindSHA == "" {
+		return fmt.Errorf("cannot rewind source branch %q: HEAD has no parent commit or upstream base to rewind to", srcBranch)
+	}
+	if rewindSHA == headSHA {
+		return fmt.Errorf("no unpushed commits on %q to move (HEAD %s already matches upstream base)", srcBranch, shortHash(headSHA))
+	}
+
+	// Create automatic safety checkpoint BEFORE moving refs.
+	cp, cpErr := services.CreateCheckpoint(root, "Before undo --move "+cleanBranch, false)
+	if cpErr != nil {
+		return fmt.Errorf("failed to create safety checkpoint before moving commits: %w", cpErr)
+	}
+	services.EnsureUndoSafetyRef(root, "pre-move-"+cleanBranch)
+
+	// Create and switch to the new branch at headSHA
+	if out, sErr := pkgGit.Safe(root, "switch", "-c", cleanBranch).CombinedOutput(); sErr != nil {
+		return fmt.Errorf("create branch %s: %s (%w)", cleanBranch, strings.TrimSpace(string(out)), sErr)
+	}
+
+	// Atomically rewind source branch ref using CAS (`update-ref <ref> <new> <old>`)
+	if out, uErr := pkgGit.Safe(root, "update-ref", "refs/heads/"+srcBranch, rewindSHA, headSHA).CombinedOutput(); uErr != nil {
+		return fmt.Errorf("created %s at %s, but failed to rewind %s: %s (%w)", cleanBranch, shortHash(headSHA), srcBranch, strings.TrimSpace(string(out)), uErr)
+	}
+
+	// Verify final SHAs on both branches
+	gotTarget, _ := pkgGit.SafeReadOnly(root, "rev-parse", "refs/heads/"+cleanBranch).Output()
+	gotSrc, _ := pkgGit.SafeReadOnly(root, "rev-parse", "refs/heads/"+srcBranch).Output()
+	targetFinal := strings.TrimSpace(string(gotTarget))
+	srcFinal := strings.TrimSpace(string(gotSrc))
+	if targetFinal != headSHA || srcFinal != rewindSHA {
+		return fmt.Errorf("post-move verification mismatch: %s=%s (want %s), %s=%s (want %s)", cleanBranch, shortHash(targetFinal), shortHash(headSHA), srcBranch, shortHash(srcFinal), shortHash(rewindSHA))
+	}
+
+	fmt.Printf("✅ Moved unpushed commits onto branch '%s' (%s)\n", cleanBranch, shortHash(targetFinal))
+	fmt.Printf("   Rewound '%s' back to %s\n", srcBranch, shortHash(srcFinal))
+	fmt.Printf("   Safety checkpoint: %s\n", cp.ID)
 	return nil
 }
 
@@ -368,7 +472,8 @@ func init() {
 	pushCmd.Flags().Bool("tags", false, "Push all local tags")
 	pushCmd.Flags().Bool("follow-tags", false, "Push annotated tags reachable from pushed commits")
 	pushCmd.Flags().BoolP("set-upstream", "u", false, "Set upstream tracking branch")
-	pushCmd.Flags().Bool("no-verify", false, "Skip GitMultiverse pre-push safety checks")
+	pushCmd.Flags().Bool("no-verify", false, "Pass --no-verify to git push (does not bypass secret protection)")
+	pushCmd.Flags().Bool("allow-secrets", false, "Explicitly override unpushed secret/sensitive-file push protection")
 
 	syncCmd.Flags().Bool("upstream", false, "Pull/rebase directly from 'upstream' fork remote")
 	syncCmd.Flags().Bool("device", false, "Sync repository snapshot cleanly via smart LAN/Sync-Folder router")

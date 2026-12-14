@@ -30,7 +30,7 @@ Step-by-step commands to build GitMultiverse.
 
 ```powershell
 New-Item -ItemType Directory -Path bin -Force
-go build -ldflags="-s -w" -o bin/gitm.exe ./cmd/cli
+go build -ldflags="-s -w" -o bin/gitm.exe ./cmd/gitm
 go build -ldflags="-s -w" -o bin/gitmultiverse-server.exe ./cmd/backend
 go build -ldflags="-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
 ```

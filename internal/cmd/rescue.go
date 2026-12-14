@@ -8,15 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
 var rescueCmd = &cobra.Command{
 	Use:   "rescue",
 	Short: "Diagnose and fix Git 403 Push Denied, credential collisions, and identity overrides",
+	Args:  rejectUnknownGroupArgs,
 	Long: `Inspects the current (or target) repository's Git configuration precedence waterfall
 (local > includeIf > global > system), transport authentication routing (credential.helper,
 credential.namespace, insteadOf rewrites, SSH Host aliases, cached OS logins), and
@@ -149,39 +150,34 @@ Examples:
 var whoamiCmd = &cobra.Command{
 	Use:   "whoami",
 	Short: "Show effective Git commit identity and push authentication target",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		repoPath, _ := cmd.Flags().GetString("path")
-		cfg := config.NewConfig()
-		db, err := config.InitializeDB(cfg)
-		if err != nil {
-			return err
-		}
-		ctx := context.Background()
-		user, _ := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
-		insp, err := services.InspectRepoConfig(db, ctx, user.ID, repoPath)
-		if err != nil {
-			return err
-		}
+		// P1-3 + P1-5: Pure-Go fast path reads .git/config + global/includeIf directly with zero git spawns & zero disk writes.
+		fast := services.FastReadRepoIdentity(repoPath)
 
 		fmt.Println("\nGitMultiverse Effective Identity (whoami)")
 		fmt.Println(strings.Repeat("─", 56))
-		if insp.EffectiveEmail != "" {
-			fmt.Printf("  Commit Author: %s <%s>\n", insp.EffectiveName, insp.EffectiveEmail)
+		if fast.UserEmail != "" || fast.UserName != "" {
+			fmt.Printf("  Commit Author: %s <%s>\n", fast.UserName, fast.UserEmail)
 		} else {
 			fmt.Println("  Commit Author: (not configured)")
 		}
-		if insp.ActiveAccount != "" {
-			fmt.Printf("  Profile:       %s\n", insp.ActiveAccount)
+		if fast.Account != "" {
+			fmt.Printf("  Account:       %s\n", fast.Account)
 		}
-		if insp.EffectiveNamespace != "" {
-			fmt.Printf("  Namespace:     %s\n", insp.EffectiveNamespace)
+		if fast.Scope != "" && fast.Scope != "none" {
+			if fast.OriginFile != "" {
+				fmt.Printf("  Scope:         %s (%s)\n", fast.Scope, fast.OriginFile)
+			} else {
+				fmt.Printf("  Scope:         %s\n", fast.Scope)
+			}
 		}
-		if len(insp.Remotes) > 0 {
-			r := insp.Remotes[0]
-			fmt.Printf("  Origin Auth:   %s -> %s (%s)\n", r.AuthMechanism, r.Host, r.Owner+"/"+r.Repo)
+		if fast.Namespace != "" {
+			fmt.Printf("  Namespace:     %s\n", fast.Namespace)
 		}
-		if len(insp.Issues) > 0 {
-			fmt.Printf("\n  ⚠ %d issue(s) found — run 'gitm rescue' for details\n", len(insp.Issues))
+		if summary := fast.FastOriginSummary(); summary != "" {
+			fmt.Printf("  Origin Auth:   %s\n", summary)
 		}
 		return nil
 	},
@@ -190,6 +186,8 @@ var whoamiCmd = &cobra.Command{
 var repoCmd = &cobra.Command{
 	Use:   "repo",
 	Short: "Repository recovery helpers (fix-identity, move-up)",
+	Args:  rejectUnknownGroupArgs,
+	RunE:  groupCommandHelpRunE,
 }
 
 var repoFixIdentityCmd = &cobra.Command{

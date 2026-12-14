@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/handlers"
-	"github.com/gitmultiverse/gitmultiverse/internal/middleware"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/handlers"
+	"github.com/JahidGittu/Git-Multiverse/internal/middleware"
 	"gorm.io/gorm"
 )
 

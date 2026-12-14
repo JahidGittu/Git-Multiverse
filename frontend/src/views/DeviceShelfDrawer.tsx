@@ -61,6 +61,11 @@ export default function DeviceShelfDrawer({
   const [pairAddr, setPairAddr] = useState('');
   const [pairPin, setPairPin] = useState('');
   const [busy, setBusy] = useState('');
+  const [pendingPreview, setPendingPreview] = useState<{
+    file: string;
+    dest: string;
+    result: import('../api/types').ShelfImportResult;
+  } | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -257,14 +262,9 @@ export default function DeviceShelfDrawer({
                 if (!dest) return;
                 setBusy('import');
                 try {
-                  const res = await importRepoShelfBundle(file, dest, passphrase, true);
-                  toast(
-                    res.hasConflict
-                      ? `Imported safely to ${res.importedRef} (diverged — check diff)`
-                      : `Imported ${res.manifest.repoName} (${res.filesRestored} files)`,
-                    res.hasConflict ? 'warning' : 'success'
-                  );
-                  await onImportedRepo(res.targetRepoDir);
+                  // T2-A: Always run safe dry-run preview (apply=false) first!
+                  const preview = await importRepoShelfBundle(file, dest, passphrase, false);
+                  setPendingPreview({ file, dest, result: preview });
                 } catch (err) {
                   toast(String(err), 'error');
                 } finally {
@@ -274,17 +274,74 @@ export default function DeviceShelfDrawer({
               className="btn-secondary py-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              Import .gmshelf...
+              Import .gmshelf (Preview)...
             </button>
           </div>
+
+          {pendingPreview && (
+            <div className="p-3 rounded border border-app-accent/40 bg-app-input/70 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-app-text">
+                  Dry-Run Preview: {pendingPreview.result.manifest.repoName} → {pendingPreview.result.targetRepoDir}
+                </span>
+                <button
+                  type="button"
+                  className="btn-ghost py-0.5 text-[11px]"
+                  onClick={() => setPendingPreview(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="text-app-muted space-y-0.5">
+                <div>Files to add: <strong>{pendingPreview.result.previewAdded?.length ?? 0}</strong> · Files to overwrite: <strong>{pendingPreview.result.previewChanged?.length ?? 0}</strong></div>
+                {(pendingPreview.result.previewEnvFiles?.length ?? 0) > 0 && (
+                  <div>Encrypted .env files: <span className="font-mono">{pendingPreview.result.previewEnvFiles?.join(', ')}</span></div>
+                )}
+                {pendingPreview.result.conflictDetail && (
+                  <div className="text-app-warn">{pendingPreview.result.conflictDetail}</div>
+                )}
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(busy) || pendingPreview.result.hasConflict}
+                  onClick={async () => {
+                    const { file, dest } = pendingPreview;
+                    setBusy('apply-import');
+                    try {
+                      const res = await importRepoShelfBundle(file, dest, passphrase, true);
+                      toast(
+                        res.hasConflict
+                          ? `Diverged safely at ${res.importedRef} — no local files overwritten`
+                          : `Imported ${res.manifest.repoName} (${res.filesRestored} files, ${res.envRestored} .env)`,
+                        res.hasConflict ? 'warning' : 'success'
+                      );
+                      setPendingPreview(null);
+                      await onImportedRepo(res.targetRepoDir);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusy('');
+                    }
+                  }}
+                  className="btn-primary py-1"
+                >
+                  Apply Snapshot
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* LAN Direct Pairing (TLS 1.3 + Ephemeral 6-Digit PIN) */}
+        {/* LAN Direct Pairing ([experimental] — gated behind GITM_EXPERIMENTAL_LAN=1) */}
         <div className="surface p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-app-text flex items-center gap-2">
               <Wifi className="w-3.5 h-3.5 text-app-accent-soft" />
               Direct Office / Home LAN Pairing ({devices.length} paired)
+              <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase rounded bg-app-warn/15 text-app-warn border border-app-warn/30">
+                experimental
+              </span>
             </span>
             {lanStatus?.active ? (
               <button
@@ -403,9 +460,10 @@ export default function DeviceShelfDrawer({
                       if (!dest) return;
                       setBusy(`pull:${item.snapshotId}`);
                       try {
-                        const res = await importRepoShelfBundle(item.path, dest, passphrase, true);
-                        toast(`Pulled ${res.manifest.repoName} cleanly`, 'success');
-                        await onImportedRepo(res.targetRepoDir);
+                        // T2-A: Dry-run preview first before applying sync-folder snapshot!
+                        const preview = await importRepoShelfBundle(item.path, dest, passphrase, false);
+                        setPendingPreview({ file: item.path, dest, result: preview });
+                        toast(`Preview ready for ${preview.manifest.repoName} — click Apply Snapshot to extract`, 'info');
                       } catch (err) {
                         toast(String(err), 'error');
                       } finally {

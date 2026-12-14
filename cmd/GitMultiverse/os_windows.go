@@ -15,8 +15,8 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/installer"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/installer"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"golang.org/x/sys/windows/registry"
 	"gorm.io/gorm"
 )

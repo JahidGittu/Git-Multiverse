@@ -16,7 +16,7 @@ PLATFORMS=(
 )
 
 BINARIES=(
-    "gitm:./cmd/cli"
+    "gitm:./cmd/gitm"
     "gitmultiverse-server:./cmd/backend"
     "git-interceptor:./cmd/git-interceptor"
 )
@@ -36,7 +36,7 @@ for platform in "${PLATFORMS[@]}"; do
     for entry in "${BINARIES[@]}"; do
         IFS=':' read -r name path <<< "$entry"
         CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
-            go build -ldflags="-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=${VERSION} -X main.version=${VERSION}" \
+            go build -ldflags="-s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=${VERSION} -X main.version=${VERSION}" \
             -o "${platform_dir}/${name}${ext}" "$path"
     done
 

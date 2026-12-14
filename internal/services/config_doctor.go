@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
 	"gorm.io/gorm"
 )
 
@@ -42,6 +42,8 @@ func RunDiagnostics(db *gorm.DB, ctx context.Context) []Diagnostic {
 	results = append(results, checkGitCredentialHelper())
 	results = append(results, checkGlobalHookStatus())
 	results = append(results, checkWindowsLongPaths())
+	results = append(results, checkProxyAndCA())
+	results = append(results, checkLegacyCheckpoints())
 
 	return results
 }
@@ -163,6 +165,13 @@ func checkSSHAgent() Diagnostic {
 
 func checkSSHConnectivity(host string) Diagnostic {
 	d := Diagnostic{Name: fmt.Sprintf("ssh-connectivity-%s", host), Severity: "info"}
+	home, _ := os.UserHomeDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if _, statErr := os.Stat(sshDir); os.IsNotExist(statErr) {
+		d.Status = "warn"
+		d.Message = fmt.Sprintf("~/.ssh does not exist (cannot authenticate SSH to %s until keys are created)", host)
+		return d
+	}
 	conn, err := net.DialTimeout("tcp", host+":22", 5*time.Second)
 	if err != nil {
 		d.Status = "warn"
@@ -171,7 +180,39 @@ func checkSSHConnectivity(host string) Diagnostic {
 	}
 	_ = conn.Close()
 	d.Status = "pass"
-	d.Message = fmt.Sprintf("SSH connectivity to %s is working", host)
+	d.Message = fmt.Sprintf("TCP %s:22 reachable and ~/.ssh directory present", host)
+	return d
+}
+
+func checkProxyAndCA() Diagnostic {
+	d := Diagnostic{Name: "network-proxy-ca", Severity: "info"}
+	summary, warn := DetectProxyAndCAStatus()
+	if warn != "" {
+		d.Status = "warn"
+		d.Severity = "warning"
+		d.Message = warn
+		return d
+	}
+	d.Status = "info"
+	d.Message = summary
+	return d
+}
+
+func checkLegacyCheckpoints() Diagnostic {
+	d := Diagnostic{Name: "legacy-checkpoints", Severity: "warning"}
+	count, err := CountLegacyFlatCheckpoints(".")
+	if err != nil {
+		d.Status = "info"
+		d.Message = "Not inside a Git repository (skipped legacy checkpoint check)"
+		return d
+	}
+	if count > 0 {
+		d.Status = "warn"
+		d.Message = fmt.Sprintf("Found %d legacy v2.5.1 flat ref(s) in refs/gitm-checkpoints/; older checkpoints may contain .env blobs in .git/objects — prune legacy refs and rotate exposed secrets", count)
+		return d
+	}
+	d.Status = "pass"
+	d.Message = "No legacy flat v2.5.1 checkpoint refs detected"
 	return d
 }
 
@@ -188,20 +229,22 @@ func checkCLIInPath() Diagnostic {
 }
 
 func checkDatabaseHealth(db *gorm.DB) Diagnostic {
-	d := Diagnostic{Name: "database-health", Severity: "critical"}
+	d := Diagnostic{Name: "database-health", Severity: "info"}
 	if db == nil {
-		d.Status = "fail"
-		d.Message = "Database is not initialized"
+		d.Status = "info"
+		d.Message = "Database not initialized yet (run 'gitm account import' or 'gitm account add')"
 		return d
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		d.Status = "fail"
+		d.Severity = "critical"
 		d.Message = "Database connection is broken"
 		return d
 	}
 	if err := sqlDB.Ping(); err != nil {
 		d.Status = "fail"
+		d.Severity = "critical"
 		d.Message = "Database ping failed"
 		return d
 	}
@@ -214,14 +257,14 @@ func checkAccountsConfigured(db *gorm.DB, ctx context.Context) Diagnostic {
 	d := Diagnostic{Name: "accounts-configured", Severity: "info"}
 	if db == nil {
 		d.Status = "warn"
-		d.Message = "Database unavailable"
+		d.Message = "No Git accounts configured yet (run 'gitm account import' or 'gitm account add')"
 		return d
 	}
 	userRepo := repository.NewUserRepository(db)
-	user, err := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+	user, err := userRepo.FindGuest(ctx)
 	if err != nil {
 		d.Status = "warn"
-		d.Message = "Could not check accounts"
+		d.Message = "No Git accounts configured yet"
 		return d
 	}
 	accRepo := repository.NewAccountRepository(db)

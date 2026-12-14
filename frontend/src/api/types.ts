@@ -602,6 +602,7 @@ export interface EnvFileSummary {
   varCount: number;
   encryptedCount: number;
   hasVaultMate: boolean;
+  recipients?: string[];
   keys: EnvKeyPreview[];
 }
 
@@ -689,6 +690,11 @@ export interface ShelfImportResult {
   manifest: ShelfManifest;
   targetRepoDir: string;
   importedRef?: string;
+  dryRun?: boolean;
+  previewAdded?: string[];
+  previewChanged?: string[];
+  previewEnvFiles?: string[];
+  safetyCheckpointId?: string;
   filesRestored: number;
   envRestored: number;
   accountBound?: string;

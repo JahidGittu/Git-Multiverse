@@ -1,8 +1,11 @@
 # GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Interceptor)
 $ErrorActionPreference = "Stop"
-$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.1" }
-$LdflagsCLI = "-s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
-$LdflagsDesktop = "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=$Version"
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.2" }
+$GitCommit = (git rev-parse --short HEAD 2>$null)
+if (-not $GitCommit) { $GitCommit = "dev" }
+$BuildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$LdflagsCLI = "-s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$Version -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Commit=$GitCommit -X github.com/JahidGittu/Git-Multiverse/internal/cmd.BuildDate=$BuildDate"
+$LdflagsDesktop = "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$Version -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Commit=$GitCommit -X github.com/JahidGittu/Git-Multiverse/internal/cmd.BuildDate=$BuildDate"
 
 Write-Host "Starting GitMultiverse v$Version Production Build..." -ForegroundColor Cyan
 
@@ -23,7 +26,7 @@ Pop-Location
 
 # 3. Build CLI & Interceptor (skip standalone HTTP server bloat in desktop installer)
 Write-Host "Building bin/gitm.exe ..." -ForegroundColor Yellow
-go build -ldflags $LdflagsCLI -o "bin/gitm.exe" "./cmd/cli"
+go build -ldflags $LdflagsCLI -o "bin/gitm.exe" "./cmd/gitm"
 if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for gitm.exe"; exit $LASTEXITCODE }
 
 Write-Host "Building bin/git-interceptor.exe ..." -ForegroundColor Yellow

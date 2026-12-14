@@ -4,19 +4,21 @@ package git
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 )
 
 const (
-	ioReparseTagMountPoint = 0xA0000003
-	ioReparseTagSymlink    = 0xA000000C
+	ioReparseTagMountPoint  = 0xA0000003
+	ioReparseTagSymlink     = 0xA000000C
+	ioReparseTagLXSymlink   = 0xA000001D // WSL2 symlink
+	ioReparseTagCloudMask   = 0x0000F000
+	ioReparseTagCloudPrefix = 0x90000000 // OneDrive / Cloud Files placeholders (0x9000*01A)
 )
 
-// IsSymlinkOrJunction detects symlinks and NTFS directory junctions without blocking
-// OneDrive cloud placeholder tags.
+// IsSymlinkOrJunction detects symlinks, WSL symlinks, and NTFS directory junctions while
+// allowing only OneDrive/Cloud Files placeholder tags (failing closed on unknown reparse points).
 func IsSymlinkOrJunction(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -32,23 +34,22 @@ func IsSymlinkOrJunction(path string) bool {
 	clean := strings.TrimRight(filepath.Clean(path), `\/`)
 	p16, uErr := syscall.UTF16PtrFromString(clean)
 	if uErr != nil {
-		return false
+		return true // fail closed on reparse point we cannot inspect
 	}
 	var fd syscall.Win32finddata
 	h, fErr := syscall.FindFirstFile(p16, &fd)
 	if fErr != nil {
-		return false
+		return true // fail closed when FindFirstFile cannot inspect a reparse point
 	}
 	_ = syscall.FindClose(h)
-	return fd.Reserved0 == ioReparseTagMountPoint || fd.Reserved0 == ioReparseTagSymlink
-}
-
-func hideWindow(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
+	tag := fd.Reserved0
+	if tag == ioReparseTagMountPoint || tag == ioReparseTagSymlink || tag == ioReparseTagLXSymlink {
+		return true
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000,
+	// Allowlist OneDrive / Windows Cloud Files reparse tags (0x9000001A, 0x9000101A, ..., 0x9000F01A)
+	if (tag &^ ioReparseTagCloudMask) == (ioReparseTagCloudPrefix | 0x0000001A) {
+		return false
 	}
+	// Fail closed on unrecognized reparse points
+	return true
 }

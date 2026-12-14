@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
@@ -107,6 +108,42 @@ Examples:
 			if rErr != nil {
 				return rErr
 			}
+		} else if !IsInteractiveTTY() {
+			// R15: In non-interactive mode, check if a directory rule matches absTarget (safe default);
+			// otherwise require --account <name> or --yes.
+			if rules, rErr := services.ListDirectoryRules(); rErr == nil {
+				cleanAbs := filepath.ToSlash(filepath.Clean(absTarget))
+				for _, rule := range rules {
+					ruleDir := strings.TrimRight(filepath.ToSlash(filepath.Clean(rule.Directory)), "/")
+					if ruleDir != "" && (strings.EqualFold(cleanAbs, ruleDir) || strings.HasPrefix(strings.ToLower(cleanAbs), strings.ToLower(ruleDir)+"/")) {
+						for i := range accounts {
+							if strings.EqualFold(accounts[i].Name, rule.AccountName) || (rule.Email != "" && strings.EqualFold(accounts[i].Email, rule.Email)) {
+								selectedAcc = &accounts[i]
+								fmt.Printf("  Auto-selected account '%s' from directory rule (%s).\n", selectedAcc.Name, rule.Directory)
+								break
+							}
+						}
+						if selectedAcc != nil {
+							break
+						}
+					}
+				}
+			}
+			if selectedAcc == nil {
+				if !yesFlag {
+					return fmt.Errorf("non-interactive mode requires --account <name> (or --yes to use default account)")
+				}
+				for i := range accounts {
+					if accounts[i].IsDefault {
+						selectedAcc = &accounts[i]
+						break
+					}
+				}
+				if selectedAcc == nil {
+					selectedAcc = &accounts[0]
+				}
+				fmt.Printf("  Auto-selected default account '%s' (--yes).\n", selectedAcc.Name)
+			}
 		} else if yesFlag {
 			for i := range accounts {
 				if accounts[i].IsDefault {
@@ -164,21 +201,25 @@ Examples:
 		}
 
 		remoteURL := strings.TrimSpace(remoteFlag)
-		if remoteURL == "" && !yesFlag && !services.IsNonInteractiveEnv() {
+		if remoteURL == "" && !yesFlag && IsInteractiveTTY() {
 			if inputRemote, rErr := InputString("Remote origin URL (optional, press Enter to skip):", "", false); rErr == nil {
 				remoteURL = strings.TrimSpace(inputRemote)
 			}
 		}
+		isSSHRemote := false
 		if remoteURL != "" {
-			if strings.HasPrefix(strings.ToLower(remoteURL), "git@") && res.SSHHostAlias != "" {
+			parsedRemote := pkgGit.ParseURL(remoteURL)
+			isSSHRemote = parsedRemote.Protocol == "ssh" || strings.HasPrefix(strings.ToLower(remoteURL), "git@") || strings.HasPrefix(strings.ToLower(remoteURL), "ssh://")
+			// R14: Preserve user's existing ~/.ssh/config Host aliases verbatim — never silently clobber custom aliases.
+			if isSSHRemote && !services.IsSSHConfigHostAlias(parsedRemote.Host) && res.SSHHostAlias != "" {
 				if rewritten, rwErr := services.RewriteRemoteToSSH(remoteURL, res.SSHHostAlias); rwErr == nil {
 					remoteURL = rewritten
 				}
 			}
-			if _, rErr := services.HiddenCmd("git", "-C", absTarget, "remote", "get-url", "origin").Output(); rErr == nil {
-				_ = services.HiddenCmd("git", "-C", absTarget, "remote", "set-url", "origin", remoteURL).Run()
+			if _, rErr := pkgGit.SafeReadOnly(absTarget, "remote", "get-url", "origin").Output(); rErr == nil {
+				_ = pkgGit.Safe(absTarget, "remote", "set-url", "origin", remoteURL).Run()
 			} else {
-				_ = services.HiddenCmd("git", "-C", absTarget, "remote", "add", "origin", remoteURL).Run()
+				_ = pkgGit.Safe(absTarget, "remote", "add", "origin", remoteURL).Run()
 			}
 		}
 
@@ -192,6 +233,18 @@ Examples:
 			fmt.Printf("   Remote:     origin -> %s\n", remoteURL)
 		}
 		switch {
+		case isSSHRemote:
+			if res.SSHKey != "" {
+				fmt.Printf("   Push Auth:  Ready (SSH key %s bound)\n", res.SSHKey)
+			} else {
+				fmt.Println("   Push Auth:  Ready (SSH remote configured)")
+			}
+		case remoteURL != "" && (strings.HasPrefix(strings.ToLower(remoteURL), "https://") || strings.HasPrefix(strings.ToLower(remoteURL), "http://")):
+			if hasPAT || res.CredentialHelper {
+				fmt.Println("   Push Auth:  Ready (HTTPS via !gitm credential helper)")
+			} else {
+				fmt.Println("   Push Auth:  HTTPS remote (will prompt automatically on your first git push)")
+			}
 		case hasPAT && hasSSH:
 			fmt.Println("   Push Auth:  Ready (HTTPS PAT + SSH key configured)")
 		case hasPAT || res.CredentialHelper:

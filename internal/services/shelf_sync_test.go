@@ -105,6 +105,7 @@ func TestUntrustedTarGuard_RejectsSymlinksTraversalAndGitHooks(t *testing.T) {
 }
 
 func TestSmartSyncRouter_NDALANOnlyAndPinBruteForceLockout(t *testing.T) {
+	t.Setenv("GITM_EXPERIMENTAL_LAN", "1")
 	db, userID, tmpHome := setupTestEnvAndDB(t)
 	ctx := context.Background()
 

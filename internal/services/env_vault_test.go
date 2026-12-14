@@ -283,8 +283,21 @@ func TestBotProofShareServer_CrawlersDoNotBurnView(t *testing.T) {
 		t.Fatalf("Slack/preview bot GETs must consume 0 views, got %d", sess.ViewsUsed())
 	}
 
-	// Human explicit POST reveal consumes the single view cleanly
-	postResp, pErr := http.Post(baseURL+"/reveal", "application/json", nil)
+	// Bare POST without X-GitM-Reveal header must be rejected without burning a view (R12)
+	if badPost, bErr := http.Post(baseURL+"/reveal", "application/json", nil); bErr == nil {
+		_ = badPost.Body.Close()
+		if badPost.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for POST missing X-GitM-Reveal, got %d", badPost.StatusCode)
+		}
+	}
+	if sess.ViewsUsed() != 0 {
+		t.Fatalf("rejected POST without X-GitM-Reveal must consume 0 views, got %d", sess.ViewsUsed())
+	}
+
+	// Human explicit POST reveal with X-GitM-Reveal consumes the single view cleanly
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/reveal", nil)
+	req.Header.Set("X-GitM-Reveal", sess.RevealToken)
+	postResp, pErr := http.DefaultClient.Do(req)
 	if pErr != nil {
 		t.Fatalf("reveal POST failed: %v", pErr)
 	}

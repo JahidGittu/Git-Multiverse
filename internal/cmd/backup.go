@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
@@ -23,10 +24,11 @@ Examples:
 		output, _ := cmd.Flags().GetString("output")
 		password, _ := cmd.Flags().GetString("password")
 		includeKeys, _ := cmd.Flags().GetBool("include-keys")
+		withoutTokens, _ := cmd.Flags().GetBool("without-tokens")
 
 		if includeKeys && password == "" {
 			var err error
-			password, err = InputPassword("Encryption password (required for SSH keys):", true)
+			password, err = InputPassword("Encryption password (required for keys/tokens):", true)
 			if err != nil {
 				if IsInterrupt(err) {
 					fmt.Println("\n  Cancelled.")
@@ -53,6 +55,13 @@ Examples:
 			return err
 		}
 
+		// R6: Never silently drop HTTPS PATs when --include-keys is omitted.
+		if !includeKeys {
+			if excluded := services.ListAccountsWithStoredPATs(db, context.Background(), user.ID); len(excluded) > 0 && !withoutTokens {
+				return fmt.Errorf("backup would omit stored HTTPS tokens for %d account(s) [%s] (pass --include-keys --password <pw> to include them, or --without-tokens explicitly)", len(excluded), strings.Join(excluded, ", "))
+			}
+		}
+
 		backup, err := services.CreateBackup(db, context.Background(), user.ID, includeKeys)
 		if err != nil {
 			return err
@@ -62,15 +71,25 @@ Examples:
 			return err
 		}
 
-		fmt.Printf("Backup saved to: %s\n", output)
-		fmt.Printf("  Accounts: %d\n", len(backup.Accounts))
-		fmt.Printf("  Patterns: %d\n", len(backup.Patterns))
-		fmt.Printf("  Rules:    %d\n", len(backup.Rules))
+		// R6: Post-backup verify step (re-read and decrypt header/contents)
+		verified, vErr := services.LoadBackup(output, password)
+		if vErr != nil {
+			return fmt.Errorf("backup verification failed: %w", vErr)
+		}
+
+		fmt.Printf("Backup saved & verified: %s\n", output)
+		fmt.Printf("  Accounts: %d\n", len(verified.Accounts))
+		fmt.Printf("  Patterns: %d\n", len(verified.Patterns))
+		fmt.Printf("  Rules:    %d\n", len(verified.Rules))
 		if includeKeys {
-			fmt.Printf("  SSH Keys: %d\n", len(backup.SSHKeys))
+			fmt.Printf("  Tokens:   %d\n", len(verified.Credentials))
+			fmt.Printf("  SSH Keys: %d\n", len(verified.SSHKeys))
+			if verified.EnvVaultIdentity != "" {
+				fmt.Println("  Env Vault Identity: included (post-quantum)")
+			}
 		}
 		if password != "" {
-			fmt.Println("  Encrypted: yes")
+			fmt.Println("  Encrypted: yes (Argon2id GMV4)")
 		}
 		return nil
 	},
@@ -150,7 +169,8 @@ Examples:
 func init() {
 	backupCmd.Flags().String("output", "gitmultiverse-backup.json", "Output file path")
 	backupCmd.Flags().String("password", "", "Encrypt backup with password")
-	backupCmd.Flags().Bool("include-keys", false, "Include SSH keys in backup (requires --password)")
+	backupCmd.Flags().Bool("include-keys", false, "Include SSH keys, HTTPS tokens, and .env vault identity (requires --password)")
+	backupCmd.Flags().Bool("without-tokens", false, "Explicitly confirm omitting stored HTTPS tokens when --include-keys is false")
 
 	restoreCmd.Flags().String("input", "", "Input backup file path (omit for interactive)")
 	restoreCmd.Flags().String("password", "", "Decrypt backup with password")

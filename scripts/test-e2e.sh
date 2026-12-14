@@ -25,7 +25,7 @@ echo ""
 
 # Build
 if [ "${SKIP_BUILD:-}" != "1" ]; then
-  test_step "Build gitm" go build -o bin/gitm ./cmd/cli
+  test_step "Build gitm" go build -o bin/gitm ./cmd/gitm
 fi
 
 [ -x "$GITM" ] || { echo "ERROR: $GITM not found"; exit 1; }

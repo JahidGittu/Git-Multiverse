@@ -7,7 +7,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/gitm ./cmd/cli && \
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/gitm ./cmd/gitm && \
     CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/gitmultiverse-server ./cmd/backend && \
     CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/git-interceptor ./cmd/git-interceptor
 

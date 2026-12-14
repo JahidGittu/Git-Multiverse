@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/config"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
@@ -126,11 +126,16 @@ var ruleAddCmd = &cobra.Command{
 		if acc == nil {
 			return fmt.Errorf("account '%s' not found", accountName)
 		}
+		// Preload SSHKey so `gitm rule add` produces the exact same profile config as `gitm init`/`use`/`clone` (P1-6).
+		var fullAcc models.Account
+		if db.WithContext(context.Background()).Preload("SSHKey").Where("id = ?", acc.ID).First(&fullAcc).Error == nil {
+			acc = &fullAcc
+		}
 
-		if err := services.AddDirectoryRule(dir, acc.Name, acc.Email, acc.Username); err != nil {
+		if err := services.AddDirectoryRuleForAccount(dir, acc); err != nil {
 			return err
 		}
-		fmt.Printf("✅ Rule added: %s → %s <%s>\n", dir, acc.Name, acc.Email)
+		fmt.Printf("✅ Rule added: %s → %s (%s <%s>)\n", dir, acc.Name, acc.AuthorName(), acc.Email)
 		return nil
 	},
 }
@@ -153,7 +158,11 @@ var ruleListCmd = &cobra.Command{
 		fmt.Println("Directory Identity Rules:")
 		fmt.Println()
 		for _, r := range rules {
-			fmt.Printf("  %s\n", r.Directory)
+			missingTag := ""
+			if !r.Exists {
+				missingTag = " [MISSING]"
+			}
+			fmt.Printf("  %s%s\n", r.Directory, missingTag)
 			fmt.Printf("    Account: %s\n", r.AccountName)
 			if r.Email != "" {
 				fmt.Printf("    Email:   %s\n", r.Email)

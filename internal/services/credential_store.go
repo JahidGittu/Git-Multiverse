@@ -13,9 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/pkg/detection"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -109,12 +110,12 @@ func MigrateLegacySSHKeys(db *gorm.DB, ctx context.Context, userID uuid.UUID) (i
 	return migrated, nil
 }
 
+func masterKeyPathNoCreate() string {
+	return filepath.Join(config.Dir(), ".master_key")
+}
+
 func resolveMasterKeyPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home directory for master key: %w", err)
-	}
-	dir := filepath.Join(home, ".config", "gitmultiverse")
+	dir := config.Dir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", fmt.Errorf("create config directory: %w", err)
 	}
@@ -128,10 +129,7 @@ func loadDeviceMasterKey() (string, error) {
 		}
 		return envKey, nil
 	}
-	keyPath, err := resolveMasterKeyPath()
-	if err != nil {
-		return "", err
-	}
+	keyPath := masterKeyPathNoCreate()
 	if fi, lErr := os.Lstat(keyPath); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("refusing symlink device master key at %s", keyPath)
 	}
@@ -434,12 +432,7 @@ func getPrimaryOrAnyRemoteURL(dir string) string {
 }
 
 func readGitConfigValue(dir, key string) string {
-	args := []string{}
-	if dir != "" {
-		args = append(args, "-C", dir)
-	}
-	args = append(args, "config", "--get", key)
-	out, err := HiddenCmd("git", args...).Output()
+	out, err := pkgGit.SafeReadOnly(dir, "config", "--get", key).Output()
 	if err != nil {
 		return ""
 	}
@@ -450,7 +443,7 @@ func repoMatchesTargetHost(repoDir, targetHost string) bool {
 	if targetHost == "" || repoDir == "" {
 		return true
 	}
-	out, err := HiddenCmd("git", "-C", repoDir, "config", "--get-regexp", `^remote\..+\.(url|pushurl)$`).Output()
+	out, err := pkgGit.SafeReadOnly(repoDir, "config", "--get-regexp", `^remote\..+\.(url|pushurl)$`).Output()
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		// Repo has no configured remotes yet (e.g. local-config unit tests or pre-remote repo) -> allow local binding
 		return true

@@ -12,8 +12,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/installertui"
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/installertui"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"gorm.io/gorm"
 )
 
@@ -203,7 +203,7 @@ func platformBroadcastEnvChange() {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.5.1"
+			version = "2.5.2"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}

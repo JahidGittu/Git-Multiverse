@@ -32,7 +32,7 @@ Write-Host ""
 # --- Build ---
 if (-not $SkipBuild) {
     Test-Step "Build gitm.exe" {
-        go build -o bin/gitm.exe ./cmd/cli 2>&1 | Out-Null
+        go build -o bin/gitm.exe ./cmd/gitm 2>&1 | Out-Null
         if (!(Test-Path "bin/gitm.exe")) { throw "binary not created" }
     }
 }

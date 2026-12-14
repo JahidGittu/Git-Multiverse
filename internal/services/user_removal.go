@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -106,7 +106,13 @@ func RemoveAccountCompletely(db *gorm.DB, ctx context.Context, accountID uuid.UU
 	removeDirectoryRulesForAccount(account.Name, cleanupDirs)
 	cleanGlobalGitConfigForEmail(account.Email, account.AuthorName(), account.Name)
 	if remainingProviderAccounts == 0 {
-		clearGitCredentialsForAccount(account.Email, account.Username, account.Provider)
+		instanceHost := ""
+		if account.Settings != nil {
+			if ih, ok := account.Settings["instanceHost"].(string); ok {
+				instanceHost = strings.TrimSpace(ih)
+			}
+		}
+		clearGitCredentialsForAccount(account.Email, account.Username, account.Provider, instanceHost)
 	}
 	return nil
 }
@@ -382,7 +388,9 @@ func removeDirectoryRulesForAccount(accountName string, dirs []string) {
 	}
 }
 
-// removeSSHConfigEntry removes only Host/Match blocks whose IdentityFile explicitly references keyName.
+// removeSSHConfigEntry deletes ONLY Host/Match blocks explicitly marked by GitMultiverse
+// (`# BEGIN GitMultiverse:` / `# GitMultiverse:`) whose IdentityFile references keyName.
+// Hand-written SSH config blocks are NEVER touched (R11).
 func removeSSHConfigEntry(sshDir, keyName string) {
 	configPath := filepath.Join(sshDir, "config")
 	data, err := os.ReadFile(configPath)
@@ -393,18 +401,27 @@ func removeSSHConfigEntry(sshDir, keyName string) {
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
 
 	type hostBlock struct {
-		lines []string
-		match bool
+		lines       []string
+		gitmManaged bool
+		match       bool
 	}
 	var blocks []hostBlock
 	var pendingComments []string
+	pendingManaged := false
 	current := hostBlock{}
 
 	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(trimmed, "# GitMultiverse:") {
+		if strings.HasPrefix(trimmed, "# BEGIN GitMultiverse:") || strings.HasPrefix(trimmed, "# GitMultiverse:") {
 			pendingComments = append(pendingComments, line)
+			pendingManaged = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, "# END GitMultiverse:") {
+			current.lines = append(current.lines, line)
+			blocks = append(blocks, current)
+			current = hostBlock{}
 			continue
 		}
 		fields := strings.Fields(trimmed)
@@ -415,13 +432,15 @@ func removeSSHConfigEntry(sshDir, keyName string) {
 			var startLines []string
 			startLines = append(startLines, pendingComments...)
 			startLines = append(startLines, line)
+			current = hostBlock{lines: startLines, gitmManaged: pendingManaged}
 			pendingComments = nil
-			current = hostBlock{lines: startLines}
+			pendingManaged = false
 			continue
 		}
 		if len(pendingComments) > 0 {
 			current.lines = append(current.lines, pendingComments...)
 			pendingComments = nil
+			pendingManaged = false
 		}
 		current.lines = append(current.lines, line)
 
@@ -443,7 +462,7 @@ func removeSSHConfigEntry(sshDir, keyName string) {
 
 	var kept []string
 	for _, b := range blocks {
-		if b.match {
+		if b.gitmManaged && b.match {
 			continue
 		}
 		kept = append(kept, b.lines...)
@@ -491,19 +510,22 @@ func cleanGlobalGitConfig(emails, names []string) {
 	}
 }
 
-func clearGitCredentialsForAccount(email, username, provider string) {
+func clearGitCredentialsForAccount(email, username, provider string, extraHosts ...string) {
 	switch runtime.GOOS {
 	case "windows":
-		clearWindowsCredentials(email, username, provider)
+		clearWindowsCredentials(email, username, provider, extraHosts...)
 	case "darwin":
-		clearMacOSCredentials(provider)
+		clearMacOSCredentials(provider, extraHosts...)
 	default:
-		clearLinuxCredentials(provider)
+		clearLinuxCredentials(provider, extraHosts...)
 	}
 }
 
-func clearWindowsCredentials(email, username, provider string) {
-	hosts := providerToHosts(provider)
+func clearWindowsCredentials(email, username, provider string, extraHosts ...string) {
+	hosts := providerToHosts(provider, extraHosts...)
+	if len(hosts) == 0 {
+		return
+	}
 	seen := make(map[string]bool)
 	var targets []string
 	addTarget := func(t string) {
@@ -552,14 +574,14 @@ func clearWindowsCredentials(email, username, provider string) {
 	}
 }
 
-func clearMacOSCredentials(provider string) {
-	hosts := providerToHosts(provider)
+func clearMacOSCredentials(provider string, extraHosts ...string) {
+	hosts := providerToHosts(provider, extraHosts...)
 	for _, host := range hosts {
 		_ = HiddenCmd("security", "delete-internet-password", "-s", host).Run()
 	}
 }
 
-func clearLinuxCredentials(provider string) {
+func clearLinuxCredentials(provider string, extraHosts ...string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -571,7 +593,10 @@ func clearLinuxCredentials(provider string) {
 		return
 	}
 
-	hosts := providerToHosts(provider)
+	hosts := providerToHosts(provider, extraHosts...)
+	if len(hosts) == 0 {
+		return
+	}
 	lines := strings.Split(string(data), "\n")
 	var kept []string
 	for _, line := range lines {
@@ -590,19 +615,38 @@ func clearLinuxCredentials(provider string) {
 	_ = os.WriteFile(credFile, []byte(strings.Join(kept, "\n")), 0600)
 }
 
-func providerToHosts(provider string) []string {
-	switch provider {
-	case "github":
-		return []string{"github.com"}
-	case "gitlab":
-		return []string{"gitlab.com"}
-	case "bitbucket":
-		return []string{"bitbucket.org"}
-	case "azure":
-		return []string{"dev.azure.com"}
-	default:
-		return []string{"github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"}
+// providerToHosts returns ONLY the host(s) belonging to the specified provider/account.
+// Unknown or "other"/"generic" providers NEVER fall through to all major Git providers (R11).
+func providerToHosts(provider string, extraHosts ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	addHost := func(h string) {
+		h = strings.TrimSpace(strings.ToLower(h))
+		h = strings.TrimPrefix(h, "https://")
+		h = strings.TrimPrefix(h, "http://")
+		if idx := strings.IndexByte(h, '/'); idx >= 0 {
+			h = h[:idx]
+		}
+		if h == "" || seen[h] {
+			return
+		}
+		seen[h] = true
+		out = append(out, h)
 	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "github":
+		addHost("github.com")
+	case "gitlab":
+		addHost("gitlab.com")
+	case "bitbucket":
+		addHost("bitbucket.org")
+	case "azure":
+		addHost("dev.azure.com")
+	}
+	for _, eh := range extraHosts {
+		addHost(eh)
+	}
+	return out
 }
 
 func removeAppConfigDirectory() {

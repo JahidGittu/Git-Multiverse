@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/spf13/cobra"
 )
 
@@ -33,16 +33,20 @@ var envCmd = &cobra.Command{
 }
 
 var (
-	envLockOut          string
-	envLockRecipients   []string
-	envLockAllowRSA     bool
-	envLockYes          bool
-	envLockNoIgnore     bool
-	envUnlockOut        string
-	envUnlockForce      bool
-	envRotateNoLocal    bool
-	envRunFile          string
-	envRunEphemeral     bool
+	envLockOut               string
+	envLockRecipients        []string
+	envLockRemoveRecipients  []string
+	envLockReplaceRecipients bool
+	envLockAllowClassical    bool
+	envLockAllowRSA          bool
+	envLockYes               bool
+	envLockNoIgnore          bool
+	envUnlockOut             string
+	envUnlockForce           bool
+	envRotateNoLocal         bool
+	envRunFile               string
+	envRunEphemeral          bool
+	envRunAllowDangerous     bool
 	envSealTo           []string
 	envSealOut          string
 	envSealStdout       bool
@@ -52,6 +56,9 @@ var (
 	envShareViews       int
 	envShareExpires     string
 	envShareLoopback    bool
+	envShareInsecureLAN bool
+	envFetchPin         string
+	envFetchOut         string
 	envInspectJSON      bool
 )
 
@@ -69,12 +76,22 @@ var envLockCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		res, err := services.LockEnvFile(repoRoot, src, envLockOut, extraSpecs, !envLockNoIgnore)
+		res, err := services.LockEnvFileWithOptions(repoRoot, src, envLockOut, services.EnvLockOptions{
+			ExtraRecipients:   extraSpecs,
+			RemoveRecipients:  envLockRemoveRecipients,
+			ReplaceRecipients: envLockReplaceRecipients,
+			IncludeLocal:      true,
+			AllowClassical:    envLockAllowClassical,
+			EnsureIgnore:      !envLockNoIgnore,
+		})
 		if err != nil {
 			return err
 		}
 		fmt.Printf("\n  Encrypted %d variable(s) -> %s\n", res.VarCount, res.VaultFile)
 		fmt.Printf("  Recipients (%d): %s\n", res.RecipientCount, strings.Join(res.Recipients, ", "))
+		if len(res.RemovedRecipients) > 0 {
+			fmt.Printf("  Removed recipients (%d): %s\n", len(res.RemovedRecipients), strings.Join(res.RemovedRecipients, ", "))
+		}
 		if res.GitignoreAdded {
 			fmt.Println("  Updated .gitignore to block plaintext .env while keeping .env.gitm committable.")
 		}
@@ -115,12 +132,21 @@ var envRotateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		res, err := services.RotateEnvFile(repoRoot, vault, extraSpecs, !envRotateNoLocal, nil)
+		res, err := services.RotateEnvFileWithOptions(repoRoot, vault, services.EnvLockOptions{
+			ExtraRecipients:   extraSpecs,
+			RemoveRecipients:  envLockRemoveRecipients,
+			ReplaceRecipients: envLockReplaceRecipients,
+			IncludeLocal:      !envRotateNoLocal,
+			AllowClassical:    envLockAllowClassical,
+		})
 		if err != nil {
 			return err
 		}
 		fmt.Printf("\n  Rotated encryption key for %d variable(s) in %s\n", res.VarCount, res.VaultFile)
 		fmt.Printf("  Active recipients (%d): %s\n", res.RecipientCount, strings.Join(res.Recipients, ", "))
+		if len(res.RemovedRecipients) > 0 {
+			fmt.Printf("  Removed recipients (%d): %s\n", len(res.RemovedRecipients), strings.Join(res.RemovedRecipients, ", "))
+		}
 		fmt.Println("  Note: if revoking a former teammate, also rotate API/DB secret values upstream.")
 		return nil
 	},
@@ -139,8 +165,14 @@ var envRunCmd = &cobra.Command{
 				envFile = ".env"
 			}
 		}
-		code, err := services.RunWithVaultEnv(cmd.Context(), envFile, args, envRunEphemeral, nil)
+		code, err := services.RunWithVaultEnvWithOptions(cmd.Context(), envFile, args, services.EnvRunOptions{
+			MaterializeEphemeral: envRunEphemeral,
+			AllowDangerous:       envRunAllowDangerous,
+		})
 		if err != nil {
+			if code == ExitSafetyBlock {
+				return newSafetyBlockError(err.Error())
+			}
 			if code != 0 {
 				return fmt.Errorf("command exited with code %d: %w", code, err)
 			}
@@ -235,7 +267,7 @@ var envOpenCmd = &cobra.Command{
 
 var envShareCmd = &cobra.Command{
 	Use:   "share [file]",
-	Short: "Create a bot-proof 1-time LAN link (key stays inside URL #fragment)",
+	Short: "[experimental over LAN] Create a bot-proof 1-time link (key stays inside URL #fragment)",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		src := ".env"
@@ -269,7 +301,13 @@ var envShareCmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 		defer stop()
 
-		sess, err := services.StartBotProofShareServer(ctx, payload, envShareViews, ttl, envShareLoopback)
+		sess, err := services.StartBotProofShareServerWithOptions(ctx, payload, services.EnvShareOptions{
+			MaxViews:     envShareViews,
+			TTL:          ttl,
+			LoopbackOnly: envShareLoopback,
+			InsecureLAN:  envShareInsecureLAN,
+			UseTLS:       !envShareLoopback && !envShareInsecureLAN,
+		})
 		if err != nil {
 			return err
 		}
@@ -277,11 +315,41 @@ var envShareCmd = &cobra.Command{
 
 		fmt.Println("\n  Bot-Proof 1-Time Encrypted Share Ready:")
 		fmt.Printf("  URL: %s\n", sess.URL)
+		if sess.SPKIPin != "" {
+			fmt.Printf("  TLS Pin: %s\n", sess.SPKIPin)
+			fmt.Printf("  CLI Receive: gitm env fetch %q --pin %q\n", sess.URL, sess.SPKIPin)
+		} else {
+			fmt.Printf("  CLI Receive: gitm env fetch %q\n", sess.URL)
+		}
 		fmt.Printf("  Max views: %d  |  Expires: %s\n", sess.MaxViews, sess.ExpiresAt.Format("15:04:05"))
 		fmt.Println("  Link preview bots (Slack/WhatsApp) will NOT consume views; waiting for Reveal click or Ctrl+C...")
 
 		<-sess.WaitExpired
 		fmt.Printf("  Share session ended cleanly (views revealed: %d).\n", sess.ViewsUsed())
+		return nil
+	},
+}
+
+var envFetchCmd = &cobra.Command{
+	Use:   "fetch <share-url>",
+	Short: "Fetch and decrypt a 1-time 'gitm env share' link directly in the CLI",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		plain, err := services.FetchBotProofShareURL(cmd.Context(), args[0], envFetchPin)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(envFetchOut) != "" {
+			if _, err := services.EnsureRegularSafeFile(envFetchOut, false); err != nil {
+				return err
+			}
+			if err := os.WriteFile(envFetchOut, plain, 0600); err != nil {
+				return err
+			}
+			fmt.Printf("Decrypted shared env -> %s (mode 0600)\n", envFetchOut)
+			return nil
+		}
+		fmt.Print(string(plain))
 		return nil
 	},
 }
@@ -370,6 +438,9 @@ func init() {
 	envCmd.Flags().BoolVar(&envInspectJSON, "json", false, "Output masked .env status as JSON")
 	envLockCmd.Flags().StringVarP(&envLockOut, "out", "o", "", "Output encrypted vault path (default <file>.gitm)")
 	envLockCmd.Flags().StringArrayVar(&envLockRecipients, "to", nil, "Additional recipient (github:<user>, ssh-..., or age1...)")
+	envLockCmd.Flags().StringArrayVar(&envLockRemoveRecipients, "remove", nil, "Explicitly remove a recipient by key, label, or fingerprint")
+	envLockCmd.Flags().BoolVar(&envLockReplaceRecipients, "replace-recipients", false, "Replace existing vault recipients instead of preserving them")
+	envLockCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also enroll local classical ~/.ssh/*.pub keys alongside post-quantum age1pq1...")
 	envLockCmd.Flags().BoolVar(&envLockAllowRSA, "allow-rsa", false, "Allow legacy ssh-rsa keys from GitHub")
 	envLockCmd.Flags().BoolVarP(&envLockYes, "yes", "y", false, "Skip interactive GitHub SSH fingerprint confirmation")
 	envLockCmd.Flags().BoolVar(&envLockNoIgnore, "no-gitignore", false, "Do not update .gitignore")
@@ -377,13 +448,17 @@ func init() {
 	envUnlockCmd.Flags().StringVarP(&envUnlockOut, "out", "o", "", "Output plaintext file path")
 	envUnlockCmd.Flags().BoolVarP(&envUnlockForce, "force", "f", false, "Overwrite existing plaintext .env file")
 
-	envRotateCmd.Flags().StringArrayVar(&envLockRecipients, "to", nil, "Authorized recipients after rotation (repeat per recipient)")
+	envRotateCmd.Flags().StringArrayVar(&envLockRecipients, "to", nil, "Additional recipients to include after rotation (repeat per recipient)")
+	envRotateCmd.Flags().StringArrayVar(&envLockRemoveRecipients, "remove", nil, "Explicitly remove a recipient by key, label, or fingerprint")
+	envRotateCmd.Flags().BoolVar(&envLockReplaceRecipients, "replace-recipients", false, "Replace existing vault recipients instead of preserving them")
+	envRotateCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also enroll local classical ~/.ssh/*.pub keys alongside post-quantum age1pq1...")
 	envRotateCmd.Flags().BoolVar(&envRotateNoLocal, "no-local", false, "Exclude this machine's local keys when re-wrapping")
 	envRotateCmd.Flags().BoolVar(&envLockAllowRSA, "allow-rsa", false, "Allow legacy ssh-rsa keys")
 	envRotateCmd.Flags().BoolVarP(&envLockYes, "yes", "y", false, "Skip interactive fingerprint confirmation")
 
 	envRunCmd.Flags().StringVar(&envRunFile, "file", "", "Env/vault file to load (defaults to .env.gitm or .env)")
 	envRunCmd.Flags().BoolVar(&envRunEphemeral, "materialize-ephemeral", false, "Temporarily write owner-only .env during command and delete on exit")
+	envRunCmd.Flags().BoolVar(&envRunAllowDangerous, "allow-dangerous", false, "Explicitly permit injecting dangerous variables (LD_PRELOAD, NODE_OPTIONS, PATH, etc.)")
 
 	envSealCmd.Flags().StringArrayVar(&envSealTo, "to", nil, "Recipient (github:<user>, ssh-ed25519..., or age1...)")
 	envSealCmd.Flags().StringVarP(&envSealOut, "out", "o", "", "Output sealed path (default <file>.sealed)")
@@ -396,7 +471,11 @@ func init() {
 	envShareCmd.Flags().IntVar(&envShareViews, "views", 1, "Maximum reveal clicks before link self-destructs")
 	envShareCmd.Flags().StringVar(&envShareExpires, "expires", "15m", "Maximum link lifetime (e.g., 10m, 1h)")
 	envShareCmd.Flags().BoolVar(&envShareLoopback, "loopback", false, "Bind 127.0.0.1 only instead of LAN interface")
+	envShareCmd.Flags().BoolVar(&envShareInsecureLAN, "insecure-lan", false, "Allow plain HTTP over LAN (for CLI 'gitm env fetch' only; browsers block WebCrypto)")
 
-	envCmd.AddCommand(envLockCmd, envUnlockCmd, envRotateCmd, envRunCmd, envSealCmd, envOpenCmd, envShareCmd)
+	envFetchCmd.Flags().StringVar(&envFetchPin, "pin", "", "Expected sha256/... TLS SPKI pin printed by 'gitm env share'")
+	envFetchCmd.Flags().StringVarP(&envFetchOut, "out", "o", "", "Write decrypted env to file instead of stdout")
+
+	envCmd.AddCommand(envLockCmd, envUnlockCmd, envRotateCmd, envRunCmd, envSealCmd, envOpenCmd, envShareCmd, envFetchCmd)
 	RootCmd.AddCommand(envCmd)
 }

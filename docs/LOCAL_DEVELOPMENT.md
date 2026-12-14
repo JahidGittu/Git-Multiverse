@@ -29,7 +29,7 @@ go test ./internal/... ./pkg/... -v -count=1
 
 ### 3. Build CLI, Server, Interceptor
 ```powershell
-go build -o bin/gitm.exe ./cmd/cli
+go build -o bin/gitm.exe ./cmd/gitm
 go build -o bin/gitmultiverse-server.exe ./cmd/backend
 go build -o bin/git-interceptor.exe ./cmd/git-interceptor
 ```
@@ -47,7 +47,7 @@ go build ./cmd/GitMultiverse
 ### 5. Lint (optional – install golangci-lint first)
 ```powershell
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
-golangci-lint run --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/... ./pkg/...
+golangci-lint run --build-tags "" ./cmd/gitm/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/... ./pkg/...
 ```
 
 ### 6. Run CLI

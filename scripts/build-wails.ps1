@@ -22,7 +22,7 @@ Pop-Location
 # Step 3: Build CLI & Interceptor
 Write-Host "[3/6] Building CLI & interceptor..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Path bin -Force | Out-Null
-go build -ldflags "-s -w" -o bin/gitm.exe ./cmd/cli
+go build -ldflags "-s -w" -o bin/gitm.exe ./cmd/gitm
 if ($LASTEXITCODE -ne 0) { throw "gitm build failed" }
 go build -ldflags "-s -w" -o bin/git-interceptor.exe ./cmd/git-interceptor
 if ($LASTEXITCODE -ne 0) { throw "interceptor build failed" }
@@ -47,7 +47,8 @@ if (Get-Command rsrc -ErrorAction SilentlyContinue) {
 
 # Step 6: Build Wails v2 application natively via Go
 Write-Host "[6/6] Building Wails v2 desktop binary..." -ForegroundColor Yellow
-go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=2.5.1 -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version=2.5.1" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.2" }
+go build -tags desktop,production -ldflags "-s -w -H=windowsgui -X main.appVersion=$Version -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$Version" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 if ($LASTEXITCODE -ne 0) { throw "Wails desktop build failed" }
 
 Write-Host "Build Complete: bin/GitMultiverse.exe" -ForegroundColor Green

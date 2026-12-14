@@ -8,7 +8,7 @@ before:
 
 builds:
   - id: gitm
-    main: ./cmd/cli
+    main: ./cmd/gitm
     binary: gitm
     env:
       - CGO_ENABLED=0
@@ -20,7 +20,7 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X github.com/gitmultiverse/gitmultiverse/internal/cmd.Version={{.Version}} -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+      - -s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version={{.Version}} -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Commit={{.ShortCommit}} -X github.com/JahidGittu/Git-Multiverse/internal/cmd.BuildDate={{.Date}} -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
 
   - id: gitmultiverse-server
     main: ./cmd/backend

@@ -26,13 +26,26 @@ jobs:
 
       - name: Build CLI, Server, Interceptor & Installer
         run: |
-          go build ./cmd/cli
+          go build ./cmd/gitm
           go build ./cmd/backend
           go build ./cmd/git-interceptor
           go build ./cmd/installer
 
-      - name: Run cross-platform tests
-        run: go test ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
+      - name: Verify clean-GOPATH go install ./cmd/gitm (R16)
+        run: |
+          TMP_GOBIN="$(mktemp -d)"
+          GOBIN="$TMP_GOBIN" go install ./cmd/gitm
+          "$TMP_GOBIN/gitm" version
+          rm -rf "$TMP_GOBIN"
+
+      - name: Run cross-platform tests with -race
+        run: go test -race ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
+
+      - name: Run fuzz smoke tests (URL parser, archive paths, log sanitizer)
+        run: |
+          go test -run=^$ -fuzz=FuzzParseURL -fuzztime=10s ./pkg/git
+          go test -run=^$ -fuzz=FuzzValidateUntrustedArchivePath -fuzztime=10s ./internal/services
+          go test -run=^$ -fuzz=FuzzSanitizeBundleText -fuzztime=10s ./internal/services
 
   build-desktop-unix:
     strategy:
@@ -68,13 +81,13 @@ jobs:
       - name: Build CLI binaries for embedding
         run: |
           mkdir -p cmd/GitMultiverse/bin
-          go build -o cmd/GitMultiverse/bin/gitm ./cmd/cli
+          go build -o cmd/GitMultiverse/bin/gitm ./cmd/gitm
           go build -o cmd/GitMultiverse/bin/git-interceptor ./cmd/git-interceptor
 
-      - name: Run macOS Go tests & Build Desktop App (macOS)
+      - name: Run macOS Go tests with -race & Build Desktop App (macOS)
         if: runner.os == 'macOS'
         run: |
-          go test ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
+          go test -race ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
           go build -tags desktop,production -o bin/GitMultiverse ./cmd/GitMultiverse
 
       - name: Build Cross-Platform Desktop App (Linux)
@@ -115,4 +128,4 @@ jobs:
       - uses: golangci/golangci-lint-action@v7
         with:
           version: v2.16.0
-          args: --build-tags "" ./cmd/cli/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/...
+          args: --build-tags "" ./cmd/gitm/... ./cmd/backend/... ./cmd/git-interceptor/... ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/...

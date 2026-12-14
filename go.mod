@@ -1,4 +1,4 @@
-module github.com/gitmultiverse/gitmultiverse
+module github.com/JahidGittu/Git-Multiverse
 
 go 1.26.0
 

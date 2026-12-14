@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -39,8 +42,165 @@ type WorkingTreeStatus struct {
 	UnstagedCount   int               `json:"unstagedCount"`
 	UntrackedCount  int               `json:"untrackedCount"`
 	ConflictedCount int               `json:"conflictedCount"`
+	InProgressOp    string            `json:"inProgressOp,omitempty"`
 	Clean           bool              `json:"clean"`
 	CanUndoCommit   bool              `json:"canUndoCommit"`
+}
+
+// RepoOpState describes in-progress Git merge/rebase/cherry-pick/revert operations and unmerged paths.
+type RepoOpState struct {
+	GitDir        string   `json:"gitDir"`
+	InMerge       bool     `json:"inMerge"`
+	InRebase      bool     `json:"inRebase"`
+	InCherryPick  bool     `json:"inCherryPick"`
+	InRevert      bool     `json:"inRevert"`
+	InBisect      bool     `json:"inBisect"`
+	DetachedHEAD  bool     `json:"detachedHead"`
+	UnmergedPaths []string `json:"unmergedPaths,omitempty"`
+}
+
+// OperationName returns the active in-progress operation label, or empty if none.
+func (s *RepoOpState) OperationName() string {
+	if s == nil {
+		return ""
+	}
+	switch {
+	case s.InMerge:
+		return "merge"
+	case s.InRebase:
+		return "rebase"
+	case s.InCherryPick:
+		return "cherry-pick"
+	case s.InRevert:
+		return "revert"
+	case s.InBisect:
+		return "bisect"
+	default:
+		return ""
+	}
+}
+
+// ConflictMarkerFinding identifies a leftover Git conflict marker in staged or tracked changes.
+type ConflictMarkerFinding struct {
+	File    string `json:"file"`
+	LineNum int    `json:"lineNum"`
+	Marker  string `json:"marker"`
+}
+
+// InspectRepoOpState detects in-progress merge/rebase/cherry-pick/revert operations and unmerged index paths
+// using ResolveGitDir so linked worktrees and submodules are handled accurately.
+func InspectRepoOpState(repoPath string) (*RepoOpState, error) {
+	info, err := pkgGit.ResolveGitDir(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	st := &RepoOpState{GitDir: info.GitDir}
+	exists := func(name string) bool {
+		_, sErr := os.Stat(filepath.Join(info.GitDir, name))
+		return sErr == nil
+	}
+	st.InMerge = exists("MERGE_HEAD")
+	st.InCherryPick = exists("CHERRY_PICK_HEAD")
+	st.InRevert = exists("REVERT_HEAD")
+	st.InRebase = exists("rebase-merge") || exists("rebase-apply")
+	st.InBisect = exists("BISECT_LOG")
+	if pkgGit.SafeReadOnly(info.TopLevel, "symbolic-ref", "--short", "-q", "HEAD").Run() != nil {
+		st.DetachedHEAD = true
+	}
+
+	if raw, pErr := pkgGit.SafeReadOnly(info.TopLevel, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z").Output(); pErr == nil && len(raw) > 0 {
+		entries := bytes.Split(raw, []byte{0})
+		for i := 0; i < len(entries); i++ {
+			rec := entries[i]
+			if len(rec) < 4 {
+				continue
+			}
+			x, y := rec[0], rec[1]
+			relPath := filepath.ToSlash(string(rec[3:]))
+			if (x == 'R' || x == 'C' || y == 'R' || y == 'C') && i+1 < len(entries) {
+				i++
+			}
+			if (x == 'U' || y == 'U') || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+				st.UnmergedPaths = append(st.UnmergedPaths, relPath)
+			}
+		}
+	}
+	return st, nil
+}
+
+// FindStagedConflictMarkers scans staged additions (and optionally tracked working-tree diffs for `commit -a`)
+// for Git conflict markers (`<<<<<<<`, `>>>>>>>`, `|||||||`). Does NOT false-positive on lone Markdown `=======` underlines.
+func FindStagedConflictMarkers(repoPath string, includeTrackedWorktree bool) ([]ConflictMarkerFinding, error) {
+	info, err := pkgGit.ResolveGitDir(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	var findings []ConflictMarkerFinding
+	seen := make(map[string]bool)
+
+	scanDiffOutput := func(args ...string) {
+		out, _ := pkgGit.SafeReadOnly(info.TopLevel, args...).Output()
+		if len(out) == 0 {
+			return
+		}
+		curFile := ""
+		curLine := 0
+		for _, ln := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+			if strings.HasPrefix(ln, "+++ b/") {
+				curFile = strings.TrimPrefix(ln, "+++ b/")
+				continue
+			}
+			if strings.HasPrefix(ln, "@@ ") {
+				// Parse +start[,count]
+				if plusIdx := strings.Index(ln, " +"); plusIdx >= 0 {
+					rest := ln[plusIdx+2:]
+					if sp := strings.IndexAny(rest, ", "); sp >= 0 {
+						rest = rest[:sp]
+					}
+					if n, nErr := strconv.Atoi(rest); nErr == nil {
+						curLine = n - 1
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++ ") {
+				curLine++
+				body := ln[1:]
+				marker := matchConflictMarkerLine(body)
+				if marker != "" {
+					key := fmt.Sprintf("%s:%d:%s", curFile, curLine, marker)
+					if !seen[key] {
+						seen[key] = true
+						findings = append(findings, ConflictMarkerFinding{
+							File:    curFile,
+							LineNum: curLine,
+							Marker:  marker,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	scanDiffOutput("diff", "--cached", "--no-color", "-U0", "--no-ext-diff")
+	if includeTrackedWorktree {
+		scanDiffOutput("diff", "--no-color", "-U0", "--no-ext-diff")
+	}
+	return findings, nil
+}
+
+func matchConflictMarkerLine(line string) string {
+	trimmedRight := strings.TrimRight(line, " \t\r")
+	if strings.HasPrefix(line, "<<<<<<<") && (len(trimmedRight) == 7 || line[7] == ' ' || line[7] == '\t') {
+		return "<<<<<<<"
+	}
+	if strings.HasPrefix(line, ">>>>>>>") && (len(trimmedRight) == 7 || line[7] == ' ' || line[7] == '\t') {
+		return ">>>>>>>"
+	}
+	if strings.HasPrefix(line, "|||||||") && (len(trimmedRight) == 7 || line[7] == ' ' || line[7] == '\t') {
+		return "|||||||"
+	}
+	return ""
 }
 
 // RepoBranchInfo represents a local branch with optional upstream ahead/behind counts.
@@ -174,11 +334,15 @@ func GetRepoWorkingTree(repoPath string) (*WorkingTreeStatus, error) {
 		Files:    []WorkingTreeFile{},
 	}
 
-	if brOut, err := HiddenCmd("git", "-C", absPath, "symbolic-ref", "--short", "-q", "HEAD").Output(); err == nil {
+	if opState, opErr := InspectRepoOpState(absPath); opErr == nil && opState != nil {
+		st.InProgressOp = opState.OperationName()
+	}
+
+	if brOut, err := pkgGit.SafeReadOnly(absPath, "symbolic-ref", "--short", "-q", "HEAD").Output(); err == nil {
 		st.CurrentBranch = strings.TrimSpace(string(brOut))
 	} else {
 		st.DetachedHEAD = true
-		if revOut, rErr := HiddenCmd("git", "-C", absPath, "rev-parse", "--short", "HEAD").Output(); rErr == nil {
+		if revOut, rErr := pkgGit.SafeReadOnly(absPath, "rev-parse", "--short", "HEAD").Output(); rErr == nil {
 			st.CurrentBranch = "detached@" + strings.TrimSpace(string(revOut))
 		}
 	}
@@ -283,34 +447,45 @@ func GetRepoFileDiff(repoPath, relPath string, staged bool) (string, error) {
 
 	if dErr == nil && text == "" && !staged {
 		diskPath := filepath.Join(absPath, filepath.FromSlash(cleanRel))
+		// R17: Stat BEFORE reading! Never os.ReadFile huge untracked files (OOM protection).
+		const maxUntrackedStatBytes int64 = 1 * 1024 * 1024 // 1 MiB
+		const maxPreviewBytes int64 = 24 * 1024
+		const binaryProbeBytes = 8 * 1024
 		if info, sErr := os.Stat(diskPath); sErr == nil && !info.IsDir() {
-			raw, rErr := os.ReadFile(diskPath)
-			if rErr == nil {
-				if bytes.IndexByte(raw[:minInt(len(raw), 4096)], 0) >= 0 {
-					return fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ [binary file preview omitted: %d bytes] @@", cleanRel, len(raw)), nil
-				}
-				const maxPreview = 24 * 1024
-				truncated := false
-				if len(raw) > maxPreview {
-					raw = raw[:maxPreview]
-					truncated = true
-				}
-				lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-				var sb strings.Builder
-				fmt.Fprintf(&sb, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", cleanRel, len(lines))
-				for i, ln := range lines {
-					if i >= 260 {
-						sb.WriteString("... (untracked preview truncated)\n")
-						break
+			if info.Size() > maxUntrackedStatBytes {
+				mb := float64(info.Size()) / (1024 * 1024)
+				return fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ [large file, %.1f MB (%d bytes), not previewed] @@", cleanRel, mb, info.Size()), nil
+			}
+			f, oErr := os.Open(diskPath)
+			if oErr == nil {
+				raw, rErr := io.ReadAll(io.LimitReader(f, maxPreviewBytes+1))
+				_ = f.Close()
+				if rErr == nil {
+					probe := raw[:minInt(len(raw), binaryProbeBytes)]
+					if bytes.IndexByte(probe, 0) >= 0 || !utf8.Valid(probe) {
+						return fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ [binary file preview omitted: %d bytes] @@", cleanRel, info.Size()), nil
 					}
-					sb.WriteByte('+')
-					sb.WriteString(ln)
-					sb.WriteByte('\n')
+					truncated := int64(len(raw)) > maxPreviewBytes || info.Size() > maxPreviewBytes
+					if int64(len(raw)) > maxPreviewBytes {
+						raw = raw[:maxPreviewBytes]
+					}
+					lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+					var sb strings.Builder
+					fmt.Fprintf(&sb, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", cleanRel, len(lines))
+					for i, ln := range lines {
+						if i >= 260 {
+							sb.WriteString("... (untracked preview truncated)\n")
+							break
+						}
+						sb.WriteByte('+')
+						sb.WriteString(ln)
+						sb.WriteByte('\n')
+					}
+					if truncated {
+						sb.WriteString("... (file exceeds 24 KB preview limit)\n")
+					}
+					return strings.TrimRight(sb.String(), "\n"), nil
 				}
-				if truncated {
-					sb.WriteString("... (file exceeds 24 KB preview limit)\n")
-				}
-				return strings.TrimRight(sb.String(), "\n"), nil
 			}
 		}
 	}
@@ -499,6 +674,18 @@ func SafeCommitRepo(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 	}
 
+	// R8: Refuse committing while unresolved merge/rebase/cherry-pick/revert conflicts exist.
+	if opState, opErr := InspectRepoOpState(absPath); opErr == nil && opState != nil && len(opState.UnmergedPaths) > 0 {
+		opLabel := opState.OperationName()
+		if opLabel == "" {
+			opLabel = "merge/rebase"
+		}
+		return &SafeCommitResult{
+			BlockedBy: "conflict",
+			Summary:   fmt.Sprintf("Blocked commit during %s: %d unresolved conflicted file(s): %s. Resolve conflicts before committing.", opLabel, len(opState.UnmergedPaths), strings.Join(opState.UnmergedPaths, ", ")),
+		}, nil
+	}
+
 	if stageAll {
 		if sErr := StageRepoFiles(absPath, nil); sErr != nil {
 			return nil, sErr
@@ -510,10 +697,25 @@ func SafeCommitRepo(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 	if wErr != nil {
 		return nil, wErr
 	}
+	if wt.ConflictedCount > 0 {
+		return &SafeCommitResult{
+			BlockedBy: "conflict",
+			Summary:   fmt.Sprintf("Blocked commit: %d file(s) still have unresolved merge conflicts.", wt.ConflictedCount),
+		}, nil
+	}
 	if wt.StagedCount == 0 {
 		return &SafeCommitResult{
 			BlockedBy: "empty",
 			Summary:   "No staged files to commit. Stage modified files or use Commit All.",
+		}, nil
+	}
+
+	// R8: Scan staged additions for leftover conflict markers (<<<<<<< / >>>>>>> / |||||||).
+	if markers, mErr := FindStagedConflictMarkers(absPath, false); mErr == nil && len(markers) > 0 {
+		first := markers[0]
+		return &SafeCommitResult{
+			BlockedBy: "conflict",
+			Summary:   fmt.Sprintf("Blocked commit: unresolved conflict marker (%s) in %s line %d. Resolve conflict markers before committing.", first.Marker, first.File, first.LineNum),
 		}, nil
 	}
 

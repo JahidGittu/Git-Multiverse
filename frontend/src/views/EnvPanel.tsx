@@ -120,8 +120,8 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-mono font-semibold text-app-text">{f.name}</span>
                     <StatusPill
-                      tone={isVault ? 'ok' : isPlain ? 'warn' : 'info'}
-                      label={isVault ? 'Encrypted Vault (.gitm)' : f.kind === 'template' ? 'Template' : 'Plaintext'}
+                      tone={isVault || f.kind === 'sealed' ? 'ok' : isPlain ? 'warn' : 'info'}
+                      label={isVault ? 'Encrypted Vault (.gitm)' : f.kind === 'sealed' ? 'Sealed Archive (.sealed)' : f.kind === 'template' ? 'Template' : 'Plaintext'}
                     />
                     {isPlain && (
                       <StatusPill
@@ -150,14 +150,20 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                         type="button"
                         disabled={Boolean(busy)}
                         onClick={async () => {
+                          if (isVault && f.recipients && f.recipients.length > 0) {
+                            const ok = window.confirm(
+                              `Rotate DEK for ${f.name}?\n\nExisting recipients will be preserved (${f.recipients.length}):\n${f.recipients.join('\n')}`
+                            );
+                            if (!ok) return;
+                          }
                           setBusy(`lock:${f.name}`);
                           try {
                             if (isPlain) {
                               const r = await lockRepoEnvFile(repoPath, f.name);
-                              toast(`Encrypted ${r.varCount} vars -> ${r.vaultFile.split(/[\\/]/).pop()}`, 'success');
+                              toast(`Encrypted ${r.varCount} vars for ${r.recipientCount} recipient(s) -> ${r.vaultFile.split(/[\\/]/).pop()}`, 'success');
                             } else {
                               const r = await rotateRepoEnvFile(repoPath, f.name);
-                              toast(`Rotated vault encryption key for ${r.varCount} vars`, 'success');
+                              toast(`Rotated key for ${r.varCount} vars (${r.recipientCount} recipient(s) preserved)`, 'success');
                             }
                             await loadFiles();
                           } catch (err) {

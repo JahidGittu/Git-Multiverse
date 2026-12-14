@@ -3,12 +3,12 @@ package services
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 )
 
 var initFlagsTakingValue = map[string]bool{
@@ -105,8 +105,8 @@ func hasFlagInArgs(args []string, flags ...string) bool {
 }
 
 func gitPassthroughOutput(args ...string) (string, error) {
-	cmd := exec.Command(resolveRealGitBinary(), args...)
-	cmd.Env = append(os.Environ(), "GITM_PASSTHROUGH=1")
+	cmd := pkgGit.SafeReadOnlyWithBinary(resolveRealGitBinary(), "", args...)
+	cmd.Env = append(cmd.Env, "GITM_PASSTHROUGH=1")
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
@@ -233,19 +233,67 @@ func (gi *GitInterceptor) completeInitCommand(fullArgs, initArgs []string) error
 	return gi.configureGitRepo(repoPath, selected)
 }
 
+// IsAgentStrictMode reports whether GITM_AGENT_STRICT=1 is active to block destructive git commands in AI agent sessions (R5).
+func IsAgentStrictMode() bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv("GITM_AGENT_STRICT")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+// CheckAgentStrictCommand refuses destructive git commands (`push --force`, `reset --hard`, `clean -fd`, `commit --amend`)
+// when GITM_AGENT_STRICT=1 is enabled in AI coding sessions (R5).
+func CheckAgentStrictCommand(subcmd string, subArgs []string) error {
+	switch strings.ToLower(strings.TrimSpace(subcmd)) {
+	case "push":
+		for _, a := range subArgs {
+			if a == "--force" || a == "-f" || strings.HasPrefix(a, "--force=") {
+				return fmt.Errorf("blocked 'git push %s' under GITM_AGENT_STRICT=1 (force-pushing history is disabled for agent sessions; unset GITM_AGENT_STRICT or run manually)", a)
+			}
+			// Force refspec syntax: +src:dst or +branch
+			if strings.HasPrefix(a, "+") && len(a) > 1 {
+				return fmt.Errorf("blocked force refspec 'git push %s' under GITM_AGENT_STRICT=1", a)
+			}
+		}
+	case "reset":
+		for _, a := range subArgs {
+			if a == "--hard" {
+				return fmt.Errorf("blocked 'git reset --hard' under GITM_AGENT_STRICT=1 (use 'gitm checkpoint save' + non-destructive restore instead)")
+			}
+		}
+	case "clean":
+		for _, a := range subArgs {
+			if a == "--force" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a, 'f')) {
+				return fmt.Errorf("blocked 'git clean %s' under GITM_AGENT_STRICT=1 (destroying untracked files is disabled for agent sessions)", a)
+			}
+		}
+	case "commit":
+		for _, a := range subArgs {
+			if a == "--amend" {
+				return fmt.Errorf("blocked 'git commit --amend' under GITM_AGENT_STRICT=1 (create a new commit instead of rewriting history)")
+			}
+		}
+	}
+	return nil
+}
+
 func isPlaceholderEmail(email string) bool {
 	low := strings.ToLower(strings.TrimSpace(email))
-	if low == "" || strings.HasPrefix(low, "your.email@") {
+	if low == "" {
+		return false // Empty local email inherits global config cleanly (P1-13)
+	}
+	if strings.HasPrefix(low, "your.email@") {
 		return true
 	}
 	switch low {
-	case "you@example.com", "your.email@example.com", "user@example.com", "email@example.com":
+	case "you@example.com", "your.email@example.com", "user@example.com", "email@example.com", "name@example.com", "your@email.com":
 		return true
 	}
 	return false
 }
 
 func isMissingOrPlaceholderGitIdentity(name, email string) bool {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(email) == "" {
+		return true
+	}
 	if isPlaceholderName(name) {
 		return true
 	}
@@ -281,8 +329,8 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 					if selected != nil {
 						_ = gi.configureGitRepo(repoPath, selected)
 					}
-				} else if !IsCIEnv() && !hasFlagInArgs(commitArgs, "-n", "--no-verify") {
-					return fmt.Errorf("[GitMultiverse] blocked commit with placeholder/empty identity (%q <%s>). Run 'gitm use <account>' or bypass with '--no-verify'", strings.TrimSpace(name), strings.TrimSpace(email))
+				} else if !hasFlagInArgs(commitArgs, "-n", "--no-verify") {
+					return fmt.Errorf("[GitMultiverse] blocked commit with placeholder/empty identity (%q <%s>). Run 'gitm use <account>' first", strings.TrimSpace(name), strings.TrimSpace(email))
 				}
 			}
 		}
@@ -303,14 +351,14 @@ func (gi *GitInterceptor) handleCommitCommand(fullArgs, commitArgs []string) err
 							}
 							closeFn()
 							if !askInteractiveTTYConfirm("Continue commit anyway?", false) {
-								return fmt.Errorf("commit cancelled by pre-commit safety check (unstage file or bypass with --no-verify)")
+								return fmt.Errorf("commit cancelled by pre-commit safety check (unstage or encrypt secrets with 'gitm env lock')")
 							}
-						} else if !IsCIEnv() {
-							return fmt.Errorf("[GitMultiverse] blocked commit in non-TTY shell (%s). Encrypt secrets with 'gitm env lock', unstage with 'git reset HEAD', or bypass intentionally with '--no-verify'", strings.Join(summaryLines, "; "))
+						} else {
+							return fmt.Errorf("[GitMultiverse] blocked commit in non-TTY shell (%s). Encrypt secrets with 'gitm env lock' or unstage with 'git reset HEAD'", strings.Join(summaryLines, "; "))
 						}
-					} else if !IsCIEnv() {
-						// Fail closed for headless AI coding agents/scripts unless explicit CI/override
-						return fmt.Errorf("[GitMultiverse] blocked commit in non-interactive shell (%s). Run 'gitm env lock' for .env files, unstage sensitive files, or pass '--no-verify'", strings.Join(summaryLines, "; "))
+					} else {
+						// Fail closed in non-interactive and CI shells
+						return fmt.Errorf("[GitMultiverse] blocked commit in non-interactive shell (%s). Run 'gitm env lock' for .env files or unstage sensitive files", strings.Join(summaryLines, "; "))
 					}
 				}
 			}
@@ -340,7 +388,7 @@ func (gi *GitInterceptor) handlePushCommand(fullArgs, pushArgs []string) error {
 		allowVal, _ := gitPassthroughOutput("-C", repoPath, "config", "--bool", "--get", "gitmultiverse.allowSensitive")
 		if allowVal != "true" {
 			if safety, sErr := InspectRepoPrePushSafety(repoPath); sErr == nil && safety != nil {
-				if len(safety.EnvFiles) > 0 || len(safety.LargeFiles) > 0 {
+				if len(safety.EnvFiles) > 0 || len(safety.LargeFiles) > 0 || len(safety.SecretFindings) > 0 {
 					if !IsNonInteractiveEnv() {
 						_, outF, closeFn, ttyErr := OpenInteractiveTTY()
 						if ttyErr == nil {
@@ -351,16 +399,19 @@ func (gi *GitInterceptor) handlePushCommand(fullArgs, pushArgs []string) error {
 							for _, l := range safety.LargeFiles {
 								_, _ = fmt.Fprintf(outF, "  • Unpushed oversized file (>95MB): %s\n", l.File)
 							}
+							for _, sec := range safety.SecretFindings {
+								_, _ = fmt.Fprintf(outF, "  • Unpushed %s in %s:%d (%s)\n", sec.RuleName, sec.File, sec.LineNum, sec.Snippet)
+							}
 							_, _ = fmt.Fprintln(outF, "  Tip: Run 'gitm push' to safely scrub unpushed files from history while keeping them on disk.")
 							closeFn()
 							if !askInteractiveTTYConfirm("Push anyway?", false) {
-								return fmt.Errorf("push cancelled by GitMultiverse safety check (use --no-verify to override)")
+								return fmt.Errorf("push cancelled by GitMultiverse safety check")
 							}
-						} else if !IsCIEnv() {
-							return fmt.Errorf("[GitMultiverse] blocked push in non-TTY shell: unpushed sensitive/large files detected (run 'gitm push' to scrub, 'gitm env lock' to encrypt .env, or pass '--no-verify')")
+						} else {
+							return fmt.Errorf("[GitMultiverse] blocked push in non-TTY shell: unpushed sensitive/secret/large files detected (run 'gitm push' to scrub or 'gitm env lock' to encrypt .env)")
 						}
-					} else if !IsCIEnv() {
-						return fmt.Errorf("[GitMultiverse] blocked push in non-interactive shell: unpushed .env/secret or >95MB file detected (run 'gitm push' to scrub, 'gitm env lock' to encrypt .env, or pass '--no-verify')")
+					} else {
+						return fmt.Errorf("[GitMultiverse] blocked push in non-interactive/CI shell: unpushed sensitive/secret or >95MB file detected (run 'gitm push' to scrub or 'gitm env lock' to encrypt .env)")
 					}
 				}
 			}

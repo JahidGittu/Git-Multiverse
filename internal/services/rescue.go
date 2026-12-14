@@ -9,10 +9,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	"github.com/gitmultiverse/gitmultiverse/pkg/detection"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	"github.com/JahidGittu/Git-Multiverse/pkg/detection"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -149,11 +149,11 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	hasPATMap := HasPATMap(db, ctx, accountIDs)
 
 	// Parse full config waterfall via NUL-delimited `git config --show-origin --show-scope --list -z`
-	cfgArgs := []string{"config", "--show-origin", "--show-scope", "--list", "-z"}
+	cfgDir := ""
 	if out.IsGitRepo {
-		cfgArgs = append([]string{"-C", out.RepoPath}, cfgArgs...)
+		cfgDir = out.RepoPath
 	}
-	if rawCfg, err := HiddenCmd("git", cfgArgs...).Output(); err == nil {
+	if rawCfg, err := pkgGit.SafeReadOnly(cfgDir, "config", "--show-origin", "--show-scope", "--list", "-z").Output(); err == nil {
 		parseConfigWaterfall(string(rawCfg), out)
 	}
 
@@ -365,7 +365,7 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 		}
 	}
 
-	isPlaceholder := isPlaceholderName(localName) || isPlaceholderEmail(localEmail)
+	isPlaceholder := (localName != "" && isPlaceholderName(localName)) || (localEmail != "" && isPlaceholderEmail(localEmail))
 
 	if isPlaceholder {
 		fixID := "unset-local-identity"
@@ -414,19 +414,25 @@ func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Accou
 				}
 			}
 		}
+		fixCmd := "gitm use <account>"
+		fixLabel := "Select Account"
+		var fixParams map[string]string
 		if suggested != "" {
-			out.Issues = append(out.Issues, RescueDiagnosis{
-				ID:          "missing-identity",
-				Severity:    "critical",
-				Title:       "No Git name or email set for this project",
-				RootCause:   "Neither local nor global user.email is set.",
-				Explanation: "Commits will fail until an account email is set.",
-				FixID:       "bind-account-https",
-				FixLabel:    "Use '" + suggested + "' here",
-				FixCommand:  fmt.Sprintf("gitm switch \"%s\"", suggested),
-				Params:      map[string]string{"account": suggested},
-			})
+			fixCmd = fmt.Sprintf("gitm use %q", suggested)
+			fixLabel = "Use '" + suggested + "' here"
+			fixParams = map[string]string{"account": suggested}
 		}
+		out.Issues = append(out.Issues, RescueDiagnosis{
+			ID:          "missing-identity",
+			Severity:    "warning",
+			Title:       "No Git name or email set for this project",
+			RootCause:   "Neither local nor global user.email is set.",
+			Explanation: "Commits will fail until an account email is configured.",
+			FixID:       "bind-account-https",
+			FixLabel:    fixLabel,
+			FixCommand:  fixCmd,
+			Params:      fixParams,
+		})
 	}
 	_ = globalEmail
 }
@@ -436,7 +442,7 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	if info, err := os.Lstat(filepath.Join(repoRoot, ".git")); err == nil && !info.IsDir() {
 		return WrongFolderWarning{}
 	}
-	if superOut, err := HiddenCmd("git", "-C", repoRoot, "rev-parse", "--show-superproject-working-tree").Output(); err == nil && strings.TrimSpace(string(superOut)) != "" {
+	if superOut, err := pkgGit.SafeReadOnly(repoRoot, "rev-parse", "--show-superproject-working-tree").Output(); err == nil && strings.TrimSpace(string(superOut)) != "" {
 		return WrongFolderWarning{}
 	}
 	base := strings.ToLower(filepath.Base(repoRoot))
@@ -497,7 +503,7 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	// Inspect commit & remote history cleanly: if already pushed to a remote or >= 2 valid non-placeholder commits exist, respect user intent.
 	commitCount := 0
 	hasPlaceholderCommit := false
-	if revOut, rErr := HiddenCmd("git", "-C", repoRoot, "rev-list", "--max-count=3", "--format=%ae", "HEAD").Output(); rErr == nil {
+	if revOut, rErr := pkgGit.SafeReadOnly(repoRoot, "rev-list", "--max-count=3", "--format=%ae", "HEAD").Output(); rErr == nil {
 		for _, ln := range strings.Split(strings.ReplaceAll(string(revOut), "\r\n", "\n"), "\n") {
 			ln = strings.TrimSpace(ln)
 			if ln == "" || strings.HasPrefix(ln, "commit ") {
@@ -510,7 +516,7 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 		}
 	}
 	if commitCount > 0 {
-		if remOut, rErr := HiddenCmd("git", "-C", repoRoot, "for-each-ref", "--count=1", "refs/remotes/").Output(); rErr == nil && strings.TrimSpace(string(remOut)) != "" {
+		if remOut, rErr := pkgGit.SafeReadOnly(repoRoot, "for-each-ref", "--count=1", "refs/remotes/").Output(); rErr == nil && strings.TrimSpace(string(remOut)) != "" {
 			return WrongFolderWarning{}
 		}
 		if commitCount >= 2 && !hasPlaceholderCommit {
@@ -1201,7 +1207,7 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 				res.ActionsTaken = append(res.ActionsTaken, "Switched profile to "+accountName)
 			}
 		}
-		if sshAlias == "" {
+		if !IsSSHConfigHostAlias(pkgGit.ParseURL(currentURL).Host) && sshAlias == "" {
 			return nil, fmt.Errorf("select an account with a valid SSH key before switching remote to SSH")
 		}
 		newURL, err := RewriteRemoteToSSH(currentURL, sshAlias)
@@ -1231,7 +1237,6 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		if accountName != "" && db != nil {
 			var accCheck models.Account
 			if db.WithContext(ctx).Where("user_id = ? AND LOWER(name) = LOWER(?)", userID, accountName).First(&accCheck).Error == nil {
-				providerHost = providerDefaultHost(accCheck.Provider)
 				if ih, ok := accCheck.Settings["instanceHost"].(string); ok && strings.TrimSpace(ih) != "" {
 					providerHost = strings.TrimSpace(ih)
 				}
@@ -1240,6 +1245,7 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 				res.ActionsTaken = append(res.ActionsTaken, "Bound account "+accountName+" locally")
 			}
 		}
+		// R14: RewriteRemoteToHTTPS preserves existing remote host (gitlab.com, self-hosted, etc.) and resolves SSH aliases.
 		newURL, err := RewriteRemoteToHTTPS(currentURL, providerHost)
 		if err != nil {
 			return nil, err
@@ -1307,7 +1313,7 @@ func UnsetRepoConfig(repoPath, scope, key string) error {
 		return fmt.Errorf("config key is required")
 	}
 	if scope == "global" {
-		if out, err := HiddenCmd("git", "config", "--global", "--unset-all", key).CombinedOutput(); err != nil {
+		if out, err := pkgGit.Safe("", "config", "--global", "--unset-all", key).CombinedOutput(); err != nil {
 			return fmt.Errorf("unset global %s: %s (%w)", key, strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -1343,7 +1349,7 @@ func MoveRepoRootUp(repoPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("unsafe destination parent directory: %w", err)
 	}
-	if super, sErr := HiddenCmd("git", "-C", safeParent, "rev-parse", "--git-dir").Output(); sErr == nil && strings.TrimSpace(string(super)) != "" {
+	if super, sErr := pkgGit.SafeReadOnly(safeParent, "rev-parse", "--git-dir").Output(); sErr == nil && strings.TrimSpace(string(super)) != "" {
 		return "", fmt.Errorf("parent directory %s is already tracked inside a Git repository", safeParent)
 	}
 	dstGit := filepath.Join(safeParent, ".git")
@@ -1408,7 +1414,7 @@ func PreviewConfigMutation(db *gorm.DB, ctx context.Context, userID uuid.UUID, r
 		return "(inherited / not set)"
 	}
 	readBeforeGlobal := func(key string) string {
-		if out, err := HiddenCmd("git", "config", "--global", key).Output(); err == nil {
+		if out, err := pkgGit.SafeReadOnly("", "config", "--global", key).Output(); err == nil {
 			if s := strings.TrimSpace(string(out)); s != "" {
 				return s
 			}

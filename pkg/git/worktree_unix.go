@@ -4,7 +4,6 @@ package git
 
 import (
 	"os"
-	"os/exec"
 )
 
 // IsSymlinkOrJunction reports whether path is a filesystem symlink.
@@ -15,5 +14,3 @@ func IsSymlinkOrJunction(path string) bool {
 	}
 	return info.Mode()&os.ModeSymlink != 0
 }
-
-func hideWindow(_ *exec.Cmd) {}

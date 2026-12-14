@@ -5,25 +5,26 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gitmultiverse/gitmultiverse/internal/services"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/spf13/cobra"
 )
 
 var updateCmd = &cobra.Command{
 	Use:   "update",
-	Short: "Check for newer GitMultiverse releases and optionally apply verified updates",
+	Short: "Check for newer GitMultiverse releases and optionally apply verified CLI updates",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		checkOnly, _ := cmd.Flags().GetBool("check")
 		ctx := context.Background()
 
-		info, err := services.CheckForUpdates(ctx, Version)
+		info, err := services.CheckForUpdatesForTarget(ctx, Version, services.UpdateTargetCLI)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("Current version: v%s\n", info.CurrentVersion)
 		fmt.Printf("Latest release:  v%s (%s)\n", info.LatestVersion, info.ReleaseURL)
 		if !info.UpdateAvailable {
-			fmt.Println("✅ GitMultiverse is already up to date.")
+			fmt.Println("✅ GitMultiverse CLI is already up to date.")
 			return nil
 		}
 		if checkOnly {
@@ -35,7 +36,7 @@ var updateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		res, err := services.PerformSelfUpdate(ctx, Version, exe)
+		res, err := services.PerformCLISelfUpdate(ctx, Version, exe)
 		if err != nil {
 			return err
 		}

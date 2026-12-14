@@ -23,13 +23,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -119,11 +121,7 @@ type clockState struct {
 }
 
 func shelfConfigDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", errors.New("cannot resolve user home directory")
-	}
-	dir := filepath.Join(home, ".config", "gitmultiverse")
+	dir := config.Dir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -305,8 +303,9 @@ func savePairedDevice(peer PairedDevice) error {
 	return writePrivateFileAtomic(filepath.Join(dir, "devices.json"), b)
 }
 
-// SaveSnapshotToSyncFolder stages `.gmshelf` in OS temp outside OneDrive/Google Drive, renames atomically,
-// and prunes snapshots beyond maxFolderSnapshotsPerRepo (5) so cloud drives never fill up.
+// SaveSnapshotToSyncFolder stages `.gmshelf` on the SAME volume as destDir (avoiding cross-drive C:->D:/G:
+// rename failures) and names snapshots with a monotonic sequence prefix so lagging device clocks never
+// prune their own newest snapshot (P1-12).
 func SaveSnapshotToSyncFolder(syncFolder string, manifest ShelfManifest, cipherBytes []byte) (string, error) {
 	safeFolder, err := ValidateSafeDirectoryPath(syncFolder)
 	if err != nil {
@@ -317,11 +316,19 @@ func SaveSnapshotToSyncFolder(syncFolder string, manifest ShelfManifest, cipherB
 		return "", err
 	}
 
-	destName := fmt.Sprintf("%d-%s.gmshelf", manifest.CreatedAt.UnixMilli(), manifest.SnapshotID)
+	// Compute monotonic sequence across existing folder snapshots so clock skew on any laptop cannot prune the newest snapshot.
+	nextSeq := manifest.VectorClock[manifest.DeviceID]
+	if existingMax := maxFolderSnapshotSeq(shelfDir); existingMax >= nextSeq {
+		nextSeq = existingMax + 1
+	}
+	if nextSeq == 0 {
+		nextSeq = 1
+	}
+	destName := fmt.Sprintf("s%08d-%d-%s.gmshelf", nextSeq, manifest.CreatedAt.UnixMilli(), manifest.SnapshotID)
 	destPath := filepath.Join(shelfDir, destName)
 
-	// Stage temporary file outside syncFolder to prevent OneDrive index lock / partial sync collisions
-	tmpFile, err := os.CreateTemp("", "gitm-sync-stage-*.gmshelf.tmp")
+	// Stage temporary file inside shelfDir (guaranteed same volume as destPath!) with hidden prefix then atomic rename.
+	tmpFile, err := os.CreateTemp(shelfDir, ".gitm-stage-*.tmp")
 	if err != nil {
 		return "", err
 	}
@@ -331,17 +338,61 @@ func SaveSnapshotToSyncFolder(syncFolder string, manifest ShelfManifest, cipherB
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
-	_ = tmpFile.Close()
-
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		// Cross-volume fallback: copy directly to hidden temp inside folder then atomic rename
+	if sErr := tmpFile.Sync(); sErr != nil {
+		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		if wErr := writePrivateFileAtomic(destPath, cipherBytes); wErr != nil {
-			return "", wErr
-		}
+		return "", sErr
+	}
+	if cErr := tmpFile.Close(); cErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", cErr
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("atomic rename into sync folder failed: %w", err)
 	}
 	pruneFolderShelfSnapshots(shelfDir, maxFolderSnapshotsPerRepo)
 	return destPath, nil
+}
+
+func parseSnapshotOrderKey(name string) (seq uint64, ts int64) {
+	if strings.HasPrefix(name, "s") {
+		if dash := strings.IndexByte(name, '-'); dash > 1 {
+			if n, err := strconv.ParseUint(name[1:dash], 10, 64); err == nil {
+				seq = n
+			}
+			rest := name[dash+1:]
+			if d2 := strings.IndexByte(rest, '-'); d2 > 0 {
+				if t, err := strconv.ParseInt(rest[:d2], 10, 64); err == nil {
+					ts = t
+				}
+			}
+			return seq, ts
+		}
+	}
+	if dash := strings.IndexByte(name, '-'); dash > 0 {
+		if t, err := strconv.ParseInt(name[:dash], 10, 64); err == nil {
+			ts = t
+		}
+	}
+	return 0, ts
+}
+
+func maxFolderSnapshotSeq(shelfDir string) uint64 {
+	entries, err := os.ReadDir(shelfDir)
+	if err != nil {
+		return 0
+	}
+	var maxSeq uint64
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".gmshelf") {
+			continue
+		}
+		if s, _ := parseSnapshotOrderKey(ent.Name()); s > maxSeq {
+			maxSeq = s
+		}
+	}
+	return maxSeq
 }
 
 func pruneFolderShelfSnapshots(shelfDir string, keep int) {
@@ -358,7 +409,18 @@ func pruneFolderShelfSnapshots(shelfDir string, keep int) {
 	if len(names) <= keep {
 		return
 	}
-	sort.Strings(names)
+	// Sort strictly by monotonic sequence first (immune to clock skew), then timestamp, then filename.
+	sort.Slice(names, func(i, j int) bool {
+		si, ti := parseSnapshotOrderKey(names[i])
+		sj, tj := parseSnapshotOrderKey(names[j])
+		if si != sj {
+			return si < sj
+		}
+		if ti != tj {
+			return ti < tj
+		}
+		return names[i] < names[j]
+	})
 	for i := 0; i < len(names)-keep; i++ {
 		_ = os.Remove(filepath.Join(shelfDir, names[i]))
 	}
@@ -417,14 +479,24 @@ func ListSyncFolderSnapshots(syncFolder string) ([]FolderSnapshotSummary, error)
 	return out, nil
 }
 
+// IsExperimentalLANEnabled reports whether the user explicitly opted into [experimental]
+// direct LAN pairing/push via GITM_EXPERIMENTAL_LAN=1.
+func IsExperimentalLANEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("GITM_EXPERIMENTAL_LAN"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // RouteSmartSync executes opportunistic priority routing strictly obeying RoutingPolicy:
-//   - "paused"   -> fails safely asking user to opt in or use `gitm export`
-//   - "lan-only" -> tries P1 Direct LAN ONLY (strict NDA: zero cloud/folder writes)
-//   - "auto"     -> P1 Direct LAN (1.5s dial budget) -> P2 ProRelay (if configured) -> P3 Sync Folder
+//   - "paused"   -> fails safely asking user to opt in or use `gitm shelf export`
+//   - "lan-only" -> tries P1 Direct LAN ONLY (requires GITM_EXPERIMENTAL_LAN=1; strict NDA: zero cloud/folder writes)
+//   - "auto"     -> P1 Direct LAN (only if GITM_EXPERIMENTAL_LAN=1) -> P2 ProRelay (if configured) -> P3 Sync Folder
 //   - "folder"   -> P3 Sync Folder directly
 func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig, targetPeerAddr string) (*SmartSyncResult, error) {
 	if cfg.Policy == RoutingPolicyPaused && strings.TrimSpace(targetPeerAddr) == "" {
-		return nil, errors.New("device sync is paused by default (enable 'auto', 'lan-only', or 'folder', or use 'gitm export')")
+		return nil, errors.New("device sync is paused by default (enable 'auto', 'lan-only', or 'folder', or use 'gitm shelf export')")
+	}
+	if (cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") && !IsExperimentalLANEnabled() {
+		return nil, errors.New("direct LAN sync is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in, or use Sync Folder / 'gitm shelf export')")
 	}
 
 	peers, _ := ListPairedDevices()
@@ -444,8 +516,8 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		return nil, err
 	}
 
-	// P1: Try Direct Same-LAN Peer (strict 1.5s dial budget, never leaks on NDA mode)
-	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "" {
+	// P1: Try Direct Same-LAN Peer (strict 1.5s dial budget; gated behind GITM_EXPERIMENTAL_LAN=1)
+	if IsExperimentalLANEnabled() && (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") {
 		addrCandidates := []string{}
 		if strings.TrimSpace(targetPeerAddr) != "" {
 			addrCandidates = append(addrCandidates, strings.TrimSpace(targetPeerAddr))
@@ -496,7 +568,7 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}, nil
 	}
 
-	return nil, errors.New("no paired online LAN peer or configured Sync Folder reachable (use 'gitm export' for manual .gmshelf file handoff)")
+	return nil, errors.New("no paired online LAN peer or configured Sync Folder reachable (use 'gitm shelf export' for manual .gmshelf file handoff)")
 }
 
 // LANReceiverSession represents a listening mutual-TLS LAN pairing & encrypted snapshot receiver.
@@ -511,9 +583,12 @@ type LANReceiverSession struct {
 	WaitClosed  <-chan struct{}
 }
 
-// StartLANReceiver starts a TLS 1.3 LAN endpoint bound with a single-use 6-digit ephemeral PIN
-// rate-limited to 3 failed attempts + channel-bound ExportKeyingMaterial verification.
+// StartLANReceiver starts a TLS 1.3 LAN endpoint bound with a single-use 6-digit ephemeral PIN.
+// Gated behind GITM_EXPERIMENTAL_LAN=1 until PAKE/mTLS hardening completes.
 func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRootDir, passphrase string, loopbackOnly bool) (*LANReceiverSession, error) {
+	if !IsExperimentalLANEnabled() {
+		return nil, errors.New("LAN receiver is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in)")
+	}
 	dev, err := EnsureDeviceIdentity()
 	if err != nil {
 		return nil, err
@@ -692,8 +767,11 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 	srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	go func() {
-		<-ctx.Done()
-		_ = closeFn()
+		select {
+		case <-ctx.Done():
+			_ = closeFn()
+		case <-doneCh:
+		}
 	}()
 
 	return &LANReceiverSession{
@@ -713,7 +791,11 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 }
 
 // PairWithLANPeer connects to a listening peer using its ephemeral 6-digit PIN and TLS 1.3 EKM binding.
+// Gated behind GITM_EXPERIMENTAL_LAN=1 until PAKE/mTLS hardening completes.
 func PairWithLANPeer(ctx context.Context, peerAddr, pin string) (*PairedDevice, error) {
+	if !IsExperimentalLANEnabled() {
+		return nil, errors.New("LAN pairing is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in)")
+	}
 	dev, err := EnsureDeviceIdentity()
 	if err != nil {
 		return nil, err

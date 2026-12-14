@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 )
 
 const (
@@ -27,6 +27,8 @@ const (
 type CheckpointInfo struct {
 	ID            string    `json:"id"`
 	Ref           string    `json:"ref"`
+	WorktreeID    string    `json:"worktreeId,omitempty"`
+	LegacyFlat    bool      `json:"legacyFlat,omitempty"`
 	Commit        string    `json:"commit"`
 	Message       string    `json:"message"`
 	Branch        string    `json:"branch"`
@@ -34,22 +36,30 @@ type CheckpointInfo struct {
 	BeforeRestore bool      `json:"beforeRestore"`
 }
 
+// CheckpointRestoreOptions controls cross-worktree and selective-path checkpoint restores.
+type CheckpointRestoreOptions struct {
+	Force bool
+	Paths []string
+}
+
 // CheckpointRestoreResult summarizes a working-tree rollback to a saved checkpoint.
 type CheckpointRestoreResult struct {
-	RestoredRef      string `json:"restoredRef"`
-	RestoredMessage  string `json:"restoredMessage"`
-	SafetyUndoRef    string `json:"safetyUndoRef,omitempty"`
-	RemovedUntracked int    `json:"removedUntracked"`
+	RestoredRef      string   `json:"restoredRef"`
+	RestoredMessage  string   `json:"restoredMessage"`
+	SafetyUndoRef    string   `json:"safetyUndoRef,omitempty"`
+	RemovedUntracked int      `json:"removedUntracked"`
+	RestoredPaths    []string `json:"restoredPaths,omitempty"`
 }
 
 // CreateCheckpoint snapshots current tracked edits and non-ignored untracked files under
-// refs/gitm-checkpoints/ using an isolated temporary index (zero working-tree / HEAD / branch mutation).
+// refs/gitm-checkpoints/<worktree-id>/ using an isolated temporary index (zero working-tree / HEAD / branch mutation).
 // Sensitive .env* and private key files are never captured into Git objects even if unignored.
 func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInfo, error) {
-	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
-	if !ok {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
 		return nil, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
 	}
+	root := gitInfo.TopLevel
 	if locked, stale, _, _ := CheckRepoIndexLock(root); locked && !stale {
 		return nil, errors.New("repository has an active .git/index.lock; wait for running git command to finish")
 	}
@@ -62,56 +72,99 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 
 	tempIdx := filepath.Join(tmpDir, "index")
 	// Seed temporary index from HEAD if repo has commits so staging stays deterministic
-	hasHEAD := HiddenCmd("git", "-C", root, "rev-parse", "--verify", "HEAD").Run() == nil
+	hasHEAD := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil
 	envIdx := append(os.Environ(), "GIT_INDEX_FILE="+tempIdx)
 
 	if hasHEAD {
-		rtCmd := HiddenCmd("git", "-C", root, "read-tree", "HEAD")
+		rtCmd := pkgGit.Safe(root, "read-tree", "HEAD")
 		rtCmd.Env = envIdx
 		if out, rErr := rtCmd.CombinedOutput(); rErr != nil {
 			return nil, fmt.Errorf("read-tree HEAD for checkpoint: %s (%w)", strings.TrimSpace(string(out)), rErr)
 		}
-	}
-
-	// Stage non-ignored working tree changes cleanly into isolated temp index with retry on AV locks
-	var addErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		addCmd := HiddenCmd("git", "-C", root, "add", "-A")
-		addCmd.Env = envIdx
-		if out, errAdd := addCmd.CombinedOutput(); errAdd != nil {
-			addErr = fmt.Errorf("stage checkpoint tree: %s (%w)", strings.TrimSpace(string(out)), errAdd)
-			time.Sleep(120 * time.Millisecond)
-			continue
+		// Strip any sensitive files already tracked in HEAD from tempIdx before writing tree
+		lsHead := pkgGit.Safe(root, "ls-files", "-z")
+		lsHead.Env = envIdx
+		if headFiles, lErr := lsHead.Output(); lErr == nil {
+			var headSensitive []string
+			for _, rec := range strings.Split(string(headFiles), "\x00") {
+				if rec != "" && isSensitiveRepoPath(root, rec, false) {
+					headSensitive = append(headSensitive, rec)
+				}
+			}
+			if len(headSensitive) > 0 {
+				rmArgs := append([]string{"rm", "--cached", "--ignore-unmatch", "-q", "--"}, headSensitive...)
+				rmCmd := pkgGit.Safe(root, rmArgs...)
+				rmCmd.Env = envIdx
+				_ = rmCmd.Run()
+			}
 		}
-		addErr = nil
-		break
-	}
-	if addErr != nil {
-		return nil, addErr
 	}
 
-	// Strip unignored sensitive plaintext .env / keys from checkpoint object graph before write-tree
-	lsCmd := HiddenCmd("git", "-C", root, "ls-files", "-z")
-	lsCmd.Env = envIdx
-	if stagedOut, lErr := lsCmd.Output(); lErr == nil {
-		var toUnstage []string
-		for _, rec := range strings.Split(string(stagedOut), "\x00") {
-			if rec == "" {
+	// T1-F: Filter out sensitive files BEFORE indexing so plaintext .env/key blobs NEVER enter .git/objects/.
+	var safeToAdd []string
+	var safeToRemove []string
+	if stOut, sErr := pkgGit.SafeReadOnly(root, "status", "--porcelain", "-z", "--untracked-files=all").Output(); sErr == nil {
+		recs := strings.Split(string(stOut), "\x00")
+		for i := 0; i < len(recs); i++ {
+			rec := recs[i]
+			if len(rec) <= 3 {
 				continue
 			}
-			if isSensitiveRepoPath(root, rec, false) {
-				toUnstage = append(toUnstage, rec)
+			xy := rec[:2]
+			rel := filepath.ToSlash(rec[3:])
+			if xy[0] == 'R' || xy[0] == 'C' || xy[1] == 'R' || xy[1] == 'C' {
+				// Porcelain -z rename/copy puts original path in the next NUL record
+				if i+1 < len(recs) {
+					origRel := filepath.ToSlash(recs[i+1])
+					if origRel != "" {
+						safeToRemove = append(safeToRemove, origRel)
+					}
+					i++
+				}
 			}
-		}
-		if len(toUnstage) > 0 {
-			rmArgs := append([]string{"-C", root, "rm", "--cached", "--ignore-unmatch", "-q", "--"}, toUnstage...)
-			rmCmd := HiddenCmd("git", rmArgs...)
-			rmCmd.Env = envIdx
-			_ = rmCmd.Run()
+			if rel == "" || isSensitiveRepoPath(root, rel, false) {
+				continue
+			}
+			absFile := filepath.Join(root, filepath.FromSlash(rel))
+			if info, statErr := os.Lstat(absFile); statErr != nil {
+				if os.IsNotExist(statErr) {
+					safeToRemove = append(safeToRemove, rel)
+				}
+				continue
+			} else if info.IsDir() {
+				continue
+			}
+			safeToAdd = append(safeToAdd, rel)
 		}
 	}
 
-	wtCmd := HiddenCmd("git", "-C", root, "write-tree")
+	if len(safeToRemove) > 0 {
+		rmCmd := pkgGit.Safe(root, "update-index", "--force-remove", "-z", "--stdin")
+		rmCmd.Env = envIdx
+		rmCmd.Stdin = strings.NewReader(strings.Join(safeToRemove, "\x00") + "\x00")
+		_ = rmCmd.Run()
+	}
+
+	if len(safeToAdd) > 0 {
+		var addErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			addCmd := pkgGit.Safe(root, "update-index", "--add", "--replace", "-z", "--stdin")
+			addCmd.Env = envIdx
+			addCmd.Stdin = strings.NewReader(strings.Join(safeToAdd, "\x00") + "\x00")
+			if out, errAdd := addCmd.CombinedOutput(); errAdd != nil {
+				addErr = fmt.Errorf("stage checkpoint tree: %s (%w)", strings.TrimSpace(string(out)), errAdd)
+				time.Sleep(120 * time.Millisecond)
+				continue
+			}
+			addErr = nil
+			break
+		}
+		if addErr != nil {
+			return nil, addErr
+		}
+	}
+
+	wtCmd := pkgGit.Safe(root, "write-tree")
 	wtCmd.Env = envIdx
 	treeOut, err := wtCmd.CombinedOutput()
 	if err != nil {
@@ -120,7 +173,7 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	treeSHA := strings.TrimSpace(string(treeOut))
 
 	branchName := "HEAD"
-	if brOut, bErr := HiddenCmd("git", "-C", root, "symbolic-ref", "--short", "-q", "HEAD").Output(); bErr == nil {
+	if brOut, bErr := pkgGit.SafeReadOnly(root, "symbolic-ref", "--short", "-q", "HEAD").Output(); bErr == nil {
 		if b := strings.TrimSpace(string(brOut)); b != "" {
 			branchName = b
 		}
@@ -133,16 +186,16 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	if beforeRestore {
 		kindFlag = "\nGitm-Before-Restore: true"
 	}
-	fullMsg := fmt.Sprintf("%s\n\nGitm-Branch: %s%s", msg, branchName, kindFlag)
+	fullMsg := fmt.Sprintf("%s\n\nGitm-Branch: %s\nGitm-Worktree-ID: %s%s", msg, branchName, gitInfo.WorktreeID, kindFlag)
 
-	commitArgs := []string{"-C", root, "commit-tree", treeSHA}
+	commitArgs := []string{"commit-tree", treeSHA}
 	if hasHEAD {
-		if headSHA, hErr := HiddenCmd("git", "-C", root, "rev-parse", "HEAD").Output(); hErr == nil && strings.TrimSpace(string(headSHA)) != "" {
+		if headSHA, hErr := pkgGit.SafeReadOnly(root, "rev-parse", "HEAD").Output(); hErr == nil && strings.TrimSpace(string(headSHA)) != "" {
 			commitArgs = append(commitArgs, "-p", strings.TrimSpace(string(headSHA)))
 		}
 	}
 	commitArgs = append(commitArgs, "-m", fullMsg)
-	ctCmd := HiddenCmd("git", commitArgs...)
+	ctCmd := pkgGit.Safe(root, commitArgs...)
 	ctCmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=GitMultiverse Checkpoint",
 		"GIT_AUTHOR_EMAIL=checkpoint@local.gitmultiverse",
@@ -158,8 +211,8 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	now := time.Now().UTC()
 	idSuffix := randomShortHex(4)
 	cpID := fmt.Sprintf("%d-%s", now.UnixNano()/int64(time.Millisecond), idSuffix)
-	refName := checkpointRefPrefix + cpID
-	if out, uErr := HiddenCmd("git", "-C", root, "update-ref", refName, commitSHA).CombinedOutput(); uErr != nil {
+	refName := checkpointRefPrefix + gitInfo.WorktreeID + "/" + cpID
+	if out, uErr := pkgGit.Safe(root, "update-ref", refName, commitSHA).CombinedOutput(); uErr != nil {
 		return nil, fmt.Errorf("save checkpoint ref: %s (%w)", strings.TrimSpace(string(out)), uErr)
 	}
 
@@ -168,6 +221,7 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	return &CheckpointInfo{
 		ID:            cpID,
 		Ref:           refName,
+		WorktreeID:    gitInfo.WorktreeID,
 		Commit:        commitSHA,
 		Message:       msg,
 		Branch:        branchName,
@@ -176,21 +230,23 @@ func CreateCheckpoint(repoDir, label string, beforeRestore bool) (*CheckpointInf
 	}, nil
 }
 
-// ListCheckpoints returns saved pre-AI checkpoints in newest-first order.
-func ListCheckpoints(repoDir string) ([]CheckpointInfo, error) {
-	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
-	if !ok {
+// ListAllCheckpoints returns all saved checkpoints across all worktrees and legacy flat refs.
+func ListAllCheckpoints(repoDir string) ([]CheckpointInfo, error) {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
 		return nil, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
 	}
-	out, err := HiddenCmd("git", "-C", root, "for-each-ref",
+	root := gitInfo.TopLevel
+	out, err := pkgGit.SafeReadOnly(root, "for-each-ref",
 		"--sort=-committerdate",
-		"--format=%(refname)\t%(objectname)\t%(committerdate:unix)\t%(contents:subject)\t%(contents:body)",
+		"--format=%(refname)%09%(objectname)%09%(committerdate:unix)%09%(contents:subject)%09%(contents:body)%00",
 		checkpointRefPrefix).Output()
 	if err != nil {
 		return nil, nil
 	}
 	var list []CheckpointInfo
-	for _, block := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, block := range strings.Split(string(out), "\x00") {
+		block = strings.TrimLeft(block, "\r\n")
 		if strings.TrimSpace(block) == "" {
 			continue
 		}
@@ -202,17 +258,30 @@ func ListCheckpoints(repoDir string) ([]CheckpointInfo, error) {
 		if !strings.HasPrefix(ref, checkpointRefPrefix) {
 			continue
 		}
-		id := strings.TrimPrefix(ref, checkpointRefPrefix)
+		suffix := strings.TrimPrefix(ref, checkpointRefPrefix)
+		wtID := ""
+		id := suffix
+		legacyFlat := true
+		if slashIdx := strings.IndexByte(suffix, '/'); slashIdx > 0 {
+			wtID = suffix[:slashIdx]
+			id = suffix[slashIdx+1:]
+			legacyFlat = false
+		}
 		unixSec, _ := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
 		body := ""
 		if len(parts) == 5 {
 			body = parts[4]
 		}
 		branch := extractHeaderTrailer(body, "Gitm-Branch:")
+		if wtID == "" {
+			wtID = extractHeaderTrailer(body, "Gitm-Worktree-ID:")
+		}
 		beforeRestore := strings.EqualFold(extractHeaderTrailer(body, "Gitm-Before-Restore:"), "true")
 		list = append(list, CheckpointInfo{
 			ID:            id,
 			Ref:           ref,
+			WorktreeID:    wtID,
+			LegacyFlat:    legacyFlat,
 			Commit:        strings.TrimSpace(parts[1]),
 			Message:       strings.TrimSpace(parts[3]),
 			Branch:        branch,
@@ -229,40 +298,145 @@ func ListCheckpoints(repoDir string) ([]CheckpointInfo, error) {
 	return list, nil
 }
 
+// ListCheckpoints returns saved pre-AI checkpoints for the current worktree (plus legacy flat refs read-only).
+func ListCheckpoints(repoDir string) ([]CheckpointInfo, error) {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
+		return nil, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
+	}
+	all, err := ListAllCheckpoints(gitInfo.TopLevel)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CheckpointInfo, 0, len(all))
+	for _, cp := range all {
+		if cp.LegacyFlat || cp.WorktreeID == "" || cp.WorktreeID == gitInfo.WorktreeID {
+			out = append(out, cp)
+		}
+	}
+	return out, nil
+}
+
+// CountLegacyFlatCheckpoints counts legacy v2.5.1 flat refs/gitm-checkpoints/<id> refs in a repository.
+func CountLegacyFlatCheckpoints(repoDir string) (int, error) {
+	all, err := ListAllCheckpoints(repoDir)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, cp := range all {
+		if cp.LegacyFlat {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// DiffCheckpoint returns a textual diff between a saved checkpoint tree and the current working tree.
+func DiffCheckpoint(repoDir, idOrRef string) (string, error) {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
+		return "", fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
+	}
+	root := gitInfo.TopLevel
+	all, err := ListAllCheckpoints(root)
+	if err != nil {
+		return "", err
+	}
+	target := findCheckpointTarget(all, gitInfo.WorktreeID, idOrRef)
+	if target == nil {
+		return "", fmt.Errorf("checkpoint %q not found", idOrRef)
+	}
+	out, dErr := pkgGit.SafeReadOnly(root, "diff", "--no-color", "--stat", "--patch", target.Commit).CombinedOutput()
+	if dErr != nil && len(out) == 0 {
+		return "", fmt.Errorf("diff checkpoint %s: %w", target.ID, dErr)
+	}
+	const maxDiffOut = 128 * 1024
+	text := string(out)
+	if len(text) > maxDiffOut {
+		text = text[:maxDiffOut] + "\n... (diff truncated at 128 KB)"
+	}
+	if strings.TrimSpace(text) == "" {
+		return fmt.Sprintf("Working tree matches checkpoint %s (%s) with no tracked diffs.", target.ID, target.Message), nil
+	}
+	return text, nil
+}
+
+func findCheckpointTarget(all []CheckpointInfo, currentWTID, idOrRef string) *CheckpointInfo {
+	needle := strings.TrimSpace(idOrRef)
+	if needle == "" {
+		for i := range all {
+			if all[i].LegacyFlat || all[i].WorktreeID == "" || all[i].WorktreeID == currentWTID {
+				return &all[i]
+			}
+		}
+		return nil
+	}
+	// Prefer exact match in current worktree first
+	for i := range all {
+		if all[i].WorktreeID == currentWTID && (all[i].ID == needle || all[i].Ref == needle) {
+			return &all[i]
+		}
+	}
+	// Then exact match anywhere (enables cross-worktree detection!)
+	for i := range all {
+		if all[i].ID == needle || all[i].Ref == needle {
+			return &all[i]
+		}
+	}
+	// Prefix match in current worktree first
+	for i := range all {
+		if (all[i].LegacyFlat || all[i].WorktreeID == "" || all[i].WorktreeID == currentWTID) &&
+			(strings.HasPrefix(all[i].ID, needle) || strings.HasPrefix(all[i].Commit, needle)) {
+			return &all[i]
+		}
+	}
+	// Prefix match across other worktrees
+	for i := range all {
+		if strings.HasPrefix(all[i].ID, needle) || strings.HasPrefix(all[i].Commit, needle) {
+			return &all[i]
+		}
+	}
+	return nil
+}
+
 // RestoreCheckpoint restores the repository working tree back to the exact checkpoint tree
 // WITHOUT moving HEAD or polluting commits, capturing an automatic "Before Restore" snapshot first
 // and cleaning up non-ignored untracked files added after the checkpoint (never touching .env).
 func RestoreCheckpoint(repoDir, idOrRef string) (*CheckpointRestoreResult, error) {
-	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
-	if !ok {
+	return RestoreCheckpointWithOptions(repoDir, idOrRef, CheckpointRestoreOptions{})
+}
+
+// RestoreCheckpointWithOptions restores either the whole working tree or specific paths from a checkpoint.
+// Refuses restoring checkpoints from another worktree unless opts.Force is true.
+func RestoreCheckpointWithOptions(repoDir, idOrRef string, opts CheckpointRestoreOptions) (*CheckpointRestoreResult, error) {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
 		return nil, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
 	}
-	list, err := ListCheckpoints(root)
+	root := gitInfo.TopLevel
+	all, err := ListAllCheckpoints(root)
 	if err != nil {
 		return nil, err
 	}
-	var target *CheckpointInfo
-	needle := strings.TrimSpace(idOrRef)
-	for i := range list {
-		if needle == "" || list[i].ID == needle || list[i].Ref == needle || strings.HasPrefix(list[i].ID, needle) || strings.HasPrefix(list[i].Commit, needle) {
-			target = &list[i]
-			break
-		}
-	}
+	target := findCheckpointTarget(all, gitInfo.WorktreeID, idOrRef)
 	if target == nil {
 		return nil, fmt.Errorf("checkpoint %q not found", idOrRef)
 	}
-
-	// Capture safety undo snapshot BEFORE altering any files on disk
-	undoCP, _ := CreateCheckpoint(root, "Before restore -> "+target.ID, true)
-	undoRef := ""
-	if undoCP != nil {
-		undoRef = undoCP.ID
+	if target.WorktreeID != "" && target.WorktreeID != gitInfo.WorktreeID && !opts.Force {
+		return nil, fmt.Errorf("checkpoint %s belongs to a different worktree (%s, current worktree is %s); pass --force to restore across worktrees", target.ID, target.WorktreeID, gitInfo.WorktreeID)
 	}
+
+	// Capture safety undo snapshot BEFORE altering any files on disk — fail closed if backup fails.
+	undoCP, uErr := CreateCheckpoint(root, "Before restore -> "+target.ID, true)
+	if uErr != nil {
+		return nil, fmt.Errorf("failed to create automatic before-restore checkpoint (restore aborted to protect working tree): %w", uErr)
+	}
+	undoRef := undoCP.ID
 
 	// Collect files present in the checkpoint tree
 	cpFiles := make(map[string]bool)
-	if treeOut, tErr := HiddenCmd("git", "-C", root, "ls-tree", "-r", "--name-only", "-z", target.Commit).Output(); tErr == nil {
+	if treeOut, tErr := pkgGit.SafeReadOnly(root, "ls-tree", "-r", "--name-only", "-z", target.Commit).Output(); tErr == nil {
 		for _, f := range strings.Split(string(treeOut), "\x00") {
 			if f != "" {
 				cpFiles[filepath.ToSlash(f)] = true
@@ -270,9 +444,52 @@ func RestoreCheckpoint(repoDir, idOrRef string) (*CheckpointRestoreResult, error
 		}
 	}
 
-	// Remove non-ignored untracked files introduced AFTER checkpoint (preserving .env / sensitive files)
+	// Selective path restore mode (`gitm checkpoint restore <id> -- <path>...`)
+	if len(opts.Paths) > 0 {
+		cleanPaths, pErr := sanitizeRepoRelPaths(root, opts.Paths)
+		if pErr != nil {
+			return nil, pErr
+		}
+		var toCheckout []string
+		for _, rel := range cleanPaths {
+			if cpFiles[rel] {
+				toCheckout = append(toCheckout, rel)
+			} else {
+				// Also support directory prefix matching
+				prefix := rel + "/"
+				matchedDir := false
+				for f := range cpFiles {
+					if strings.HasPrefix(f, prefix) {
+						matchedDir = true
+						break
+					}
+				}
+				if matchedDir {
+					toCheckout = append(toCheckout, rel)
+				} else {
+					return nil, fmt.Errorf("path %q was not present in checkpoint %s", rel, target.ID)
+				}
+			}
+		}
+		checkoutArgs := append([]string{"checkout", target.Commit, "--"}, toCheckout...)
+		if out, rErr := pkgGit.Safe(root, checkoutArgs...).CombinedOutput(); rErr != nil {
+			return nil, fmt.Errorf("selective restore from checkpoint %s: %s (%w)", target.ID, strings.TrimSpace(string(out)), rErr)
+		}
+		if pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil {
+			resetArgs := append([]string{"reset", "-q", "HEAD", "--"}, toCheckout...)
+			_ = pkgGit.Safe(root, resetArgs...).Run()
+		}
+		return &CheckpointRestoreResult{
+			RestoredRef:     target.ID,
+			RestoredMessage: target.Message,
+			SafetyUndoRef:   undoRef,
+			RestoredPaths:   toCheckout,
+		}, nil
+	}
+
+	// Full working-tree restore: remove non-ignored untracked files introduced AFTER checkpoint (preserving .env / sensitive files)
 	removedUntracked := 0
-	if untOut, uErr := HiddenCmd("git", "-C", root, "ls-files", "--others", "--exclude-standard", "-z").Output(); uErr == nil {
+	if untOut, uErr := pkgGit.SafeReadOnly(root, "ls-files", "--others", "--exclude-standard", "-z").Output(); uErr == nil {
 		for _, f := range strings.Split(string(untOut), "\x00") {
 			if f == "" {
 				continue
@@ -289,7 +506,7 @@ func RestoreCheckpoint(repoDir, idOrRef string) (*CheckpointRestoreResult, error
 	}
 
 	// Remove tracked files created after checkpoint (not in checkpoint tree)
-	if trkOut, trErr := HiddenCmd("git", "-C", root, "ls-files", "-z").Output(); trErr == nil {
+	if trkOut, trErr := pkgGit.SafeReadOnly(root, "ls-files", "-z").Output(); trErr == nil {
 		for _, f := range strings.Split(string(trkOut), "\x00") {
 			if f == "" {
 				continue
@@ -303,11 +520,11 @@ func RestoreCheckpoint(repoDir, idOrRef string) (*CheckpointRestoreResult, error
 
 	// Restore every file from checkpoint commit strictly onto the working tree without moving HEAD
 	if len(cpFiles) > 0 {
-		if out, rErr := HiddenCmd("git", "-C", root, "checkout", target.Commit, "--", ".").CombinedOutput(); rErr != nil {
+		if out, rErr := pkgGit.Safe(root, "checkout", target.Commit, "--", ".").CombinedOutput(); rErr != nil {
 			return nil, fmt.Errorf("restore checkpoint working files: %s (%w)", strings.TrimSpace(string(out)), rErr)
 		}
-		if HiddenCmd("git", "-C", root, "rev-parse", "--verify", "HEAD").Run() == nil {
-			_ = HiddenCmd("git", "-C", root, "reset", "-q", "HEAD", "--").Run()
+		if pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil {
+			_ = pkgGit.Safe(root, "reset", "-q", "HEAD", "--").Run()
 		}
 	}
 
@@ -319,16 +536,24 @@ func RestoreCheckpoint(repoDir, idOrRef string) (*CheckpointRestoreResult, error
 	}, nil
 }
 
-// PruneCheckpoints deletes checkpoints exceeding maxCount or older than maxAge,
+// PruneCheckpoints deletes checkpoints belonging to the CURRENT worktree exceeding maxCount or older than maxAge,
 // triggering bounded unreachable loose-object GC when several refs are removed.
+// Never deletes checkpoints belonging to another linked worktree.
 func PruneCheckpoints(repoDir string, maxCount int, maxAge time.Duration) (int, error) {
-	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
-	if !ok {
+	gitInfo, err := pkgGit.ResolveGitDir(repoDir)
+	if err != nil {
 		return 0, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
 	}
-	list, err := ListCheckpoints(root)
+	root := gitInfo.TopLevel
+	all, err := ListAllCheckpoints(root)
 	if err != nil {
 		return 0, err
+	}
+	var list []CheckpointInfo
+	for _, cp := range all {
+		if cp.WorktreeID == gitInfo.WorktreeID {
+			list = append(list, cp)
+		}
 	}
 	cutoff := time.Now().UTC().Add(-maxAge)
 	pruned := 0
@@ -336,13 +561,13 @@ func PruneCheckpoints(repoDir string, maxCount int, maxAge time.Duration) (int, 
 		overLimit := maxCount > 0 && i >= maxCount
 		tooOld := maxAge > 0 && !cp.CreatedAt.IsZero() && cp.CreatedAt.Before(cutoff)
 		if overLimit || tooOld {
-			if HiddenCmd("git", "-C", root, "update-ref", "-d", cp.Ref).Run() == nil {
+			if pkgGit.Safe(root, "update-ref", "-d", cp.Ref).Run() == nil {
 				pruned++
 			}
 		}
 	}
 	if pruned >= checkpointPruneMinBatch {
-		_ = HiddenCmd("git", "-C", root, "prune", "--expire=1.hour.ago").Run()
+		_ = pkgGit.Safe(root, "prune", "--expire=1.hour.ago").Run()
 	}
 	return pruned, nil
 }

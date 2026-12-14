@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"github.com/gitmultiverse/gitmultiverse/internal/models"
-	"github.com/gitmultiverse/gitmultiverse/internal/repository"
-	pkgGit "github.com/gitmultiverse/gitmultiverse/pkg/git"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -30,15 +30,14 @@ import (
 const (
 	shelfFormatVersion      = "gmshelf/1"
 	maxUntrackedShelfFiles  = 5000
-	maxUntrackedShelfBytes  = 50 * 1024 * 1024
+	maxShelfPayloadBytes    = 32 * 1024 * 1024 // Unified single-file & delta cap (32 MiB)
 	maxCompressedArchiveCap = 128 * 1024 * 1024
-	maxShelfFileEntryBytes  = 32 * 1024 * 1024
 	shelfHiddenRefPrefix    = "refs/gitm-shelf/"
 )
 
 var (
 	winReservedDeviceRe = regexp.MustCompile(`^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$`)
-	dotGitLikeSegmentRe = regexp.MustCompile(`^(?i)\.git\.?$|git~1$`)
+	dotGitLikeSegmentRe = regexp.MustCompile(`^(?i)(\.git[\.\s]*|git~[0-9]+)$`)
 )
 
 // ShelfManifest describes a portable encrypted snapshot in causal DAG order across devices.
@@ -56,6 +55,8 @@ type ShelfManifest struct {
 	ParentSnapshotIDs []string          `json:"parentSnapshotIds,omitempty"`
 	HasBundle         bool              `json:"hasBundle"`
 	UntrackedFiles    int               `json:"untrackedFiles"`
+	SkippedFiles      []string          `json:"skippedFiles,omitempty"`
+	LFSPointers       []string          `json:"lfsPointers,omitempty"`
 	CreatedAt         time.Time         `json:"createdAt"`
 }
 
@@ -86,24 +87,39 @@ type ShelfExportResult struct {
 	SizeBytes int64        `json:"sizeBytes"`
 }
 
-// ShelfImportResult summarizes unpacking a `.gmshelf` snapshot onto a target device.
+// ShelfImportOptions configures safe `.gmshelf` unpacking and dry-run previews.
+type ShelfImportOptions struct {
+	ApplyWorktree bool
+	Force         bool
+}
+
+// ShelfImportResult summarizes unpacking (or dry-run previewing) a `.gmshelf` snapshot onto a target device.
 type ShelfImportResult struct {
-	Manifest       ShelfManifest `json:"manifest"`
-	TargetRepoDir  string        `json:"targetRepoDir"`
-	ImportedRef    string        `json:"importedRef,omitempty"`
-	FilesRestored  int           `json:"filesRestored"`
-	EnvRestored    int           `json:"envRestored"`
-	AccountBound   string        `json:"accountBound,omitempty"`
-	HasConflict    bool          `json:"hasConflict"`
-	ConflictDetail string        `json:"conflictDetail,omitempty"`
+	Manifest           ShelfManifest `json:"manifest"`
+	TargetRepoDir      string        `json:"targetRepoDir"`
+	ImportedRef        string        `json:"importedRef,omitempty"`
+	DryRun             bool          `json:"dryRun"`
+	PreviewAdded       []string      `json:"previewAdded,omitempty"`
+	PreviewChanged     []string      `json:"previewChanged,omitempty"`
+	PreviewEnvFiles    []string      `json:"previewEnvFiles,omitempty"`
+	SafetyCheckpointID string        `json:"safetyCheckpointId,omitempty"`
+	FilesRestored      int           `json:"filesRestored"`
+	EnvRestored        int           `json:"envRestored"`
+	AccountBound       string        `json:"accountBound,omitempty"`
+	HasConflict        bool          `json:"hasConflict"`
+	ConflictDetail     string        `json:"conflictDetail,omitempty"`
 }
 
 // ValidateUntrustedArchivePath enforces a strict allowlist on archive paths to block zip-slip,
-// symlink escapes, NTFS 8.3 `.git` aliases (`GIT~1`, `.git.`), and Windows reserved device names.
+// symlink escapes, NTFS 8.3 `.git` aliases (`GIT~1`, `GIT~2`, `.git.`, `.git `), ADS colons,
+// and Windows reserved device names.
 func ValidateUntrustedArchivePath(rawPath string) (string, error) {
-	slash := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	if rawPath == "" || len(rawPath) > 512 || strings.ContainsRune(rawPath, 0) || strings.Contains(rawPath, ":") {
+		return "", fmt.Errorf("unsafe archive path %q", rawPath)
+	}
+	slash := strings.ReplaceAll(rawPath, "\\", "/")
 	slash = strings.TrimPrefix(slash, "./")
-	if slash == "" || len(slash) > 512 || strings.HasPrefix(slash, "/") || strings.Contains(slash, ":") || strings.ContainsRune(slash, 0) {
+	if slash == "" || strings.HasPrefix(slash, "/") {
 		return "", fmt.Errorf("unsafe archive path %q", rawPath)
 	}
 	parts := strings.Split(slash, "/")
@@ -111,7 +127,12 @@ func ValidateUntrustedArchivePath(rawPath string) (string, error) {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("path traversal segment in archive path %q", rawPath)
 		}
-		if dotGitLikeSegmentRe.MatchString(seg) || winReservedDeviceRe.MatchString(seg) {
+		normSeg := strings.TrimRight(seg, ". ")
+		if normSeg == "" || normSeg == "." || normSeg == ".." {
+			return "", fmt.Errorf("unsafe normalized archive segment %q in %q", seg, rawPath)
+		}
+		if dotGitLikeSegmentRe.MatchString(seg) || dotGitLikeSegmentRe.MatchString(normSeg) ||
+			winReservedDeviceRe.MatchString(seg) || winReservedDeviceRe.MatchString(normSeg) {
 			return "", fmt.Errorf("forbidden reserved/.git archive component %q in %q", seg, rawPath)
 		}
 	}
@@ -134,7 +155,7 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	fingerprint := computeRepoFingerprint(root)
 	repoName := filepath.Base(root)
 	branchName := "main"
-	if brOut, bErr := HiddenCmd("git", "-C", root, "symbolic-ref", "--short", "-q", "HEAD").Output(); bErr == nil {
+	if brOut, bErr := pkgGit.SafeReadOnly(root, "symbolic-ref", "--short", "-q", "HEAD").Output(); bErr == nil {
 		if b := strings.TrimSpace(string(brOut)); b != "" {
 			branchName = b
 		}
@@ -143,8 +164,9 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	accountHint := readGitConfigValue(root, "gitmultiverse.account")
 	accountEmail := readGitConfigValue(root, "user.email")
 
-	// Collect non-ignored modified & untracked working tree files cleanly with pre-stat budgets
+	// Collect non-ignored modified & untracked working tree files cleanly with unified pre-stat budgets
 	var filesToPack []string
+	var skippedFiles []string
 	var totalBytes int64
 	seenFiles := make(map[string]bool)
 
@@ -156,11 +178,15 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 		if _, pErr := ValidateUntrustedArchivePath(slash); pErr != nil {
 			return nil
 		}
+		lowSlash := strings.ToLower(slash)
+		// T2-H: NEVER recursively pack prior .gmshelf bundles.
+		if strings.HasSuffix(lowSlash, ".gmshelf") {
+			return nil
+		}
 		// NEVER allow plaintext .env*, private keys, or build caches inside code tarball
 		if isSensitiveRepoPath(root, slash, false) {
 			return nil
 		}
-		lowSlash := strings.ToLower(slash)
 		for _, seg := range strings.Split(lowSlash, "/") {
 			if seg == "node_modules" || seg == ".venv" || seg == "venv" || seg == "dist" || seg == "build" || seg == "target" {
 				return nil
@@ -171,21 +197,28 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 		if lErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || pkgGit.IsSymlinkOrJunction(absFile) {
 			return nil
 		}
-		totalBytes += info.Size()
+		// T2-F: Unified single-file & delta size limit — oversized files go to visible SkippedFiles, NEVER counted in UntrackedFiles!
+		if info.Size() > maxShelfPayloadBytes {
+			skippedFiles = append(skippedFiles, fmt.Sprintf("%s (%.1f MiB > 32 MiB limit)", slash, float64(info.Size())/(1024*1024)))
+			return nil
+		}
 		if !opts.ForceLarge {
 			if len(seenFiles)+1 > maxUntrackedShelfFiles {
-				return fmt.Errorf("workspace exceeds %d non-ignored files budget (add build folders to .gitignore)", maxUntrackedShelfFiles)
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (exceeds %d file limit)", slash, maxUntrackedShelfFiles))
+				return nil
 			}
-			if totalBytes > maxUntrackedShelfBytes {
-				return fmt.Errorf("unpushed working-tree delta exceeds 50 MiB budget (check large binaries before syncing)")
+			if totalBytes+info.Size() > maxShelfPayloadBytes {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (exceeds 32 MiB total delta limit)", slash))
+				return nil
 			}
 		}
+		totalBytes += info.Size()
 		seenFiles[slash] = true
 		filesToPack = append(filesToPack, slash)
 		return nil
 	}
 
-	if stOut, sErr := HiddenCmd("git", "-C", root, "status", "--porcelain", "-z", "--untracked-files=all").Output(); sErr == nil {
+	if stOut, sErr := pkgGit.SafeReadOnly(root, "status", "--porcelain", "-z", "--untracked-files=all").Output(); sErr == nil {
 		for _, rec := range strings.Split(string(stOut), "\x00") {
 			if len(rec) <= 3 {
 				continue
@@ -199,13 +232,13 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	// Create verified git bundle if repository has at least one ref/commit
 	var bundleBytes []byte
 	hasBundle := false
-	if refsOut, rErr := HiddenCmd("git", "-C", root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/", "refs/tags/").Output(); rErr == nil && strings.TrimSpace(string(refsOut)) != "" {
+	if refsOut, rErr := pkgGit.SafeReadOnly(root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/heads/", "refs/tags/").Output(); rErr == nil && strings.TrimSpace(string(refsOut)) != "" {
 		tmpBundleDir, mErr := os.MkdirTemp("", "gitm-shelf-bnd-*")
 		if mErr != nil {
 			return nil, nil, mErr
 		}
 		bundleFile := filepath.Join(tmpBundleDir, "repo.bundle")
-		if out, bErr := HiddenCmd("git", "-C", root, "bundle", "create", bundleFile, "--all").CombinedOutput(); bErr == nil {
+		if out, bErr := pkgGit.SafeReadOnly(root, "bundle", "create", bundleFile, "--all").CombinedOutput(); bErr == nil {
 			bundleBytes, _ = os.ReadFile(bundleFile)
 			hasBundle = len(bundleBytes) > 0
 		} else {
@@ -216,7 +249,22 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	}
 
 	sort.Strings(filesToPack)
-	tarGzBytes, err := packRegularFilesTarGz(root, filesToPack)
+	sort.Strings(skippedFiles)
+
+	// P1-12: Detect Git LFS pointer files so users are warned clearly that binary LFS blobs live outside git bundles.
+	var lfsPointers []string
+	var nonLFSFiles []string
+	for _, rel := range filesToPack {
+		if isGitLFSPointerFile(filepath.Join(root, filepath.FromSlash(rel))) {
+			lfsPointers = append(lfsPointers, rel)
+			skippedFiles = append(skippedFiles, rel+" (Git LFS pointer — fetch binary via 'git lfs pull')")
+			continue
+		}
+		nonLFSFiles = append(nonLFSFiles, rel)
+	}
+	filesToPack = nonLFSFiles
+	sort.Strings(skippedFiles)
+	tarGzBytes, packedCount, err := packRegularFilesTarGz(root, filesToPack)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -292,7 +340,9 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 		VectorClock:       vecClock,
 		ParentSnapshotIDs: parents,
 		HasBundle:         hasBundle,
-		UntrackedFiles:    len(filesToPack),
+		UntrackedFiles:    packedCount,
+		SkippedFiles:      skippedFiles,
+		LFSPointers:       lfsPointers,
 		CreatedAt:         time.Now().UTC(),
 	}
 	saveDeviceRepoClockHead(fingerprint, dev.DeviceID, seq, snapshotID)
@@ -326,7 +376,7 @@ func ExportRepoShelfBundle(ctx context.Context, opts ShelfExportOptions) (*Shelf
 	if outPath == "" {
 		outPath = filepath.Join(filepath.Dir(opts.RepoDir), fmt.Sprintf("%s-%s.gmshelf", manifest.RepoName, manifest.SnapshotID))
 	}
-	if _, err := EnsureRegularSafeFile(outPath, false); err != nil {
+	if _, err := EnsureRegularSafeFileWithLimit(outPath, false, maxCompressedArchiveCap); err != nil {
 		return nil, err
 	}
 	if err := writePrivateFileAtomic(outPath, cipherBytes); err != nil {
@@ -339,30 +389,51 @@ func ExportRepoShelfBundle(ctx context.Context, opts ShelfExportOptions) (*Shelf
 	}, nil
 }
 
-// ImportRepoShelfBundle decrypts, validates, and safely lands a `.gmshelf` file into targetRepoDir
-// without executing untrusted hooks/configs or clobbering existing non-`.git` folders or dirty edits.
+// ImportRepoShelfBundle decrypts, validates, and safely lands (or dry-run previews) a `.gmshelf` file into targetDir.
 func ImportRepoShelfBundle(ctx context.Context, db *gorm.DB, userID uuid.UUID, bundlePath, targetDir, passphrase string, applyWorktree bool) (*ShelfImportResult, error) {
-	if _, err := EnsureRegularSafeFile(bundlePath, true); err != nil {
+	return ImportRepoShelfBundleWithOptions(ctx, db, userID, bundlePath, targetDir, passphrase, ShelfImportOptions{
+		ApplyWorktree: applyWorktree,
+	})
+}
+
+// ImportRepoShelfBundleWithOptions supports dry-run previews and --force checkpoint-backed dirty apply.
+func ImportRepoShelfBundleWithOptions(ctx context.Context, db *gorm.DB, userID uuid.UUID, bundlePath, targetDir, passphrase string, opts ShelfImportOptions) (*ShelfImportResult, error) {
+	// T2-F: Use bundle size cap (128 MiB) instead of the 2 MiB .env file limit.
+	if _, err := EnsureRegularSafeFileWithLimit(bundlePath, true, maxCompressedArchiveCap); err != nil {
 		return nil, fmt.Errorf("unsafe shelf file: %w", err)
 	}
 	cipherBytes, err := os.ReadFile(bundlePath)
 	if err != nil {
 		return nil, err
 	}
-	return ApplyEncryptedShelfBytes(ctx, db, userID, cipherBytes, targetDir, passphrase, applyWorktree)
+	return ApplyEncryptedShelfBytesWithOptions(ctx, db, userID, cipherBytes, targetDir, passphrase, opts)
 }
 
 // ApplyEncryptedShelfBytes decrypts raw `.gmshelf` bytes and safely imports into targetDir.
 func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID, cipherBytes []byte, targetDir, passphrase string, applyWorktree bool) (*ShelfImportResult, error) {
-	ids, _ := LoadLocalAgeIdentities(nil)
-	if dev, dErr := EnsureDeviceIdentity(); dErr == nil && dev != nil && dev.AgePrivateKey != "" {
-		if id, pErr := age.ParseHybridIdentity(dev.AgePrivateKey); pErr == nil {
-			ids = append(ids, id)
-		}
-	}
+	return ApplyEncryptedShelfBytesWithOptions(ctx, db, userID, cipherBytes, targetDir, passphrase, ShelfImportOptions{
+		ApplyWorktree: applyWorktree,
+	})
+}
+
+// ApplyEncryptedShelfBytesWithOptions implements T2 fail-closed passphrase decryption, dry-run preview,
+// dirty-worktree checkpoint guard, Day-2 fast-forward, and conflict-safe .env isolation.
+func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userID uuid.UUID, cipherBytes []byte, targetDir, passphrase string, opts ShelfImportOptions) (*ShelfImportResult, error) {
+	var ids []age.Identity
+	// T2-C: When an explicit --passphrase is supplied, use ONLY that passphrase (NEVER silently fall back to local keys!).
 	if passphrase != "" {
-		if scID, sErr := age.NewScryptIdentity(passphrase); sErr == nil {
-			ids = append(ids, scID)
+		scID, sErr := age.NewScryptIdentity(passphrase)
+		if sErr != nil {
+			return nil, fmt.Errorf("invalid sync passphrase: %w", sErr)
+		}
+		ids = []age.Identity{scID}
+	} else {
+		localIDs, _ := LoadLocalAgeIdentities(nil)
+		ids = append(ids, localIDs...)
+		if dev, dErr := EnsureDeviceIdentity(); dErr == nil && dev != nil && dev.AgePrivateKey != "" {
+			if id, pErr := age.ParseHybridIdentity(dev.AgePrivateKey); pErr == nil {
+				ids = append(ids, id)
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -402,18 +473,78 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 		isNewRepo = true
 	}
 
+	res := &ShelfImportResult{
+		Manifest:      env.Manifest,
+		TargetRepoDir: safeTarget,
+		DryRun:        !opts.ApplyWorktree,
+	}
+
+	// Preview tar entries and .env pocket keys cleanly (used for dry-run AND validation)
+	if len(env.WorktreeTarGz) > 0 {
+		added, changed, pErr := previewSafeTarGz(safeTarget, env.WorktreeTarGz)
+		if pErr != nil {
+			return nil, pErr
+		}
+		res.PreviewAdded = added
+		res.PreviewChanged = changed
+	}
+	var decodedEnvPocket map[string]string
+	if env.EnvPocketArmored != "" {
+		if rawPocket, hErr := hex.DecodeString(env.EnvPocketArmored); hErr == nil {
+			if pocketJSON, pErr := decryptBytesWithAgeSlots(rawPocket, ids, maxEnvFileBytes); pErr == nil {
+				var envFiles map[string]string
+				if json.Unmarshal(pocketJSON, &envFiles) == nil {
+					decodedEnvPocket = make(map[string]string, len(envFiles))
+					for name, content := range envFiles {
+						safeRel, vErr := ValidateUntrustedArchivePath(name)
+						if vErr != nil || strings.Contains(safeRel, "/") {
+							continue
+						}
+						low := strings.ToLower(safeRel)
+						if low != ".env" && !strings.HasPrefix(low, ".env.") {
+							continue
+						}
+						decodedEnvPocket[safeRel] = content
+						res.PreviewEnvFiles = append(res.PreviewEnvFiles, safeRel)
+					}
+					sort.Strings(res.PreviewEnvFiles)
+				}
+				zeroByteSlice(pocketJSON)
+			}
+		}
+	}
+
+	// T2-A: Dry-run mode — never write files to disk until --apply is explicitly requested!
+	if !opts.ApplyWorktree {
+		if !isNewRepo && env.Manifest.HasBundle && len(env.BundleBytes) > 0 {
+			if stOut, sErr := pkgGit.SafeReadOnly(safeTarget, "status", "--porcelain").Output(); sErr == nil && strings.TrimSpace(string(stOut)) != "" {
+				res.ConflictDetail = "Target repository has uncommitted local changes (re-run with --apply --force to checkpoint and apply)."
+			}
+		}
+		return res, nil
+	}
+
+	// T2-B: Dirty-worktree safety on existing repo BEFORE mutating anything.
+	if !isNewRepo {
+		if stOut, sErr := pkgGit.SafeReadOnly(safeTarget, "status", "--porcelain").Output(); sErr == nil && strings.TrimSpace(string(stOut)) != "" {
+			if !opts.Force {
+				return nil, fmt.Errorf("target repository %s has uncommitted local changes; commit/stash them first or re-run with --apply --force (auto-creates a checkpoint first)", safeTarget)
+			}
+			cp, cpErr := CreateCheckpoint(safeTarget, "Before shelf import "+env.Manifest.SnapshotID, true)
+			if cpErr != nil {
+				return nil, fmt.Errorf("failed to create safety checkpoint before forced shelf import: %w", cpErr)
+			}
+			res.SafetyCheckpointID = cp.ID
+		}
+	}
+
 	if isNewRepo {
 		if err := os.MkdirAll(safeTarget, 0755); err != nil {
 			return nil, err
 		}
-		if out, iErr := HiddenCmd("git", "init", safeTarget).CombinedOutput(); iErr != nil {
+		if out, iErr := pkgGit.Safe("", "init", safeTarget).CombinedOutput(); iErr != nil {
 			return nil, fmt.Errorf("git init target: %s (%w)", strings.TrimSpace(string(out)), iErr)
 		}
-	}
-
-	res := &ShelfImportResult{
-		Manifest:      env.Manifest,
-		TargetRepoDir: safeTarget,
 	}
 
 	// Verify and fetch verified git bundle with strict RCE/symlink restrictions (zero hook/config copy)
@@ -424,7 +555,7 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 		if wErr := os.WriteFile(bndPath, env.BundleBytes, 0600); wErr != nil {
 			return nil, wErr
 		}
-		if out, vErr := HiddenCmd("git", "-C", safeTarget, "bundle", "verify", bndPath).CombinedOutput(); vErr != nil {
+		if out, vErr := pkgGit.SafeReadOnly(safeTarget, "bundle", "verify", bndPath).CombinedOutput(); vErr != nil {
 			return nil, fmt.Errorf("untrusted git bundle failed verify: %s (%w)", strings.TrimSpace(string(out)), vErr)
 		}
 
@@ -432,11 +563,14 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 		if safeDev == "" {
 			safeDev = "peer"
 		}
-		shelfRefSpec := fmt.Sprintf("refs/heads/*:%s%s/%s-*", shelfHiddenRefPrefix, safeDev, env.Manifest.SnapshotID[:6])
-		fetchCmd := HiddenCmd("git", "-C", safeTarget,
+		snapShort := env.Manifest.SnapshotID
+		if len(snapShort) > 6 {
+			snapShort = snapShort[:6]
+		}
+		shelfRefSpec := fmt.Sprintf("refs/heads/*:%s%s/%s-*", shelfHiddenRefPrefix, safeDev, snapShort)
+		fetchCmd := pkgGit.Safe(safeTarget,
 			"-c", "core.symlinks=false",
 			"-c", "submodule.recurse=false",
-			"-c", "protocol.ext.allow=never",
 			"-c", "protocol.file.allow=always",
 			"fetch", bndPath, shelfRefSpec,
 		)
@@ -444,32 +578,43 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 			return nil, fmt.Errorf("safe bundle fetch failed: %s (%w)", strings.TrimSpace(string(out)), fErr)
 		}
 
-		// Record main imported ref & checkout cleanly if brand-new repo or preview conflict cleanly
 		br := env.Manifest.Branch
 		if br == "" {
 			br = "main"
 		}
-		importedRef := fmt.Sprintf("%s%s/%s-%s", shelfHiddenRefPrefix, safeDev, env.Manifest.SnapshotID[:6], br)
-		if HiddenCmd("git", "-C", safeTarget, "rev-parse", "--verify", importedRef).Run() == nil {
+		importedRef := fmt.Sprintf("%s%s/%s-%s", shelfHiddenRefPrefix, safeDev, snapShort, br)
+		if pkgGit.SafeReadOnly(safeTarget, "rev-parse", "--verify", importedRef).Run() == nil {
 			res.ImportedRef = importedRef
-		} else if refsOut, rErr := HiddenCmd("git", "-C", safeTarget, "for-each-ref", "--count=1", "--format=%(refname)", shelfHiddenRefPrefix).Output(); rErr == nil {
+		} else if refsOut, rErr := pkgGit.SafeReadOnly(safeTarget, "for-each-ref", "--count=1", "--format=%(refname)", shelfHiddenRefPrefix).Output(); rErr == nil {
 			res.ImportedRef = strings.TrimSpace(string(refsOut))
 		}
 
 		if isNewRepo && res.ImportedRef != "" {
-			_ = HiddenCmd("git", "-C", safeTarget, "branch", "-f", br, res.ImportedRef).Run()
-			_ = HiddenCmd("git", "-C", safeTarget, "checkout", "-q", br).Run()
+			_ = pkgGit.Safe(safeTarget, "branch", "-f", br, res.ImportedRef).Run()
+			_ = pkgGit.Safe(safeTarget, "-c", "core.symlinks=false", "checkout", "-q", br).Run()
 		} else if !isNewRepo && res.ImportedRef != "" {
-			// Check non-destructive merge compatibility before working-tree changes
-			if out, mErr := HiddenCmd("git", "-C", safeTarget, "merge-tree", "--write-tree", "HEAD", res.ImportedRef).CombinedOutput(); mErr != nil {
-				res.HasConflict = true
-				res.ConflictDetail = fmt.Sprintf("Local branch diverged from incoming %s (%s). Incoming history preserved safely at %s.", env.Manifest.DeviceName, strings.TrimSpace(string(out)), res.ImportedRef)
+			// T2-E: Day-2 re-import — fast-forward HEAD cleanly if ancestor, otherwise report divergence and change NOTHING!
+			headSHAOut, _ := pkgGit.SafeReadOnly(safeTarget, "rev-parse", "HEAD").Output()
+			impSHAOut, _ := pkgGit.SafeReadOnly(safeTarget, "rev-parse", res.ImportedRef).Output()
+			headSHA := strings.TrimSpace(string(headSHAOut))
+			impSHA := strings.TrimSpace(string(impSHAOut))
+			if headSHA != "" && impSHA != "" && headSHA != impSHA {
+				isFF := pkgGit.SafeReadOnly(safeTarget, "merge-base", "--is-ancestor", "HEAD", res.ImportedRef).Run() == nil
+				if isFF {
+					if out, ffErr := pkgGit.Safe(safeTarget, "-c", "core.symlinks=false", "merge", "--ff-only", res.ImportedRef).CombinedOutput(); ffErr != nil {
+						res.HasConflict = true
+						res.ConflictDetail = fmt.Sprintf("Fast-forward to incoming %s failed (%s). Incoming history preserved safely at %s.", env.Manifest.DeviceName, strings.TrimSpace(string(out)), res.ImportedRef)
+					}
+				} else {
+					res.HasConflict = true
+					res.ConflictDetail = fmt.Sprintf("Local branch diverged from incoming %s. Incoming history preserved safely at %s — nothing overwritten.", env.Manifest.DeviceName, res.ImportedRef)
+				}
 			}
 		}
 	}
 
-	// Restore working-tree delta ONLY safely (on new repo or explicit apply when no conflicts)
-	if len(env.WorktreeTarGz) > 0 && (isNewRepo || (applyWorktree && !res.HasConflict)) {
+	// Restore working-tree delta ONLY when no conflict occurred
+	if len(env.WorktreeTarGz) > 0 && !res.HasConflict {
 		count, uErr := unpackSafeTarGz(safeTarget, env.WorktreeTarGz)
 		if uErr != nil {
 			return nil, uErr
@@ -477,47 +622,35 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 		res.FilesRestored = count
 	}
 
-	// Unpack Zero-Knowledge encrypted .env pocket cleanly if present
-	if env.EnvPocketArmored != "" {
-		rawPocket, hErr := hex.DecodeString(env.EnvPocketArmored)
-		if hErr == nil {
-			if pocketJSON, pErr := decryptBytesWithAgeSlots(rawPocket, ids, maxEnvFileBytes); pErr == nil {
-				var envFiles map[string]string
-				if json.Unmarshal(pocketJSON, &envFiles) == nil {
-					for name, content := range envFiles {
-						safeRel, vErr := ValidateUntrustedArchivePath(name)
-						if vErr != nil || strings.Contains(safeRel, "/") {
-							continue
-						}
-						low := strings.ToLower(safeRel)
-						if low != ".env" && !strings.HasPrefix(low, ".env.") {
-							continue
-						}
-						dest := filepath.Join(safeTarget, safeRel)
-						if _, err := EnsureRegularSafeFile(dest, false); err == nil {
-							if writePrivateFileAtomic(dest, []byte(content)) == nil {
-								res.EnvRestored++
-							}
-						}
-					}
-					_ = ensureGitignoreHasEnvRules(safeTarget)
+	// T2-D: NEVER unpack .env pocket when a merge/divergence conflict occurred!
+	if len(decodedEnvPocket) > 0 && !res.HasConflict {
+		for safeRel, content := range decodedEnvPocket {
+			dest := filepath.Join(safeTarget, safeRel)
+			if _, err := EnsureRegularSafeFile(dest, false); err == nil {
+				if writePrivateFileAtomic(dest, []byte(content)) == nil {
+					res.EnvRestored++
 				}
-				zeroByteSlice(pocketJSON)
 			}
 		}
+		_ = ensureGitignoreHasEnvRules(safeTarget)
 	}
 
-	// Auto-lock matching GitMultiverse profile/email on the target device cleanly
-	if db != nil && (env.Manifest.AccountHint != "" || env.Manifest.AccountEmail != "") {
+	// Auto-lock matching GitMultiverse profile/email on the target device cleanly (only if no conflict)
+	if !res.HasConflict && db != nil && (env.Manifest.AccountHint != "" || env.Manifest.AccountEmail != "") {
 		accounts, _ := repository.NewAccountRepository(db).FindByUserID(ctx, userID)
 		var match *models.Account
 		for i := range accounts {
-			if env.Manifest.AccountHint != "" && strings.EqualFold(accounts[i].Name, env.Manifest.AccountHint) {
+			if env.Manifest.AccountEmail != "" && strings.EqualFold(accounts[i].Email, env.Manifest.AccountEmail) {
 				match = &accounts[i]
 				break
 			}
-			if env.Manifest.AccountEmail != "" && strings.EqualFold(accounts[i].Email, env.Manifest.AccountEmail) {
-				match = &accounts[i]
+		}
+		if match == nil && env.Manifest.AccountHint != "" {
+			for i := range accounts {
+				if strings.EqualFold(accounts[i].Name, env.Manifest.AccountHint) {
+					match = &accounts[i]
+					break
+				}
 			}
 		}
 		if match != nil {
@@ -530,48 +663,111 @@ func ApplyEncryptedShelfBytes(ctx context.Context, db *gorm.DB, userID uuid.UUID
 	return res, nil
 }
 
-func packRegularFilesTarGz(rootDir string, relPaths []string) ([]byte, error) {
+func packRegularFilesTarGz(rootDir string, relPaths []string) ([]byte, int, error) {
 	if len(relPaths) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
+	execSet := make(map[string]bool)
+	if lsOut, err := pkgGit.SafeReadOnly(rootDir, "ls-files", "-s").Output(); err == nil {
+		for _, ln := range strings.Split(strings.ReplaceAll(string(lsOut), "\r\n", "\n"), "\n") {
+			if strings.HasPrefix(ln, "100755 ") {
+				if tab := strings.IndexByte(ln, '\t'); tab > 0 {
+					execSet[filepath.ToSlash(strings.TrimSpace(ln[tab+1:]))] = true
+				}
+			}
+		}
+	}
+
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
+	packed := 0
 	for _, rel := range relPaths {
 		absPath := filepath.Join(rootDir, filepath.FromSlash(rel))
 		info, lErr := os.Lstat(absPath)
-		if lErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		if lErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || pkgGit.IsSymlinkOrJunction(absPath) {
 			continue
 		}
-		if info.Size() > maxShelfFileEntryBytes {
+		if info.Size() > maxShelfPayloadBytes {
 			continue
+		}
+		mode := int64(0644)
+		if info.Mode()&0111 != 0 || execSet[filepath.ToSlash(rel)] {
+			mode = 0755
+		} else {
+			if fProbe, pErr := os.Open(absPath); pErr == nil {
+				var sig [2]byte
+				n, _ := fProbe.Read(sig[:])
+				_ = fProbe.Close()
+				if n == 2 && sig[0] == '#' && sig[1] == '!' {
+					mode = 0755
+				}
+			}
 		}
 		hdr := &tar.Header{
 			Name:    filepath.ToSlash(rel),
-			Mode:    0644,
+			Mode:    mode,
 			Size:    info.Size(),
 			ModTime: info.ModTime(),
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			return nil, err
+			return nil, packed, err
 		}
 		f, oErr := os.Open(absPath)
 		if oErr != nil {
-			return nil, oErr
+			return nil, packed, oErr
 		}
 		_, cErr := io.CopyN(tw, f, info.Size())
 		_ = f.Close()
 		if cErr != nil {
-			return nil, cErr
+			return nil, packed, cErr
 		}
+		packed++
 	}
 	if err := tw.Close(); err != nil {
-		return nil, err
+		return nil, packed, err
 	}
 	if err := gw.Close(); err != nil {
-		return nil, err
+		return nil, packed, err
 	}
-	return buf.Bytes(), nil
+	return buf.Bytes(), packed, nil
+}
+
+func previewSafeTarGz(targetRoot string, tarGz []byte) (added []string, changed []string, err error) {
+	gr, err := gzip.NewReader(bytes.NewReader(tarGz))
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid worktree delta gzip: %w", err)
+	}
+	defer func() { _ = gr.Close() }()
+	tr := tar.NewReader(gr)
+	for {
+		hdr, nErr := tr.Next()
+		if nErr == io.EOF {
+			break
+		}
+		if nErr != nil {
+			return nil, nil, nErr
+		}
+		safeRel, vErr := ValidateUntrustedArchivePath(hdr.Name)
+		if vErr != nil {
+			return nil, nil, vErr
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return nil, nil, fmt.Errorf("refusing non-regular tar entry (%v) for %q", hdr.Typeflag, hdr.Name)
+		}
+		dest := filepath.Join(targetRoot, filepath.FromSlash(safeRel))
+		if _, sErr := os.Lstat(dest); sErr == nil {
+			changed = append(changed, safeRel)
+		} else {
+			added = append(added, safeRel)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(changed)
+	return added, changed, nil
 }
 
 func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
@@ -602,7 +798,7 @@ func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			return restored, fmt.Errorf("refusing non-regular tar entry (%v) for %q", hdr.Typeflag, hdr.Name)
 		}
-		if hdr.Size < 0 || hdr.Size > maxShelfFileEntryBytes {
+		if hdr.Size < 0 || hdr.Size > maxShelfPayloadBytes {
 			return restored, fmt.Errorf("tar entry %q exceeds file limit", safeRel)
 		}
 		totalWritten += hdr.Size
@@ -610,6 +806,9 @@ func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
 			return restored, errors.New("tar payload exceeds decompression cap")
 		}
 		dest := filepath.Join(targetRoot, filepath.FromSlash(safeRel))
+		if err := ensureSafeAncestorsInsideRoot(targetRoot, dest); err != nil {
+			return restored, err
+		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			return restored, err
 		}
@@ -623,12 +822,42 @@ func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
 		if int64(len(data)) != hdr.Size {
 			return restored, fmt.Errorf("unexpected size mismatch unpacking %s", safeRel)
 		}
-		if err := writePrivateFileAtomicWithMode(dest, data, 0644); err != nil {
+		perm := os.FileMode(0644)
+		if hdr.Mode&0111 != 0 {
+			perm = 0755
+		}
+		if err := writePrivateFileAtomicWithMode(dest, data, perm); err != nil {
 			return restored, err
 		}
 		restored++
 	}
 	return restored, nil
+}
+
+func ensureSafeAncestorsInsideRoot(rootDir, destPath string) error {
+	cleanRoot := filepath.Clean(rootDir)
+	cleanDest := filepath.Clean(destPath)
+	rel, err := filepath.Rel(cleanRoot, cleanDest)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("archive target escapes root: %s", destPath)
+	}
+	cur := cleanRoot
+	if pkgGit.IsSymlinkOrJunction(cur) {
+		return fmt.Errorf("refusing archive unpack into symlink root %s", cur)
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if info, lErr := os.Lstat(cur); lErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || pkgGit.IsSymlinkOrJunction(cur) {
+				return fmt.Errorf("refusing write through symlink/junction ancestor %s", cur)
+			}
+		}
+	}
+	return nil
 }
 
 func collectSafePlaintextEnvFiles(rootDir string) map[string]string {
@@ -658,7 +887,7 @@ func collectSafePlaintextEnvFiles(rootDir string) map[string]string {
 }
 
 func computeRepoFingerprint(repoRoot string) string {
-	if out, err := HiddenCmd("git", "-C", repoRoot, "rev-list", "--max-parents=0", "--all").Output(); err == nil {
+	if out, err := pkgGit.SafeReadOnly(repoRoot, "rev-list", "--max-parents=0", "--all").Output(); err == nil {
 		first := strings.TrimSpace(strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")[0])
 		if first != "" {
 			return first
@@ -667,4 +896,24 @@ func computeRepoFingerprint(repoRoot string) string {
 	norm := strings.ToLower(filepath.Base(repoRoot))
 	h := sha256.Sum256([]byte("unborn:" + norm))
 	return hex.EncodeToString(h[:])[:16]
+}
+
+// isGitLFSPointerFile checks small text files (< 1 KiB) for the standard Git LFS pointer header (P1-12).
+func isGitLFSPointerFile(absPath string) bool {
+	info, err := os.Lstat(absPath)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1024 {
+		return false
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 256)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return false
+	}
+	head := string(buf[:n])
+	return strings.HasPrefix(head, "version https://git-lfs.github.com/spec/v1") && strings.Contains(head, "oid sha256:")
 }
