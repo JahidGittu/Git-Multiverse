@@ -4,7 +4,7 @@ Thank you for considering contributing to **GitMultiverse**!
 
 ## Prerequisites
 
-- **Go** `1.24+` (see `go.mod`)
+- **Go** `1.26+` (see `go.mod`)
 - **Git** `2.25+` (`2.38+` recommended)
 - **Node.js** `22+` (only required when editing the Wails Desktop UI in `frontend/`)
 - Optional: [`golangci-lint`](https://golangci-lint.run/) for local linting

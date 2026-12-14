@@ -1,0 +1,18 @@
+pkgbase = gitmultiverse-bin
+	pkgdesc = Multi-account Git identity isolation, post-quantum .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff
+	pkgver = 2.5.6
+	pkgrel = 1
+	url = https://github.com/JahidGittu/Git-Multiverse
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = git
+	provides = gitmultiverse
+	provides = gitm
+	conflicts = gitmultiverse
+	source_x86_64 = gitmultiverse-bin-2.5.6-x86_64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v2.5.6/GitMultiverse-Linux-amd64-2.5.6.tar.gz
+	sha256sums_x86_64 = a8f6b95d7f83525dfdb8cd9d3eb934931b30dcec09b8e91014a4bffd04ca2028
+	source_aarch64 = gitmultiverse-bin-2.5.6-aarch64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v2.5.6/GitMultiverse-Linux-arm64-2.5.6.tar.gz
+	sha256sums_aarch64 = 6a2692467e194686fbc87d834abc712d1ace39d453672b571ed95c3fba7bfb28
+
+pkgname = gitmultiverse-bin

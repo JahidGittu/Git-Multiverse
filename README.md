@@ -6,7 +6,7 @@ Isolate multi-account Git identities without HTTP `403` collisions, encrypt `.en
 
 [![CI](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml/badge.svg)](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/JahidGittu/Git-Multiverse?display_name=tag&sort=semver)](https://github.com/JahidGittu/Git-Multiverse/releases/latest)
-[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-475569)](https://github.com/JahidGittu/Git-Multiverse/releases/latest)
 
@@ -84,11 +84,17 @@ All release binaries are built in GitHub Actions and published with consolidated
 - **Linux Native Packages (`.deb`, `.rpm`, `.apk`):** Download `gitmultiverse_<version>_linux_<arch>.{deb,rpm,apk}` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 - **Desktop Workbench App:** Download `GitMultiverse-Desktop-macOS-<arm64|x86_64>-<version>.tar.gz` or `GitMultiverse-Desktop-Linux-amd64-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 
-### Go (`go install` — Any OS, Go 1.24+)
+### Go (`go install` — Any OS, Go 1.26+)
 
 ```bash
-go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@latest
+go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@main
 gitm version
+```
+
+### Docker (`ghcr.io` — Multi-Arch `amd64` / `arm64`)
+
+```bash
+docker run --rm ghcr.io/jahidgittu/gitm:latest version
 ```
 
 ### Build from Source
@@ -164,7 +170,7 @@ Git-Multiverse/
 │   ├── git/                  # Safe Git subprocess wrapper & strict URL parser
 │   └── detection/            # Multi-account org/pattern detection engine
 ├── frontend/                 # React + TypeScript + Tailwind Desktop UI
-├── packaging/winget/         # Microsoft WinGet package manifests
+├── packaging/                # Microsoft WinGet, Chocolatey & Arch AUR package manifests
 ├── action/                   # GitHub Action for CI commit-identity enforcement
 ├── shell/                    # Bash, Zsh, PowerShell & Starship prompt snippets
 └── docs/                     # User guide, CLI reference, exit codes, security design notes

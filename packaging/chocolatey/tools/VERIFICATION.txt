@@ -1,0 +1,11 @@
+VERIFICATION
+Verification is intended to assist the Chocolatey moderators and community
+in verifying that this package's contents are trustworthy.
+
+1. Official Release:
+   https://github.com/JahidGittu/Git-Multiverse/releases/tag/v2.5.6
+2. Official SHA-256 Checksums:
+   https://github.com/JahidGittu/Git-Multiverse/releases/download/v2.5.6/checksums.txt
+3. Verified Archive:
+   GitMultiverse-Windows-amd64-2.5.6.zip
+   SHA-256: e7999cb2978b12339ef000d64234369a917b5860bb8f3e58e5d3e38ef1457be5

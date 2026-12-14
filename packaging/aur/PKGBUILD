@@ -1,0 +1,22 @@
+# Maintainer: Jahid Hossen <https://github.com/JahidGittu>
+pkgname=gitmultiverse-bin
+pkgver=2.5.6
+pkgrel=1
+pkgdesc="Multi-account Git identity isolation, post-quantum .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff"
+arch=('x86_64' 'aarch64')
+url="https://github.com/JahidGittu/Git-Multiverse"
+license=('MIT')
+depends=('git')
+provides=('gitmultiverse' 'gitm')
+conflicts=('gitmultiverse')
+source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/GitMultiverse-Linux-amd64-${pkgver}.tar.gz")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/GitMultiverse-Linux-arm64-${pkgver}.tar.gz")
+sha256sums_x86_64=('a8f6b95d7f83525dfdb8cd9d3eb934931b30dcec09b8e91014a4bffd04ca2028')
+sha256sums_aarch64=('6a2692467e194686fbc87d834abc712d1ace39d453672b571ed95c3fba7bfb28')
+
+package() {
+  install -Dm755 "${srcdir}/gitm" "${pkgdir}/usr/bin/gitm"
+  install -Dm755 "${srcdir}/git-interceptor" "${pkgdir}/usr/bin/git-interceptor"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${srcdir}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

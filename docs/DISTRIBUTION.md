@@ -16,7 +16,8 @@ GitMultiverse is distributed across Windows, macOS, and Linux so developers can 
 | **Debian / Ubuntu** | **`.deb` package** | `sudo dpkg -i gitmultiverse_<ver>_linux_<arch>.deb` | Automatic via GoReleaser (`nfpms`) |
 | **Fedora / RHEL / SUSE** | **`.rpm` package** | `sudo rpm -i gitmultiverse_<ver>_linux_<arch>.rpm` | Automatic via GoReleaser (`nfpms`) |
 | **Alpine Linux** | **`.apk` package** | `apk add --allow-untrusted gitmultiverse_<ver>_linux_<arch>.apk` | Automatic via GoReleaser (`nfpms`) |
-| **Any OS (Go 1.24+)** | **Go Toolchain** | `go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@latest` | Automatic via Go module proxy (`pkg.go.dev`) |
+| **Any OS (Go 1.26+)** | **Go Toolchain** | `go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@main` | Automatic via Go module proxy (`pkg.go.dev`) |
+| **Containers (CI / Dev)** | **GitHub Container Registry** | `docker run --rm ghcr.io/jahidgittu/gitm:latest version` | Automatic via `.github/workflows/publish-docker.yml` |
 | **Windows / Unix Scripts** | **Direct Verified Script** | `irm .../install.ps1 \| iex` or `curl -fsSL .../install.sh \| bash` | Verifies release `checksums.txt` |
 
 ---
@@ -42,11 +43,18 @@ winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse
 
 ### Submit to Microsoft WinGet (`microsoft/winget-pkgs`)
 
-1. Fork [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) on GitHub (or use `wingetcreate`).
+Run the one-command submission helper after signing into GitHub CLI as `JahidGittu` (`gh auth login`):
+
+```powershell
+.\scripts\submit-winget-pr.ps1 -Version 2.5.6
+```
+
+Or manually:
+1. Fork [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) on GitHub.
 2. Copy `packaging/winget/manifests/j/JahidGittu/GitMultiverse/2.5.6/` into `manifests/j/JahidGittu/GitMultiverse/2.5.6/` in your fork.
 3. Open a Pull Request titled `New package: JahidGittu.GitMultiverse version 2.5.6`.
 4. Microsoft's automated validation pipeline verifies the SHA-256 hashes, VirusTotal/SmartScreen scan, and portable command shim (`gitm`), then merges it into the global Windows Package Manager catalog.
-5. For future releases, automate WinGet PRs via [`vedantmgoyal9/winget-releaser`](https://github.com/vedantmgoyal9/winget-releaser) inside `.github/workflows/release.yml`.
+5. After the first PR is merged, add a `WINGET_GITHUB_TOKEN` PAT (with `public_repo` scope) in repository Actions Secrets — `.github/workflows/release.yml` will automatically open Microsoft WinGet update PRs on every future `v*` release.
 
 ---
 
@@ -55,9 +63,9 @@ winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse
 | Channel | Best For | Requirements / Notes |
 | :-- | :-- | :-- |
 | **Microsoft Store (MSIX)** | Non-CLI Windows Desktop Workbench users | Requires a Microsoft Partner Center developer account (one-time fee) + MSIX packaging (`makeappx`) of `GitMultiverse.exe`. Optional until desktop traction grows; **WinGet** already covers Windows native distribution for free. |
-| **Chocolatey** | Windows IT & enterprise teams | Free community package (`choco install gitmultiverse`) wrapping the portable zip + SHA-256 checksum. |
-| **Arch Linux AUR (`gitmultiverse-bin`)** | Arch / Manjaro / EndeavourOS developers | Free `PKGBUILD` pointing directly to `GitMultiverse-Linux-amd64-<ver>.tar.gz` and verifying SHA-256. |
-| **GitHub Container Registry (`ghcr.io`)** | CI pipelines & ephemeral devcontainers | Already configured in `.goreleaser.yml` (`ghcr.io/jahidgittu/gitm:<ver>`); remove `--skip=docker` in `.github/workflows/release.yml` when ready to publish container images. |
+| **Chocolatey** | Windows IT & enterprise teams | Ready-to-pack manifest in [`packaging/chocolatey/`](../packaging/chocolatey/) (`choco pack && choco push`). |
+| **Arch Linux AUR (`gitmultiverse-bin`)** | Arch / Manjaro / EndeavourOS developers | Ready-to-push `PKGBUILD` + `.SRCINFO` in [`packaging/aur/`](../packaging/aur/) (`x86_64` + `aarch64`). |
+| **GitHub Container Registry (`ghcr.io`)** | CI pipelines & ephemeral devcontainers | Automated multi-arch (`linux/amd64`, `linux/arm64`) non-root build via `.github/workflows/publish-docker.yml` (`ghcr.io/jahidgittu/gitm:latest`). |
 | **GitHub Marketplace Action** | Team PR commit-identity enforcement | `action/action.yml` is already in this repository (`JahidGittu/Git-Multiverse/action@main`) and can be listed on GitHub Marketplace. |
 | **Nix / `nixpkgs`** | NixOS & reproducible dev shells | Submit a standard `buildGoModule` derivation pointing to `cmd/gitm`. |
 
