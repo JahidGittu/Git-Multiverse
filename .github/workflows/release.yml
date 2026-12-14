@@ -21,10 +21,22 @@ jobs:
         with:
           go-version-file: "go.mod"
 
+      - name: Determine GoReleaser skip flags
+        id: goreleaser_flags
+        env:
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$TAP_GITHUB_TOKEN" ]; then
+            echo "args=release --clean --skip=docker" >> "$GITHUB_OUTPUT"
+          else
+            echo "TAP_GITHUB_TOKEN not set; skipping automatic homebrew/scoop tap push."
+            echo "args=release --clean --skip=docker,homebrew,scoop" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --clean --skip=docker,homebrew,scoop
+          args: ${{ steps.goreleaser_flags.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}

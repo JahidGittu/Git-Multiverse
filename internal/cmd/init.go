@@ -212,7 +212,11 @@ Examples:
 		applyRepoErgonomicDefaults(absTarget)
 		createdGitignore := seedMinimalGitignore(absTarget)
 
-		hasPAT, hasSSH := ensureAccountAuthInInit(ctx, db, user, selectedAcc, authFlag, yesFlag)
+		hasPAT, hasSSH, authCancelled := ensureAccountAuthInInit(ctx, db, user, selectedAcc, authFlag, yesFlag)
+		if authCancelled {
+			fmt.Println("\n  Cancelled.")
+			return nil
+		}
 
 		res, err := services.SwitchProfile(db, ctx, user.ID, selectedAcc.Name, services.ScopeLocal, absTarget)
 		if err != nil {

@@ -144,6 +144,36 @@ func runAuth(cmd *cobra.Command, provider string) error {
 	clientSecret, _ := cmd.Flags().GetString("client-secret")
 	deviceFlow, _ := cmd.Flags().GetBool("device-flow")
 
+	if token == "" && !deviceFlow && clientID == "" && clientSecret == "" && IsInteractiveTTY() {
+		// Interactive `gitm auth github` / `gitm auth gitlab` with no flags: use the modern guided wizard.
+		db, err := initDB()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+		if err != nil {
+			return err
+		}
+		hostHint := "github.com"
+		if provider == "gitlab" {
+			hostHint = "gitlab.com"
+		}
+		uiBanner("GitMultiverse Sign-In", fmt.Sprintf("Connect your %s account for zero-403 push isolation", provider))
+		acc, err := connectAccountInteractiveCLI(ctx, db, user, hostHint, "")
+		if err != nil {
+			if IsInterrupt(err) {
+				fmt.Println("\n  Cancelled.")
+				return nil
+			}
+			return err
+		}
+		fmt.Println()
+		uiKV("Account", acc.Name)
+		uiKV("Email", acc.Email)
+		return nil
+	}
+
 	if token == "" && deviceFlow {
 		if provider != "github" {
 			return fmt.Errorf("device flow is currently supported for GitHub only")
@@ -204,13 +234,13 @@ func runAuth(cmd *cobra.Command, provider string) error {
 	cfg := config.NewConfig()
 	db, err := config.InitializeDB(cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s", services.RedactSecretsFromText(err.Error(), token, clientSecret))
 	}
 
 	userRepo := repository.NewUserRepository(db)
 	user, err := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 	if err != nil {
-		return err
+		return fmt.Errorf("%s", services.RedactSecretsFromText(err.Error(), token, clientSecret))
 	}
 
 	fmt.Printf("Importing from %s...\n", provider)
@@ -226,7 +256,7 @@ func runAuth(cmd *cobra.Command, provider string) error {
 	}
 
 	if err != nil {
-		return err
+		return fmt.Errorf("%s", services.RedactSecretsFromText(err.Error(), token, clientSecret))
 	}
 
 	fmt.Println()

@@ -186,9 +186,10 @@ Examples:
 				}
 
 				// Interactive self-healing auth recovery on 403/401/private-404:
-				// Show clear error FIRST, then let the user sign in or switch accounts inline and retry push immediately.
-				if isAuthOrPermissionPushError(errText) && IsInteractiveTTY() && !yesFlag && !services.IsNonInteractiveEnv() {
-					if recovered, recErr := recoverPushAuthInteractive(ctx, db, user, gitArgs); recErr == nil && recovered {
+				// Show clear error FIRST, distinguish real 401/403 from possible repo-not-found typos,
+				// and guarantee zero config mutations if the user cancels.
+				if failKind := classifyPushAuthFailure(errText); failKind != pushAuthNone && IsInteractiveTTY() && !yesFlag && !services.IsNonInteractiveEnv() {
+					if recovered, recErr := recoverPushAuthInteractive(ctx, db, user, gitArgs, failKind); recErr == nil && recovered {
 						return nil
 					}
 				}
@@ -198,15 +199,23 @@ Examples:
 	},
 }
 
-// isAuthOrPermissionPushError reports whether git push stderr indicates an authentication,
-// wrong-account 403, or wrong-account private-repo 404 failure eligible for inline sign-in recovery.
-func isAuthOrPermissionPushError(stderr string) bool {
+type pushAuthFailureKind int
+
+const (
+	pushAuthNone pushAuthFailureKind = iota
+	pushAuthDenied
+	pushAuthRepoNotFound
+)
+
+// classifyPushAuthFailure distinguishes definitive 401/403/SSH auth failures from ambiguous
+// "Repository not found" (which may be a misspelled/nonexistent remote URL OR a private repo
+// owned by another account), while never misclassifying GH013/GH001/non-fast-forward errors.
+func classifyPushAuthFailure(stderr string) pushAuthFailureKind {
 	low := strings.ToLower(stderr)
-	// Never misclassify GitHub Push Protection (GH013) or large-file blocks (GH001) as auth failures.
 	if strings.Contains(low, "gh013") || strings.Contains(low, "gh001") || strings.Contains(low, "push protection") {
-		return false
+		return pushAuthNone
 	}
-	authSignals := []string{
+	deniedSignals := []string{
 		"returned error: 403",
 		"http 403",
 		"denied to ",
@@ -217,25 +226,43 @@ func isAuthOrPermissionPushError(stderr string) bool {
 		"invalid username or token",
 		"invalid username or password",
 		"could not read username",
-		"repository not found",
-		"could not read from remote repository",
 		"no stored credential",
 	}
-	for _, sig := range authSignals {
+	for _, sig := range deniedSignals {
 		if strings.Contains(low, sig) {
-			return true
+			return pushAuthDenied
 		}
 	}
-	return false
+	notFoundSignals := []string{
+		"repository not found",
+		"could not read from remote repository",
+	}
+	for _, sig := range notFoundSignals {
+		if strings.Contains(low, sig) {
+			return pushAuthRepoNotFound
+		}
+	}
+	return pushAuthNone
+}
+
+// redactPushArgsForDisplay sanitizes any URL credentials inside git push arguments before printing.
+func redactPushArgsForDisplay(args []string) string {
+	safe := make([]string, len(args))
+	for i, a := range args {
+		safe[i] = services.RedactURLCredentials(a)
+	}
+	return strings.Join(safe, " ")
 }
 
 // recoverPushAuthInteractive offers an inline gh-style auth fix (sign in new account, switch
-// existing account, or update token), permanently binds the repo, and retries git push once.
-func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.User, gitArgs []string) (bool, error) {
+// existing account, or update token), permanently binds the repo only after auth succeeds, and retries git push once.
+func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.User, gitArgs []string, failKind pushAuthFailureKind) (bool, error) {
 	remoteHost := "github.com"
 	remoteOwner := ""
+	remoteRaw := ""
 	if out, rErr := pkgGit.SafeReadOnly(".", "remote", "get-url", "origin").Output(); rErr == nil {
 		if raw := strings.TrimSpace(string(out)); raw != "" {
+			remoteRaw = services.RedactURLCredentials(raw)
 			parsed := pkgGit.ParseURL(raw)
 			if parsed.Host != "" {
 				remoteHost = parsed.Host
@@ -260,6 +287,20 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 		label string
 	}
 	var choices []recoveryChoice
+
+	if failKind == pushAuthRepoNotFound {
+		fmt.Println()
+		uiWarn(uiBold("Repository not found — check whether the remote URL is misspelled or belongs to another account:"))
+		if remoteRaw != "" {
+			uiKV("Remote URL", remoteRaw)
+		}
+		uiKV("Note", "GitHub/GitLab return 'Repository not found' both for nonexistent URLs and for private repos under a different account.")
+		choices = append(choices, recoveryChoice{
+			id:    "cancel",
+			label: "Cancel and check remote URL / create repository first (no config changes)",
+		})
+	}
+
 	if remoteOwner != "" && !ownerAlreadySaved {
 		choices = append(choices, recoveryChoice{
 			id:    "signin-new",
@@ -284,10 +325,12 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 			label: "Update / re-authenticate token for an existing account & retry push",
 		})
 	}
-	choices = append(choices, recoveryChoice{
-		id:    "cancel",
-		label: "Cancel (keep error and exit)",
-	})
+	if failKind != pushAuthRepoNotFound {
+		choices = append(choices, recoveryChoice{
+			id:    "cancel",
+			label: "Cancel (keep error and exit without changing config)",
+		})
+	}
 
 	labels := make([]string, len(choices))
 	for i, c := range choices {
@@ -298,8 +341,12 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 	if remoteOwner != "" {
 		targetDesc = remoteHost + "/" + remoteOwner
 	}
+	promptTitle := fmt.Sprintf("Fix authentication for %s and retry push now?", targetDesc)
+	if failKind == pushAuthRepoNotFound {
+		promptTitle = fmt.Sprintf("How would you like to proceed for %s?", targetDesc)
+	}
 	fmt.Println()
-	sel, err := SelectOption(fmt.Sprintf("Fix authentication for %s and retry push now?", targetDesc), labels, 0)
+	sel, err := SelectOption(promptTitle, labels, 0)
 	if err != nil {
 		return false, err
 	}
@@ -363,7 +410,7 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 				return false, tErr
 			}
 			if err := services.StorePAT(db, ctx, user.ID, acc.ID, acc.Provider, acc.Username, tok, "pat"); err != nil {
-				return false, err
+				return false, fmt.Errorf("%s", services.RedactSecretsFromText(err.Error(), tok))
 			}
 			uiSuccess(fmt.Sprintf("Updated encrypted token for %s.", uiBold(acc.Name)))
 			targetAcc = acc
@@ -374,15 +421,19 @@ func recoverPushAuthInteractive(ctx context.Context, db *gorm.DB, user *models.U
 		return false, nil
 	}
 
-	// Ensure chosen account has push auth ready before retrying
-	ensureAccountAuthInInit(ctx, db, user, targetAcc, "", false)
+	// Ensure chosen account has push auth ready; if user hits Ctrl+C, abort BEFORE touching .git/config!
+	_, _, cancelled := ensureAccountAuthInInit(ctx, db, user, targetAcc, "", false)
+	if cancelled {
+		fmt.Println("\n  Cancelled. Repository configuration left untouched.")
+		return false, nil
+	}
 
 	// Permanently bind this repository to targetAcc so the error never recurs on future pushes.
 	if _, swErr := services.SwitchProfile(db, ctx, user.ID, targetAcc.Name, services.ScopeLocal, "."); swErr != nil {
 		return false, fmt.Errorf("failed to bind '%s' to this repository: %w", targetAcc.Name, swErr)
 	}
 	uiSuccess(fmt.Sprintf("Bound this repository permanently to %s <%s>.", uiBold(targetAcc.Name), targetAcc.Email))
-	uiInfo("Retrying 'git " + strings.Join(gitArgs, " ") + "'...")
+	uiInfo("Retrying 'git " + redactPushArgsForDisplay(gitArgs) + "'...")
 
 	retryCmd := exec.Command("git", gitArgs...)
 	retryCmd.Stdin = os.Stdin

@@ -46,6 +46,11 @@ gitm checkpoint restore
 All channels below are built and published directly by GitHub Actions releases with SHA-256 `checksums.txt`.
 
 ### Windows
+- **Scoop (CLI — fastest):**
+  ```powershell
+  scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket
+  scoop install gitmultiverse
+  ```
 - **Desktop Installer + CLI (`gitm`):** Download `GitMultiverse-Windows-amd64-<version>.exe` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 - **PowerShell One-Liner:**
   ```powershell
@@ -54,6 +59,10 @@ All channels below are built and published directly by GitHub Actions releases w
 - **CLI-only archive:** Download `GitMultiverse-Windows-amd64-<version>.zip` (or `arm64`) from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest) and extract `gitm.exe`.
 
 ### macOS & Linux
+- **Homebrew (CLI — fastest):**
+  ```bash
+  brew install JahidGittu/tap/gitmultiverse
+  ```
 - **CLI Archive (`amd64` / `arm64`):** Download `GitMultiverse-macOS-<arch>-<version>.tar.gz` or `GitMultiverse-Linux-<arch>-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest), verify against `checksums.txt`, and place `gitm` on your `PATH`.
 - **Desktop App:** Download `GitMultiverse-Desktop-<OS>-<arch>-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 

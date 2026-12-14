@@ -389,23 +389,70 @@ func CheckTokenHealth(provider, token string) TokenHealthResult {
 	return TokenHealthResult{Valid: false, ExpiresAt: exp, Scopes: scopes, Message: fmt.Sprintf("Server rejected token (HTTP %d)", resp.StatusCode)}
 }
 
+// RedactSecretsFromText replaces any occurrence of provided secrets and embedded URL credentials
+// inside text so tokens/PATs can never leak into terminal logs or error messages.
+func RedactSecretsFromText(text string, secrets ...string) string {
+	out := RedactURLCredentials(text)
+	for _, sec := range secrets {
+		s := strings.TrimSpace(sec)
+		if len(s) >= 6 {
+			out = strings.ReplaceAll(out, s, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+// RedactURLCredentials strips user:pass@ or token@ embedded inside http(s):// URLs.
+func RedactURLCredentials(text string) string {
+	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
+		return text
+	}
+	var b strings.Builder
+	rem := text
+	for {
+		idx := strings.Index(rem, "://")
+		if idx < 0 {
+			b.WriteString(rem)
+			break
+		}
+		b.WriteString(rem[:idx+3])
+		rem = rem[idx+3:]
+		// Find end of authority (first '/', ' ', '\t', '\n', '\r', '\'', '"')
+		authEnd := strings.IndexAny(rem, "/ \t\r\n'\"")
+		authority := rem
+		rest := ""
+		if authEnd >= 0 {
+			authority = rem[:authEnd]
+			rest = rem[authEnd:]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			b.WriteString("[REDACTED]@")
+			b.WriteString(authority[at+1:])
+		} else {
+			b.WriteString(authority)
+		}
+		rem = rest
+	}
+	return b.String()
+}
+
 func githubGet[T any](token, url string) (*T, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, RedactSecretsFromText(strings.TrimSpace(string(body)), token))
 	}
 
 	var result T
@@ -443,19 +490,19 @@ func githubGetList[T any](token, url string) ([]T, error) {
 func gitlabGet[T any](token, url string) (*T, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, RedactSecretsFromText(strings.TrimSpace(string(body)), token))
 	}
 
 	var result T

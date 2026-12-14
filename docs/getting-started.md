@@ -11,15 +11,14 @@ go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@latest
 ### Option 2: Homebrew (macOS / Linux)
 
 ```bash
-brew tap JahidGittu/tap
-brew install gitm
+brew install JahidGittu/tap/gitmultiverse
 ```
 
 ### Option 3: Scoop (Windows)
 
 ```powershell
 scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket
-scoop install gitm
+scoop install gitmultiverse
 ```
 
 ### Option 4: Download Binary

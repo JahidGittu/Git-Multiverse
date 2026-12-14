@@ -2,6 +2,21 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.5.4] - 2026-12-14
+
+### Added
+- **Modern Interactive CLI (`gh` / `create-next-app` workflow):**
+  - `gitm auth login`: Unified interactive sign-in wizard supporting 1-click Browser login (via GitHub CLI `gh` when installed), guided Personal Access Token setup with pre-filled browser link (works cleanly without `gh`), GitHub Device Flow, local identity import, and manual profile creation.
+  - `gitm auth status`: Read-only authentication overview (zero disk writes on empty HOME) showing every account's HTTPS token and SSH key readiness.
+  - Inline `+ Sign in / Add a new GitHub or GitLab account` option directly inside `gitm init` and `gitm use` account pickers.
+  - Self-healing `gitm push` recovery: clearly separates definitive `401`/`403`/SSH auth failures from ambiguous `Repository not found` (possible URL typo vs private repo under another account), lets you sign in / switch / refresh inline, binds the repo permanently only after auth succeeds, and retries push automatically.
+- **Package Manager Distribution:** Enabled automatic Homebrew (`JahidGittu/homebrew-tap`) and Scoop (`JahidGittu/scoop-bucket`) manifest publishing and updated manifests to `v2.5.4`.
+
+### Hardened (Release Readiness Audit)
+- **Cancel Safety:** Cancelling (`Ctrl+C` or `Cancel`) during `gitm init`, `gitm use`, `gitm auth login`, `gitm credential`, or `gitm push` recovery leaves prior `.git/config` and account state untouched.
+- **Zero Token Leaks:** Added `RedactSecretsFromText` & `RedactURLCredentials` across GitHub/GitLab API error handlers, CLI auth flows, and `gitm push` retry output so raw PATs or embedded URL credentials never appear in terminal logs.
+- **Cross-OS Clean Output:** Zero raw ANSI escape sequences when `NO_COLOR=1` or running in non-TTY / CI environments.
+
 ## [2.5.3] - 2026-12-14
 
 ### Fixed

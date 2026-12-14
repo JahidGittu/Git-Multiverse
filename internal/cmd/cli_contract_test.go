@@ -372,61 +372,123 @@ func TestP1_5_WhoamiAndStatusWarmLatency(t *testing.T) {
 	t.Logf("CLI latency: cold whoami=%v, warm whoami=%v, warm status=%v", coldWhoami, warmWhoami, warmStatus)
 }
 
-// TestModernCLI_AuthStatusLoginAndPushRecoveryDetection verifies the modern gh/create-next-app CLI flows:
-// read-only `auth status`, non-interactive `auth login` safety, push auth-error classification, and safe browser URL checks.
+// TestModernCLI_AuthStatusLoginAndPushRecoveryDetection verifies all 5 Release Readiness Audit checks:
+// A) No-gh fallback works cleanly, B) 401/403 vs Repository-not-found separation, C) Cancel/error preserves .git/config,
+// D) Cross-OS NO_COLOR/non-TTY clean output, E) Zero PAT/secret leaks in stdout/stderr/errors.
 func TestModernCLI_AuthStatusLoginAndPushRecoveryDetection(t *testing.T) {
-	// 1. Push auth/permission error classifier accuracy
-	positives := []string{
+	// Check A: Sign-in method ordering with and without `gh` CLI
+	withoutGH := buildSignInMethodOptions("github.com", false)
+	if len(withoutGH) == 0 || withoutGH[0].id != "pat" {
+		t.Fatalf("without gh CLI, expected guided PAT option first, got %+v", withoutGH)
+	}
+	for _, m := range withoutGH {
+		if m.id == "gh-web" {
+			t.Fatalf("gh-web must NOT be offered when gh CLI is unavailable")
+		}
+	}
+	withGH := buildSignInMethodOptions("github.com", true)
+	if len(withGH) < 2 || withGH[0].id != "gh-web" || withGH[1].id != "pat" {
+		t.Fatalf("with gh CLI on github.com, expected gh-web then pat, got %+v", withGH)
+	}
+	gitlabWithGH := buildSignInMethodOptions("gitlab.com", true)
+	if len(gitlabWithGH) == 0 || gitlabWithGH[0].id != "pat" {
+		t.Fatalf("on gitlab.com, expected guided PAT first even when gh is installed, got %+v", gitlabWithGH)
+	}
+
+	// Check B: Distinct classification of definitive 401/403 vs ambiguous Repository-not-found vs non-auth errors
+	deniedSamples := []string{
 		"remote: Permission to client/repo.git denied to personal.\nfatal: unable to access 'https://github.com/client/repo.git/': The requested URL returned error: 403",
 		"fatal: Authentication failed for 'https://github.com/org/private.git/'",
-		"remote: Repository not found.\nfatal: repository 'https://github.com/newclient/secret.git/' not found",
 		"git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
 		"fatal: could not read Username for 'https://github.com': terminal prompts disabled",
 	}
-	for _, s := range positives {
-		if !isAuthOrPermissionPushError(s) {
-			t.Errorf("expected auth error classifier to match: %q", s)
+	for _, s := range deniedSamples {
+		if got := classifyPushAuthFailure(s); got != pushAuthDenied {
+			t.Errorf("expected pushAuthDenied for %q, got %v", s, got)
 		}
 	}
-	negatives := []string{
+	notFoundSamples := []string{
+		"remote: Repository not found.\nfatal: repository 'https://github.com/newclient/typo-repo.git/' not found",
+		"fatal: Could not read from remote repository.\nPlease make sure you have the correct access rights",
+	}
+	for _, s := range notFoundSamples {
+		if got := classifyPushAuthFailure(s); got != pushAuthRepoNotFound {
+			t.Errorf("expected pushAuthRepoNotFound for %q, got %v", s, got)
+		}
+	}
+	nonAuthSamples := []string{
 		"! [rejected] main -> main (non-fast-forward)\nhint: Updates were rejected because the remote contains work that you do not have locally.",
 		"remote: error: GH013: Repository rule violations found for refs/heads/main.\n- GITHUB PUSH PROTECTION",
 		"remote: error: GH001: Large files detected. File exceeds GitHub's file size limit of 100.00 MB",
 	}
-	for _, s := range negatives {
-		if isAuthOrPermissionPushError(s) {
-			t.Errorf("expected auth error classifier NOT to match non-auth error: %q", s)
+	for _, s := range nonAuthSamples {
+		if got := classifyPushAuthFailure(s); got != pushAuthNone {
+			t.Errorf("expected pushAuthNone for %q, got %v", s, got)
 		}
 	}
 
-	// 2. OpenBrowserURL strictly rejects non-HTTP(S) schemes
+	// Check E: Zero PAT/secret exposure in error strings & retry command display
+	fakeTok := "tok_" + strings.Repeat("Z9", 18)
+	redactedErr := services.RedactSecretsFromText("API error 401: bad token "+fakeTok+" on https://user:"+fakeTok+"@github.com/org/repo.git", fakeTok)
+	if strings.Contains(redactedErr, fakeTok) {
+		t.Fatalf("RedactSecretsFromText leaked raw token: %q", redactedErr)
+	}
+	redactedArgs := redactPushArgsForDisplay([]string{"push", "https://user:" + fakeTok + "@github.com/org/repo.git", "main"})
+	if strings.Contains(redactedArgs, fakeTok) || !strings.Contains(redactedArgs, "[REDACTED]@github.com/org/repo.git") {
+		t.Fatalf("redactPushArgsForDisplay failed to scrub embedded URL token: %q", redactedArgs)
+	}
+
+	// OpenBrowserURL strictly rejects non-HTTP(S) schemes
 	for _, badURL := range []string{"file:///etc/passwd", "javascript:alert(1)", "cmd://calc", ""} {
 		if err := services.OpenBrowserURL(badURL); err == nil {
 			t.Errorf("expected OpenBrowserURL(%q) to reject unsafe scheme", badURL)
 		}
 	}
 
-	// 3. CLI `gitm auth status` & non-interactive `gitm auth login`
+	// Checks C, D, E end-to-end against compiled CLI binary
 	bin := buildTestGitmBinary(t)
 	home := t.TempDir()
-	work := t.TempDir()
+	repo := filepath.Join(home, "audit-repo")
+	_ = os.MkdirAll(repo, 0755)
+	runGit(t, repo, home, "init")
+	runGit(t, repo, home, "config", "user.name", "Original Dev")
+	runGit(t, repo, home, "config", "user.email", "original@corp.dev")
 
-	outEmpty, errEmpty, codeEmpty := runCLI(t, bin, work, home, nil, "auth", "status")
+	// Read-only `auth status` on empty HOME + zero ANSI escape codes in non-TTY / NO_COLOR
+	outEmpty, errEmpty, codeEmpty := runCLI(t, bin, repo, home, []string{"NO_COLOR=1"}, "auth", "status")
 	if codeEmpty != 0 || !strings.Contains(outEmpty, "No accounts configured") {
 		t.Fatalf("expected clean empty auth status (exit 0), got code=%d out=%q err=%q", codeEmpty, outEmpty, errEmpty)
 	}
+	if strings.Contains(outEmpty, "\x1b[") || strings.Contains(errEmpty, "\x1b[") {
+		t.Fatalf("non-TTY / NO_COLOR output must not contain raw ANSI escapes: %q", outEmpty)
+	}
 
-	_, errLogin, codeLogin := runCLI(t, bin, work, home, nil, "auth", "login")
+	// Non-interactive `auth login` and `use` fail cleanly WITHOUT altering repo .git/config
+	_, errLogin, codeLogin := runCLI(t, bin, repo, home, nil, "auth", "login")
 	if codeLogin == 0 || !strings.Contains(errLogin, "requires a TTY") || strings.Contains(errLogin, "Incorrect function") {
 		t.Fatalf("expected non-interactive auth login to fail cleanly with TTY hint, got code=%d err=%q", codeLogin, errLogin)
 	}
+	_, _, codeUse := runCLI(t, bin, repo, home, nil, "use")
+	if codeUse == 0 {
+		t.Fatalf("expected non-interactive gitm use without arg to exit non-zero")
+	}
+	if gotName := runGit(t, repo, home, "config", "--local", "user.name"); gotName != "Original Dev" {
+		t.Fatalf("cancelled/failed login/use mutated user.name: got %q, want 'Original Dev'", gotName)
+	}
+	if gotEmail := runGit(t, repo, home, "config", "--local", "user.email"); gotEmail != "original@corp.dev" {
+		t.Fatalf("cancelled/failed login/use mutated user.email: got %q, want 'original@corp.dev'", gotEmail)
+	}
 
-	_, errAdd, codeAdd := runCLI(t, bin, work, home, nil, "account", "add", "--name", "client-x", "--email", "dev@clientx.dev", "--username", "clientxdev", "--provider", "github")
+	// Verify `auth status` displays populated account cleanly without ANSI escapes
+	_, errAdd, codeAdd := runCLI(t, bin, repo, home, nil, "account", "add", "--name", "client-x", "--email", "dev@clientx.dev", "--username", "clientxdev", "--provider", "github")
 	if codeAdd != 0 {
 		t.Fatalf("account add failed (%d): %s", codeAdd, errAdd)
 	}
-	outPop, errPop, codePop := runCLI(t, bin, work, home, nil, "auth", "status")
+	outPop, errPop, codePop := runCLI(t, bin, repo, home, []string{"NO_COLOR=1"}, "auth", "status")
 	if codePop != 0 || !strings.Contains(outPop, "client-x") || !strings.Contains(outPop, "dev@clientx.dev") {
 		t.Fatalf("expected auth status to list client-x, got code=%d out=%q err=%q", codePop, outPop, errPop)
+	}
+	if strings.Contains(outPop, "\x1b[") {
+		t.Fatalf("non-TTY auth status leaked ANSI escapes: %q", outPop)
 	}
 }
