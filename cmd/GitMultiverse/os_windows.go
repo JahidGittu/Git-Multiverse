@@ -158,8 +158,8 @@ func platformCreateShortcuts(targetPath string) {
 		}
 		shortcutPath := filepath.Join(dir, "GitMultiverse.lnk")
 		esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
-		psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
-			esc(shortcutPath), esc(targetPath), esc(filepath.Dir(targetPath)))
+		psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.IconLocation='%s,0';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
+			esc(shortcutPath), esc(targetPath), esc(targetPath), esc(filepath.Dir(targetPath)))
 		encoded := encodePowerShellUTF16(psScript)
 		_ = appRunNoWindow(psExe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
 	}
@@ -169,6 +169,56 @@ func platformFinalizeInstall(targetDir, binDir, appPath, version string) {
 	_ = installer.WriteInstallMarker(targetDir, version)
 	installer.CleanupStaleGitShim(binDir)
 	installer.RegisterAddRemovePrograms(targetDir, appPath, version)
+	platformNotifyShellIcons()
+}
+
+func platformNotifyShellIcons() {
+	const (
+		shcneAssocChanged = 0x08000000
+		shcnfIdList       = 0x0000
+	)
+	shell32 := syscall.NewLazyDLL("shell32.dll")
+	shChangeNotify := shell32.NewProc("SHChangeNotify")
+	_, _, _ = shChangeNotify.Call(shcneAssocChanged, shcnfIdList, 0, 0)
+}
+
+// platformApplyWindowIcon explicitly binds both ICON_SMALL (16px) and ICON_BIG (48px)
+// from embedded RT_GROUP_ICON ID=3 (Wails AppIconID) onto the live HWND so Windows
+// Taskbar, Alt-Tab, and window chrome always display the crisp embedded brand icon.
+func platformApplyWindowIcon(title string) {
+	const (
+		appIconResourceID = 3
+		imageIcon         = 1
+		wmSetIcon         = 0x0080
+		iconSmall         = 0
+		iconBig           = 1
+		lrShared          = 0x00008000
+	)
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	user32 := syscall.NewLazyDLL("user32.dll")
+	getModuleHandle := kernel32.NewProc("GetModuleHandleW")
+	findWindow := user32.NewProc("FindWindowW")
+	loadImage := user32.NewProc("LoadImageW")
+	sendMessage := user32.NewProc("SendMessageW")
+
+	tPtr, err := syscall.UTF16PtrFromString(title)
+	if err != nil {
+		return
+	}
+	hwnd, _, _ := findWindow.Call(0, uintptr(unsafe.Pointer(tPtr)))
+	if hwnd == 0 {
+		return
+	}
+	hInst, _, _ := getModuleHandle.Call(0)
+	if hInst == 0 {
+		return
+	}
+	if hSmall, _, _ := loadImage.Call(hInst, appIconResourceID, imageIcon, 16, 16, lrShared); hSmall != 0 {
+		_, _, _ = sendMessage.Call(hwnd, wmSetIcon, iconSmall, hSmall)
+	}
+	if hBig, _, _ := loadImage.Call(hInst, appIconResourceID, imageIcon, 48, 48, lrShared); hBig != 0 {
+		_, _, _ = sendMessage.Call(hwnd, wmSetIcon, iconBig, hBig)
+	}
 }
 
 func appRunNoWindow(name string, args ...string) error {

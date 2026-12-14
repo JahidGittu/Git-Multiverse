@@ -31,7 +31,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "2.5.9"
+var appVersion = "2.5.10"
 
 var (
 	db  *gorm.DB
@@ -232,6 +232,7 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 		},
 		OnStartup: app.startup,
 		OnDomReady: func(ctx context.Context) {
+			platformApplyWindowIcon(title)
 			if runtime.GOOS == "windows" && wailsRuntime.WindowIsMaximised(ctx) {
 				wailsRuntime.WindowExecJS(ctx, `if(window.wails&&window.wails.flags){window.wails.flags.enableResize=false;window.wails.flags.resizeEdge=undefined;}if(document.documentElement.style.cursor.includes('resize')){document.documentElement.style.cursor='';}`)
 			}

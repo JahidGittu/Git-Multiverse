@@ -300,8 +300,59 @@ func writePNG(path string, img image.Image) error {
 	return f.Close()
 }
 
+// encodeBMPDIB writes a standard Microsoft Windows 32-bit BGRA ICO bitmap entry
+// (40-byte BITMAPINFOHEADER with biHeight = 2*size + bottom-up BGRA XOR pixels +
+// 4-byte-aligned 1bpp AND mask). Required for 16..128px layers so Windows Explorer,
+// LoadIconW, LoadImageW, and Taskbar render every size natively without fallback.
+func encodeBMPDIB(img *image.NRGBA) []byte {
+	w := img.Bounds().Dx()
+	h := img.Bounds().Dy()
+	andRowBytes := ((w + 31) / 32) * 4
+	xorBytes := w * h * 4
+	andBytes := andRowBytes * h
+
+	var buf bytes.Buffer
+	buf.Grow(40 + xorBytes + andBytes)
+	// BITMAPINFOHEADER (40 bytes)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(40))               // biSize
+	_ = binary.Write(&buf, binary.LittleEndian, int32(w))                 // biWidth
+	_ = binary.Write(&buf, binary.LittleEndian, int32(h*2))               // biHeight (XOR + AND)
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))                // biPlanes
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(32))               // biBitCount (32-bit BGRA)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))                // biCompression (BI_RGB)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(xorBytes+andBytes)) // biSizeImage
+	_ = binary.Write(&buf, binary.LittleEndian, int32(0))                 // biXPelsPerMeter
+	_ = binary.Write(&buf, binary.LittleEndian, int32(0))                 // biYPelsPerMeter
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))                // biClrUsed
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))                // biClrImportant
+
+	// Bottom-up 32-bit BGRA XOR mask
+	for y := h - 1; y >= 0; y-- {
+		for x := 0; x < w; x++ {
+			c := img.NRGBAAt(x, y)
+			buf.WriteByte(c.B)
+			buf.WriteByte(c.G)
+			buf.WriteByte(c.R)
+			buf.WriteByte(c.A)
+		}
+	}
+
+	// Bottom-up 1bpp AND mask (1 = transparent pixel where A == 0, 0 = opaque)
+	andRow := make([]byte, andRowBytes)
+	for y := h - 1; y >= 0; y-- {
+		clear(andRow)
+		for x := 0; x < w; x++ {
+			if img.NRGBAAt(x, y).A == 0 {
+				andRow[x/8] |= 1 << (7 - uint(x%8))
+			}
+		}
+		buf.Write(andRow)
+	}
+	return buf.Bytes()
+}
+
 func generateICO(path string, sizes []int) error {
-	pngData := make([][]byte, len(sizes))
+	entries := make([][]byte, len(sizes))
 	for i, size := range sizes {
 		boost := 1.0
 		ss := 4
@@ -322,11 +373,15 @@ func generateICO(path string, sizes []int) error {
 			ss = 3
 		}
 		img := renderBrandIcon(size, boost, ss)
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			return err
+		if size >= 256 {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, img); err != nil {
+				return err
+			}
+			entries[i] = buf.Bytes()
+		} else {
+			entries[i] = encodeBMPDIB(img)
 		}
-		pngData[i] = buf.Bytes()
 	}
 
 	var out bytes.Buffer
@@ -343,15 +398,15 @@ func generateICO(path string, sizes []int) error {
 		}
 		_ = binary.Write(&out, binary.LittleEndian, w)
 		_ = binary.Write(&out, binary.LittleEndian, h)
-		_ = binary.Write(&out, binary.LittleEndian, uint8(0))               // palette
-		_ = binary.Write(&out, binary.LittleEndian, uint8(0))               // reserved
-		_ = binary.Write(&out, binary.LittleEndian, uint16(1))              // color planes
-		_ = binary.Write(&out, binary.LittleEndian, uint16(32))             // bits per pixel
-		_ = binary.Write(&out, binary.LittleEndian, uint32(len(pngData[i]))) // bytes
-		_ = binary.Write(&out, binary.LittleEndian, offset)                 // offset
-		offset += uint32(len(pngData[i]))
+		_ = binary.Write(&out, binary.LittleEndian, uint8(0))                // palette
+		_ = binary.Write(&out, binary.LittleEndian, uint8(0))                // reserved
+		_ = binary.Write(&out, binary.LittleEndian, uint16(1))               // color planes
+		_ = binary.Write(&out, binary.LittleEndian, uint16(32))              // bits per pixel
+		_ = binary.Write(&out, binary.LittleEndian, uint32(len(entries[i]))) // bytes
+		_ = binary.Write(&out, binary.LittleEndian, offset)                  // offset
+		offset += uint32(len(entries[i]))
 	}
-	for _, data := range pngData {
+	for _, data := range entries {
 		out.Write(data)
 	}
 	return os.WriteFile(path, out.Bytes(), 0o644)

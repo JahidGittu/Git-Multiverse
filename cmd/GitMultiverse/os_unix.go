@@ -71,6 +71,7 @@ func platformPerformUninstallWithOptions(keepVault bool, onProgress func(step, t
 			_ = os.WriteFile(rcPath, []byte(strings.Join(kept, "\n")), 0644)
 		}
 		_ = os.Remove(filepath.Join(home, ".local", "share", "applications", "gitmultiverse.desktop"))
+		_ = os.Remove(filepath.Join(home, ".local", "share", "icons", "hicolor", "256x256", "apps", "gitmultiverse.png"))
 	}
 
 	report(3, 85, "Removing application install directory...")
@@ -186,24 +187,37 @@ func platformCreateShortcuts(targetPath string) {
 	}
 	appsDir := filepath.Join(home, ".local", "share", "applications")
 	_ = os.MkdirAll(appsDir, 0755)
+	iconName := "gitmultiverse"
+	if len(appIconPNG) > 0 {
+		iconDir := filepath.Join(home, ".local", "share", "icons", "hicolor", "256x256", "apps")
+		if mkErr := os.MkdirAll(iconDir, 0755); mkErr == nil {
+			iconFile := filepath.Join(iconDir, "gitmultiverse.png")
+			if wErr := os.WriteFile(iconFile, appIconPNG, 0644); wErr == nil {
+				iconName = iconFile
+			}
+		}
+	}
 	quotedExec := strings.ReplaceAll(strings.ReplaceAll(targetPath, `\`, `\\`), `"`, `\"`)
 	desktopEntry := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=GitMultiverse
 Comment=Multi-Account Git Identity & Transport Manager
 Exec="%s"
+Icon=%s
 Terminal=false
 Categories=Development;RevisionControl;
-`, quotedExec)
+`, quotedExec, iconName)
 	_ = os.WriteFile(filepath.Join(appsDir, "gitmultiverse.desktop"), []byte(desktopEntry), 0644)
 }
 
 func platformBroadcastEnvChange() {}
 
+func platformApplyWindowIcon(_ string) {}
+
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "2.5.8"
+			version = "2.5.10"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}

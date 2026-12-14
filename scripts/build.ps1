@@ -1,6 +1,6 @@
 # GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Interceptor)
 $ErrorActionPreference = "Stop"
-$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.9" }
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.10" }
 $GitCommit = (git rev-parse --short HEAD 2>$null)
 if (-not $GitCommit) { $GitCommit = "dev" }
 $BuildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -37,19 +37,22 @@ if ($LASTEXITCODE -ne 0) { Write-Error "Build failed for git-interceptor.exe"; e
 Copy-Item "bin/gitm.exe" "cmd/GitMultiverse/bin/gitm.exe" -Force
 Copy-Item "bin/git-interceptor.exe" "cmd/GitMultiverse/bin/git-interceptor.exe" -Force
 
-# 5. Generate Resources (Icon and asInvoker Manifest)
-Write-Host "Generating Windows resources (icon & manifest)..." -ForegroundColor Yellow
+# 5. Generate Resources (Icon ID=3 for Wails v2 + Explorer, Version Info, and asInvoker Manifest)
+Write-Host "Generating Windows resources (icon ID=3, version info & manifest)..." -ForegroundColor Yellow
 & "$PSScriptRoot/ensure-icon.ps1"
-if (-not (Get-Command rsrc -ErrorAction SilentlyContinue)) {
-    $env:Path = "$env:USERPROFILE\go\bin;$env:Path"
+$windresCmd = Get-Command windres -ErrorAction SilentlyContinue
+if (-not $windresCmd -and (Test-Path "C:\MinGW\bin\windres.exe")) {
+    $windresCmd = "C:\MinGW\bin\windres.exe"
 }
-if ((Test-Path "cmd/GitMultiverse/icon.ico") -and (Test-Path "cmd/GitMultiverse/manifest.xml") -and (Get-Command rsrc -ErrorAction SilentlyContinue)) {
+if ($windresCmd -and (Test-Path "cmd/GitMultiverse/GitMultiverse.rc") -and (Test-Path "cmd/GitMultiverse/icon.ico")) {
     Push-Location "cmd/GitMultiverse"
     if (Test-Path "rsrc.syso") { Remove-Item -Force "rsrc.syso" }
-    rsrc -arch amd64 -manifest manifest.xml -ico icon.ico -o rsrc_windows_amd64.syso
-    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "rsrc failed"; exit $LASTEXITCODE }
+    & $windresCmd -F pe-x86-64 -i GitMultiverse.rc -o rsrc_windows_amd64.syso
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "windres failed"; exit $LASTEXITCODE }
     Pop-Location
-    Write-Host "Resources embedded (icon + asInvoker manifest)" -ForegroundColor Green
+    Write-Host "Resources embedded via windres (RT_GROUP_ICON ID=3 + VersionInfo + Manifest)" -ForegroundColor Green
+} elseif (Test-Path "cmd/GitMultiverse/rsrc_windows_amd64.syso") {
+    Write-Host "Using pre-built cmd/GitMultiverse/rsrc_windows_amd64.syso (windres not installed)" -ForegroundColor Green
 }
 
 # 6. Build Wails v2 Workbench executable

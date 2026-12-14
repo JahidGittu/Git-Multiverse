@@ -980,8 +980,8 @@ func createShortcut(shortcutPath, targetPath string, args ...string) {
 		argStr = " " + strings.Join(args, " ")
 	}
 	esc := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
-	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.Arguments='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
-		esc(shortcutPath), esc(targetPath), esc(argStr), esc(filepath.Dir(targetPath)))
+	psScript := fmt.Sprintf(`$W=New-Object -ComObject WScript.Shell;$S=$W.CreateShortcut('%s');$S.TargetPath='%s';$S.IconLocation='%s,0';$S.Arguments='%s';$S.WorkingDirectory='%s';$S.Description='GitMultiverse';$S.Save()`,
+		esc(shortcutPath), esc(targetPath), esc(targetPath), esc(argStr), esc(filepath.Dir(targetPath)))
 	_ = runNoWindow(systemPowerShellExe(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellUTF16(psScript))
 }
 
