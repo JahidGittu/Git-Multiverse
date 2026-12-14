@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronRight,
   FolderOpen,
-  GitBranch,
   KeyRound,
   Minus,
   Plus,
@@ -26,6 +25,7 @@ import {
 } from '../api';
 import type { Account, InstallProgress, SetupAccountSelection } from '../api/types';
 import { useToast } from '../components/Toast';
+import BrandMark from '../components/BrandMark';
 
 interface SetupWizardViewProps {
   onEnterWorkbench: () => void;
@@ -345,7 +345,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       {/* Authentic Windows Light Dialog Titlebar */}
       <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
-          <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
+          <BrandMark className="w-4 h-4 shrink-0" />
           <span className="text-[12px] text-[#1A1A1A] truncate">
             Setup - GitMultiverse · Step {step} of 4
           </span>
@@ -380,12 +380,10 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
           <div className="flex-1 flex min-h-0 bg-white">
             {/* Left Vertical Brand Panel */}
             <div className="w-[164px] shrink-0 bg-[#1B2230] border-r border-[#D9D9D9] p-5 flex flex-col justify-between text-white">
-              <div className="w-10 h-10 rounded-[4px] bg-white/10 border border-white/15 flex items-center justify-center">
-                <GitBranch className="w-5 h-5 text-white" />
-              </div>
+              <BrandMark className="w-11 h-11 shrink-0" />
               <div className="space-y-1 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 2.5.1</div>
+                <div>Version 2.5.9</div>
                 <div className="text-slate-300 font-medium pt-1">Step {step} of 4</div>
               </div>
             </div>
@@ -498,9 +496,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                 <span className="text-[11px] font-medium text-[#555555]">
                   Step {step} of 4
                 </span>
-                <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center">
-                  <GitBranch className="w-4 h-4 text-white" />
-                </div>
+                <BrandMark className="w-8 h-8 shrink-0" />
               </div>
             </div>
 

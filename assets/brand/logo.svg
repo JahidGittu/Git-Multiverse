@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="gm-bg" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E242D"/>
+      <stop offset="100%" stop-color="#0D1117"/>
+    </linearGradient>
+    <radialGradient id="gm-sheen" cx="50%" cy="15%" r="62%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gm-rim" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E6EDF3" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#8B949E" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#8B949E" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="gm-blue" x1="338" y1="268" x2="338" y2="372" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7CC2FF"/>
+      <stop offset="100%" stop-color="#388BFD"/>
+    </linearGradient>
+    <!-- Hollow center cutouts for top-left & top-right commit nodes -->
+    <mask id="gm-white-cut">
+      <rect width="512" height="512" fill="white"/>
+      <circle cx="174" cy="179" r="13" fill="black"/>
+      <circle cx="338" cy="179" r="13" fill="black"/>
+    </mask>
+    <!-- Clean curved negative-space separation between white branch and blue parallel drop -->
+    <mask id="gm-blue-cut">
+      <rect width="512" height="512" fill="white"/>
+      <path
+        d="M174 210Q174 271.5 256 271.5Q338 271.5 338 210V179"
+        stroke="black"
+        stroke-width="67"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </mask>
+  </defs>
+
+  <!-- GitHub-Style Obsidian Circular Badge -->
+  <circle cx="256" cy="256" r="236" fill="url(#gm-bg)"/>
+  <circle cx="256" cy="256" r="236" fill="url(#gm-sheen)"/>
+  <circle cx="256" cy="256" r="233" stroke="url(#gm-rim)" stroke-width="6"/>
+
+  <!-- Subtle Titanium-Silver Outer 'G' Portal Ring -->
+  <path
+    d="M397 275.5H442A187 187 0 1 1 390.5 126"
+    stroke="#C2D6F0"
+    stroke-opacity="0.64"
+    stroke-width="22.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Smooth Organic White Git-Branch Graph -->
+  <g mask="url(#gm-white-cut)">
+    <path
+      d="M174 179V340.5M174 210Q174 271.5 256 271.5Q338 271.5 338 210V179"
+      stroke="#F7FAFF"
+      stroke-width="37"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="174" cy="179" r="31.2" fill="#F7FAFF"/>
+    <circle cx="338" cy="179" r="31.2" fill="#F7FAFF"/>
+    <circle cx="174" cy="340.5" r="29.6" fill="#F7FAFF"/>
+  </g>
+
+  <!-- Luminous GitHub-Blue Parallel Universe Branch Drop -->
+  <g mask="url(#gm-blue-cut)">
+    <path
+      d="M338 271.5V340.5"
+      stroke="url(#gm-blue)"
+      stroke-width="37"
+      stroke-linecap="round"
+    />
+    <circle cx="338" cy="340.5" r="29.6" fill="url(#gm-blue)"/>
+  </g>
+</svg>

@@ -26,9 +26,12 @@ var frontendAssets embed.FS
 //go:embed bin/*
 var embeddedBinaries embed.FS
 
+//go:embed icon.png
+var appIconPNG []byte
+
 const appName = "GitMultiverse"
 
-var appVersion = "2.5.8"
+var appVersion = "2.5.9"
 
 var (
 	db  *gorm.DB
@@ -247,9 +250,11 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 			About: &mac.AboutInfo{
 				Title:   "GitMultiverse",
 				Message: "Cross-Platform Multi-Account Git Identity & Transport Manager",
+				Icon:    appIconPNG,
 			},
 		},
 		Linux: &linux.Options{
+			Icon:             appIconPNG,
 			ProgramName:      "GitMultiverse",
 			WebviewGpuPolicy: linux.WebviewGpuPolicyOnDemand,
 		},

@@ -1,3 +1,7 @@
+<p>
+  <img src="assets/brand/logo-512.png" alt="GitMultiverse Logo" width="60" height="60" />
+</p>
+
 # GitMultiverse
 
 **One Developer. Multiple Accounts. Complete Control.**

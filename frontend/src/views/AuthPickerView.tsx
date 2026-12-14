@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, FolderGit2, GitBranch, KeyRound, Loader2, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Check, FolderGit2, KeyRound, Loader2, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import {
   cancelAuthPicker,
   getAccounts,
@@ -9,6 +9,7 @@ import {
 } from '../api';
 import type { Account, AuthPickerContext } from '../api/types';
 import { humanizeError } from '../utils/errorMessages';
+import BrandMark from '../components/BrandMark';
 
 export default function AuthPickerView() {
   const [ctx, setCtx] = useState<AuthPickerContext>({ repoPath: '', host: '' });
@@ -78,7 +79,7 @@ export default function AuthPickerView() {
       {/* Compact Frameless Titlebar */}
       <header className="h-8 shrink-0 bg-app-surface border-b border-app-border pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
-          <GitBranch className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+          <BrandMark className="w-4 h-4 shrink-0" />
           <span className="text-xs font-medium text-app-text truncate">
             GitMultiverse · Authenticate Push / Pull
           </span>

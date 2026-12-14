@@ -4,7 +4,6 @@ import {
   Copy,
   FolderGit2,
   FolderOpen,
-  GitBranch,
   HelpCircle,
   KeyRound,
   Laptop,
@@ -25,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { ToastProvider, useToast } from './components/Toast';
+import BrandMark from './components/BrandMark';
 import CommandPalette, { type CommandItem } from './components/CommandPalette';
 import ActivityDrawer from './components/ActivityDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -896,9 +896,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-app-hover transition-colors shrink-0"
             title="Go to Overview"
           >
-            <div className="w-5 h-5 rounded bg-app-accent/15 border border-app-accent/40 flex items-center justify-center shrink-0">
-              <GitBranch className="w-3 h-3 text-app-accent-soft" />
-            </div>
+            <BrandMark className="w-5 h-5 shrink-0" />
             <span className="text-xs font-semibold tracking-tight text-app-text">GitMultiverse</span>
           </button>
 

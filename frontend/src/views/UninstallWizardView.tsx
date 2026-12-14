@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GitBranch, Minus, X } from 'lucide-react';
+import { Minus, X } from 'lucide-react';
 import {
   finishUninstallAndQuit,
   getUninstallProgress,
@@ -11,6 +11,7 @@ import {
 } from '../api';
 import type { UninstallProgress, UninstallSummary } from '../api/types';
 import { useToast } from '../components/Toast';
+import BrandMark from '../components/BrandMark';
 
 type UninstallStep = 1 | 2 | 3;
 
@@ -169,7 +170,7 @@ export default function UninstallWizardView() {
       {/* Authentic Windows Light Dialog Titlebar */}
       <header className="h-[30px] shrink-0 bg-white border-b border-[#E5E5E5] pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">
-          <GitBranch className="w-3.5 h-3.5 text-[#0067C0] shrink-0" />
+          <BrandMark className="w-4 h-4 shrink-0" />
           <span className="text-[12px] text-[#1A1A1A] truncate">
             Uninstall - GitMultiverse · Step {step} of 3
           </span>
@@ -210,9 +211,7 @@ export default function UninstallWizardView() {
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
           <span className="text-[11px] font-medium text-[#555555]">Step {step} of 3</span>
-          <div className="w-8 h-8 rounded-[3px] bg-[#1B2230] flex items-center justify-center shrink-0">
-            <GitBranch className="w-4 h-4 text-white" />
-          </div>
+          <BrandMark className="w-8 h-8 shrink-0" />
         </div>
       </div>
 
