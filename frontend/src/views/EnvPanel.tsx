@@ -14,10 +14,12 @@ import {
 import StatusPill from '../components/StatusPill';
 import {
   inspectRepoEnvFiles,
+  isAutoShadowEnvEnabled,
   lockRepoEnvFile,
   revealRepoEnvFile,
   rotateRepoEnvFile,
   sealRepoEnvForGitHub,
+  setAutoShadowEnvEnabled,
   unlockRepoEnvFile,
 } from '../api';
 import type { EnvEntry, EnvFileSummary } from '../api/types';
@@ -30,6 +32,7 @@ interface EnvPanelProps {
 export default function EnvPanel({ repoPath }: EnvPanelProps) {
   const { toast } = useToast();
   const [files, setFiles] = useState<EnvFileSummary[]>([]);
+  const [autoShadow, setAutoShadow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [revealed, setRevealed] = useState<Record<string, EnvEntry[]>>({});
@@ -41,8 +44,12 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
     if (!repoPath) return;
     setLoading(true);
     try {
-      const list = await inspectRepoEnvFiles(repoPath);
+      const [list, shadowOn] = await Promise.all([
+        inspectRepoEnvFiles(repoPath),
+        isAutoShadowEnvEnabled(repoPath).catch(() => false),
+      ]);
       setFiles(list);
+      setAutoShadow(Boolean(shadowOn));
       setRevealed({});
     } catch (err) {
       toast(String(err), 'error');
@@ -79,24 +86,60 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
     <div className="space-y-4">
       <div className="surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
-          <div className="text-xs font-semibold text-app-text flex items-center gap-2">
+          <div className="text-xs font-semibold text-app-text flex items-center gap-2 flex-wrap">
             <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
-            Encrypted .env Vault &amp; SSH Sharing
+            Encrypted .env Vault &amp; Zero-Command Auto-Shadow
+            <StatusPill
+              tone={autoShadow ? 'ok' : 'muted'}
+              label={autoShadow ? 'Auto-Encrypt on Commit: ON' : 'Manual Lock'}
+            />
           </div>
           <p className="text-xs text-app-muted">
-            Values stay masked by default. Encrypt `.env` into `.env.gitm` for safe Git commits, run in RAM with{' '}
-            <code className="font-mono text-app-text">gitm env run -- &lt;cmd&gt;</code>, or seal directly to a teammate&apos;s GitHub SSH key.
+            Values stay masked. When Auto-Encrypt is on, every normal{' '}
+            <code className="font-mono text-app-text">git commit</code> automatically updates{' '}
+            <code className="font-mono text-app-text">.env.gitm</code> while keeping your disk{' '}
+            <code className="font-mono text-app-text">.env</code> gitignored and runnable via{' '}
+            <code className="font-mono text-app-text">gitm env run -- &lt;cmd&gt;</code>.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadFiles()}
-          disabled={loading}
-          className="btn-secondary shrink-0"
-        >
-          {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-          Scan .env Files
-        </button>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            disabled={Boolean(busy)}
+            onClick={async () => {
+              setBusy('auto-shadow');
+              try {
+                const next = !autoShadow;
+                const r = await setAutoShadowEnvEnabled(repoPath, next);
+                setAutoShadow(r.enabled);
+                toast(
+                  r.enabled
+                    ? 'Auto-Shadow enabled: git commit automatically keeps .env.gitm encrypted & updated'
+                    : 'Auto-Shadow paused for this repo',
+                  'success'
+                );
+                await loadFiles();
+              } catch (err) {
+                toast(String(err), 'error');
+              } finally {
+                setBusy('');
+              }
+            }}
+            className={autoShadow ? 'btn-secondary' : 'btn-primary'}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            {autoShadow ? 'Pause Auto-Shadow' : 'Enable Auto-Shadow'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadFiles()}
+            disabled={loading}
+            className="btn-secondary"
+          >
+            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            Scan .env Files
+          </button>
+        </div>
       </div>
 
       {loading && files.length === 0 ? (

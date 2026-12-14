@@ -179,6 +179,17 @@ func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, ye
 	// T1-A: Secret and sensitive-file guards ALWAYS fail closed. Neither -y, CI=true,
 	// GITM_NONINTERACTIVE=1, nor --no-verify bypasses them; only explicit --allow-secrets does.
 	if !allowSecrets {
+		if services.IsAutoShadowEnabled(".") {
+			if shRes, shErr := services.AutoShadowRepoEnvFiles(".", services.AutoShadowOptions{StageEncrypted: true}); shErr != nil {
+				return newSafetyBlockError(fmt.Sprintf("auto-shadow .env encryption failed: %v", shErr))
+			} else if shRes != nil && (len(shRes.Created) > 0 || len(shRes.Updated) > 0 || len(shRes.UnstagedPlain) > 0) {
+				changed := append([]string{}, shRes.Created...)
+				changed = append(changed, shRes.Updated...)
+				if len(changed) > 0 {
+					fmt.Printf("\n  🔐 Auto-encrypted %s -> committed safely (disk .env kept gitignored)\n", strings.Join(changed, ", "))
+				}
+			}
+		}
 		if safety, sErr := services.InspectRepoPreCommitSafety("."); sErr == nil && safety != nil {
 			var blockedEnv []string
 			for _, envF := range safety.EnvFiles {
@@ -368,10 +379,10 @@ var commitRenameCmd = &cobra.Command{
 		message, _ := cmd.Flags().GetString("message")
 
 		if message == "" {
-		fmt.Println()
-		fmt.Println("📝 Rename commit message")
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		fmt.Printf("  Commit: %s\n", shortHash(hash))
+			fmt.Println()
+			fmt.Println("📝 Rename commit message")
+			fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+			fmt.Printf("  Commit: %s\n", shortHash(hash))
 			fmt.Println()
 			fmt.Print("  Enter new message (e.g. fix: correct typo): ")
 			reader := bufio.NewReader(os.Stdin)

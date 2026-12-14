@@ -2114,3 +2114,320 @@ func zeroByteSlice(b []byte) {
 		b[i] = 0
 	}
 }
+
+// AutoShadowOptions configures zero-command .env -> .env.gitm encryption on commit/init.
+type AutoShadowOptions struct {
+	StageEncrypted  bool
+	Force           bool
+	ExtraRecipients []string
+}
+
+// AutoShadowResult summarizes files encrypted, preserved, or staged during AutoShadow.
+type AutoShadowResult struct {
+	Enabled        bool     `json:"enabled"`
+	Created        []string `json:"created,omitempty"`
+	Updated        []string `json:"updated,omitempty"`
+	Unchanged      []string `json:"unchanged,omitempty"`
+	UnstagedPlain  []string `json:"unstagedPlain,omitempty"`
+	StagedVaults   []string `json:"stagedVaults,omitempty"`
+	GitignoreAdded bool     `json:"gitignoreAdded"`
+}
+
+const vaultPeerRecipientsFile = "vault_peer_recipients.json"
+
+// CacheGitHubVaultPeerRecipients persists validated public age recipients discovered from the user's
+// private GitHub vault device ring so offline commits automatically wrap .env.gitm for peer laptops.
+func CacheGitHubVaultPeerRecipients(specs []string) {
+	var clean []string
+	seen := make(map[string]bool)
+	for _, s := range specs {
+		t := strings.TrimSpace(s)
+		if t == "" || seen[t] {
+			continue
+		}
+		if _, _, err := ParseRecipientStrings([]string{t}); err == nil {
+			seen[t] = true
+			clean = append(clean, t)
+		}
+	}
+	path := filepath.Join(config.Dir(), vaultPeerRecipientsFile)
+	if len(clean) == 0 {
+		_ = os.Remove(path)
+		return
+	}
+	b, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0700)
+	_ = writePrivateFileAtomic(path, b)
+}
+
+// CollectTrustedDeviceAgeRecipients returns valid public age recipients from paired LAN peers
+// and cached GitHub Vault peer devices (strictly public keys; never private keys).
+func CollectTrustedDeviceAgeRecipients() []string {
+	var out []string
+	seen := make(map[string]bool)
+	addValid := func(s string) {
+		t := strings.TrimSpace(s)
+		if t == "" || seen[t] {
+			return
+		}
+		if _, _, err := ParseRecipientStrings([]string{t}); err == nil {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	if devs, err := ListPairedDevices(); err == nil {
+		for _, d := range devs {
+			addValid(d.AgeRecipient)
+		}
+	}
+	peerCachePath := filepath.Join(config.Dir(), vaultPeerRecipientsFile)
+	if _, err := EnsureRegularSafeFile(peerCachePath, true); err == nil {
+		if raw, rErr := os.ReadFile(peerCachePath); rErr == nil {
+			var cached []string
+			if json.Unmarshal(raw, &cached) == nil {
+				for _, r := range cached {
+					addValid(r)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// IsAutoShadowEnabled reports whether zero-command pre-commit .env -> .env.gitm encryption is enabled.
+func IsAutoShadowEnabled(repoDir string) bool {
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
+	if !ok {
+		return false
+	}
+	out, err := pkgGit.SafeReadOnly(root, "config", "--bool", "--get", "gitmultiverse.autoShadowEnv").Output()
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(string(out)), "true")
+}
+
+// SetAutoShadowEnabled enables or disables zero-command pre-commit .env -> .env.gitm encryption locally.
+func SetAutoShadowEnabled(repoDir string, enabled bool) error {
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
+	if !ok {
+		return fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
+	}
+	val := "false"
+	if enabled {
+		val = "true"
+	}
+	out, err := pkgGit.Safe(root, "config", "--local", "gitmultiverse.autoShadowEnv", val).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("configure autoShadowEnv failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func isShadowCandidateEnvFile(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low != ".env" && !strings.HasPrefix(low, ".env.") {
+		return false
+	}
+	for _, skipSuffix := range []string{".gitm", ".sealed", ".decrypted", ".example", ".sample", ".template", ".bak", ".tmp"} {
+		if strings.HasSuffix(low, skipSuffix) {
+			return false
+		}
+	}
+	return true
+}
+
+func shadowVaultMatchesPlaintext(vaultPath string, srcRaw []byte, srcEntries []EnvEntry, requiredExtra []string) bool {
+	if !IsVerifiedEncryptedVaultFile(vaultPath) {
+		return false
+	}
+	decEntries, _, decDEK, fmtMeta, err := decryptVaultEntriesWithFormat(vaultPath, nil)
+	if err != nil {
+		return false
+	}
+	zeroByteSlice(decDEK)
+
+	contentMatches := false
+	if fmtMeta != nil && fmtMeta.SnapshotSig == computeCanonicalEntriesSig(decEntries) {
+		if exact, bErr := base64.StdEncoding.DecodeString(fmtMeta.ExactBytesB64); bErr == nil {
+			contentMatches = bytes.Equal(exact, srcRaw)
+		}
+	}
+	if !contentMatches {
+		contentMatches = computeCanonicalEntriesSig(decEntries) == computeCanonicalEntriesSig(srcEntries)
+	}
+	if !contentMatches {
+		return false
+	}
+	if len(requiredExtra) == 0 {
+		return true
+	}
+	existingSpecs, _ := ReadVaultRecipientSpecs(vaultPath)
+	have := make(map[string]bool, len(existingSpecs))
+	for _, s := range existingSpecs {
+		have[strings.TrimSpace(s)] = true
+	}
+	for _, req := range requiredExtra {
+		if t := strings.TrimSpace(req); t != "" && !have[t] {
+			return false
+		}
+	}
+	return true
+}
+
+// AutoShadowRepoEnvFiles automatically encrypts plaintext .env* files in repoDir into PQ .env*.gitm
+// vaults without deleting plaintext files on disk or churning unchanged vaults.
+func AutoShadowRepoEnvFiles(repoDir string, opts AutoShadowOptions) (*AutoShadowResult, error) {
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
+	if !ok {
+		return nil, fmt.Errorf("not a valid Git repository (.git required): %s", repoDir)
+	}
+	enabled := opts.Force || IsAutoShadowEnabled(root)
+	res := &AutoShadowResult{Enabled: enabled}
+	if !enabled {
+		return res, nil
+	}
+
+	dirEntries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var candidateNames []string
+	for _, ent := range dirEntries {
+		if ent.IsDir() {
+			continue
+		}
+		if isShadowCandidateEnvFile(ent.Name()) {
+			candidateNames = append(candidateNames, ent.Name())
+		}
+	}
+	sort.Strings(candidateNames)
+	if len(candidateNames) == 0 {
+		return res, nil
+	}
+
+	desiredExtra := make([]string, 0, len(opts.ExtraRecipients)+4)
+	seenRecip := make(map[string]bool)
+	for _, r := range append(opts.ExtraRecipients, CollectTrustedDeviceAgeRecipients()...) {
+		t := strings.TrimSpace(r)
+		if t != "" && !seenRecip[t] {
+			seenRecip[t] = true
+			desiredExtra = append(desiredExtra, t)
+		}
+	}
+
+	res.GitignoreAdded = ensureGitignoreHasEnvRules(root)
+	stagedPlainSet := make(map[string]bool)
+	if opts.StageEncrypted {
+		if out, sErr := pkgGit.SafeReadOnly(root, "diff", "--cached", "--name-only", "--diff-filter=AM").Output(); sErr == nil {
+			for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+				if p := strings.TrimSpace(line); p != "" {
+					stagedPlainSet[p] = true
+				}
+			}
+		}
+	}
+
+	hasHEAD := pkgGit.SafeReadOnly(root, "rev-parse", "--verify", "HEAD").Run() == nil
+	vaultNames := make([]string, 0, len(candidateNames))
+	for _, name := range candidateNames {
+		absSrc := filepath.Join(root, name)
+		if _, fErr := EnsureRegularSafeFile(absSrc, true); fErr != nil {
+			return nil, fmt.Errorf("unsafe env file %s: %w", name, fErr)
+		}
+		rawSrc, rErr := os.ReadFile(absSrc)
+		if rErr != nil {
+			return nil, rErr
+		}
+		srcEntries, _, pErr := ParseDotEnv(rawSrc)
+		if pErr != nil {
+			zeroByteSlice(rawSrc)
+			continue
+		}
+		varCount := 0
+		for _, e := range srcEntries {
+			if e.Kind == "var" {
+				varCount++
+			}
+		}
+		if varCount == 0 {
+			zeroByteSlice(rawSrc)
+			continue
+		}
+
+		vaultName := name + ".gitm"
+		vaultPath := filepath.Join(root, vaultName)
+		vaultNames = append(vaultNames, vaultName)
+		_, statErr := os.Lstat(vaultPath)
+		vaultExisted := statErr == nil
+
+		if shadowVaultMatchesPlaintext(vaultPath, rawSrc, srcEntries, desiredExtra) {
+			zeroByteSlice(rawSrc)
+			res.Unchanged = append(res.Unchanged, vaultName)
+		} else {
+			zeroByteSlice(rawSrc)
+			lockRes, lErr := LockEnvFileWithOptions(root, name, vaultName, EnvLockOptions{
+				IncludeLocal:    true,
+				ExtraRecipients: desiredExtra,
+				EnsureIgnore:    true,
+			})
+			if lErr != nil {
+				return nil, fmt.Errorf("auto-shadow %s failed: %w", name, lErr)
+			}
+			res.GitignoreAdded = res.GitignoreAdded || lockRes.GitignoreAdded
+			if vaultExisted {
+				res.Updated = append(res.Updated, vaultName)
+			} else {
+				res.Created = append(res.Created, vaultName)
+			}
+		}
+
+		if opts.StageEncrypted && stagedPlainSet[name] {
+			trackedInHEAD := hasHEAD && pkgGit.SafeReadOnly(root, "cat-file", "-e", "HEAD:"+name).Run() == nil
+			if !trackedInHEAD {
+				if pkgGit.Safe(root, "rm", "--cached", "-q", "--", name).Run() == nil {
+					res.UnstagedPlain = append(res.UnstagedPlain, name)
+				}
+			}
+		}
+	}
+
+	if opts.StageEncrypted {
+		candidates := append([]string{".gitignore"}, vaultNames...)
+		statusArgs := append([]string{"status", "--porcelain", "--"}, candidates...)
+		if stOut, stErr := pkgGit.SafeReadOnly(root, statusArgs...).Output(); stErr == nil {
+			var toStage []string
+			seenStage := make(map[string]bool)
+			for _, line := range strings.Split(strings.ReplaceAll(string(stOut), "\r\n", "\n"), "\n") {
+				if len(line) < 4 {
+					continue
+				}
+				rel := strings.TrimSpace(line[3:])
+				rel = strings.Trim(rel, `"`)
+				if idx := strings.Index(rel, " -> "); idx >= 0 {
+					rel = rel[idx+4:]
+				}
+				if rel != "" && !seenStage[rel] {
+					seenStage[rel] = true
+					toStage = append(toStage, rel)
+				}
+			}
+			if len(toStage) > 0 {
+				addArgs := append([]string{"add", "--"}, toStage...)
+				if addOut, addErr := pkgGit.Safe(root, addArgs...).CombinedOutput(); addErr != nil {
+					return nil, fmt.Errorf("stage auto-shadowed files failed: %s (%w)", strings.TrimSpace(string(addOut)), addErr)
+				}
+				for _, p := range toStage {
+					if strings.HasSuffix(p, ".gitm") {
+						res.StagedVaults = append(res.StagedVaults, p)
+					}
+				}
+			}
+		}
+	}
+
+	return res, nil
+}

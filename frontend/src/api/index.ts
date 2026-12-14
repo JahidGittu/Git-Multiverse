@@ -57,6 +57,9 @@ import type {
   FolderSnapshotSummary,
   SmartSyncResult,
   LANReceiveStatus,
+  AutoShadowResult,
+  GitHubVaultSnapshotSummary,
+  AutoSyncRunSummary,
 } from './types';
 
 declare global {
@@ -903,7 +906,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.5.8',
+        appVersion: '2.6.0',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -963,9 +966,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.5.8 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.6.0 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.5.8',
+        appVersion: '2.6.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -976,8 +979,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '2.5.8',
-        latestVersion: '2.5.8',
+        currentVersion: '2.6.0',
+        latestVersion: '2.6.0',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -985,11 +988,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '2.5.8',
-        newVersion: '2.5.8',
+        oldVersion: '2.6.0',
+        newVersion: '2.6.0',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (2.5.8).',
+        message: 'Already on latest version (2.6.0).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1371,10 +1374,81 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         changedFiles: ['frontend/src/views/WorkspaceView.tsx'],
       } satisfies CommitSuggestResult as T;
     case 'GetSyncConfig':
-      return { policy: 'paused', syncFolder: '' } satisfies SyncConfig as T;
+      return { policy: 'auto', syncFolder: '', autoIncludeEnv: true, autoOnCommit: true } satisfies SyncConfig as T;
     case 'SaveSyncConfig':
     case 'StopLANReceiveSession':
       return undefined as T;
+    case 'IsAutoShadowEnvEnabled':
+      return true as T;
+    case 'SetAutoShadowEnvEnabled':
+      return { enabled: Boolean(args[1]), gitignoreAdded: true, created: args[1] ? ['.env.gitm'] : [] } satisfies AutoShadowResult as T;
+    case 'SyncGitHubDeviceRing':
+      return 2 as T;
+    case 'ListGitHubVaultSnapshots':
+      return [
+        {
+          accountName: 'alex-work',
+          accountUsername: 'alex-work',
+          snapshotPath: 'snapshots/f9e8d7c6--laptop-a.gmshelf',
+          sizeBytes: 24576,
+          fromOtherDevice: true,
+          manifest: {
+            formatVersion: 'gmshelf/1',
+            snapshotId: '7f3a91c2',
+            repoFingerprint: 'f9e8d7c6',
+            repoName: 'fintech-api',
+            branch: 'feat/stripe-v2',
+            accountHint: 'alex-work',
+            accountEmail: 'alex@acme-corp.dev',
+            deviceId: 'laptop-a-dev',
+            deviceName: 'Laptop-A (Ubuntu)',
+            hasBundle: true,
+            untrackedFiles: 3,
+            createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+          },
+        },
+      ] satisfies GitHubVaultSnapshotSummary[] as T;
+    case 'PullGitHubVaultSnapshot':
+      return {
+        manifest: {
+          formatVersion: 'gmshelf/1',
+          snapshotId: '7f3a91c2',
+          repoFingerprint: 'f9e8d7c6',
+          repoName: 'fintech-api',
+          branch: 'feat/stripe-v2',
+          deviceId: 'laptop-a-dev',
+          deviceName: 'Laptop-A (Ubuntu)',
+          hasBundle: true,
+          untrackedFiles: 3,
+          createdAt: new Date().toISOString(),
+        },
+        targetRepoDir: String(args[2] || defaultPath),
+        filesRestored: 3,
+        envRestored: 1,
+        hasConflict: false,
+      } satisfies ShelfImportResult as T;
+    case 'AutoSyncAllDevices':
+      return {
+        deviceCount: 2,
+        syncedRepos: [
+          {
+            routeUsed: 'github-vault',
+            detail: 'Synced encrypted snapshot -> github.com/alex-work/gitmultiverse-sync-vault',
+            manifest: {
+              formatVersion: 'gmshelf/1',
+              snapshotId: '7f3a91c2',
+              repoFingerprint: 'f9e8d7c6',
+              repoName: 'fintech-api',
+              branch: 'main',
+              deviceId: 'dev-preview',
+              deviceName: 'Office-PC',
+              hasBundle: true,
+              untrackedFiles: 2,
+              createdAt: new Date().toISOString(),
+            },
+          },
+        ],
+      } satisfies AutoSyncRunSummary as T;
     case 'ListPairedDevices':
       return [] satisfies PairedDevice[] as T;
     case 'ListSyncFolderSnapshots':
@@ -1743,3 +1817,21 @@ export const startLANReceiveSession = (destRootDir = '', passphrase = '') =>
 export const stopLANReceiveSession = () => callGo<void>('StopLANReceiveSession');
 export const pairLANDevice = (peerAddr: string, pin: string) =>
   callGo<PairedDevice>('PairLANDevice', peerAddr, pin);
+export const isAutoShadowEnvEnabled = (repoPath: string) =>
+  callGo<boolean>('IsAutoShadowEnvEnabled', repoPath);
+export const setAutoShadowEnvEnabled = (repoPath: string, enabled: boolean) =>
+  callGo<AutoShadowResult>('SetAutoShadowEnvEnabled', repoPath, enabled);
+export const syncGitHubDeviceRing = () =>
+  callGo<number>('SyncGitHubDeviceRing');
+export const listGitHubVaultSnapshots = () =>
+  asList(callGo<GitHubVaultSnapshotSummary[]>('ListGitHubVaultSnapshots'));
+export const pullGitHubVaultSnapshot = (
+  accountName: string,
+  snapshotPath: string,
+  targetDir: string,
+  passphrase = '',
+  applyWorktree = true,
+  force = false
+) => callGo<ShelfImportResult>('PullGitHubVaultSnapshot', accountName, snapshotPath, targetDir, passphrase, applyWorktree, force);
+export const autoSyncAllDevices = (force = false) =>
+  callGo<AutoSyncRunSummary>('AutoSyncAllDevices', force);

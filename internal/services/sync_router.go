@@ -40,6 +40,7 @@ const (
 	RoutingPolicyPaused  = "paused"
 	RoutingPolicyAuto    = "auto"
 	RoutingPolicyLANOnly = "lan-only"
+	RoutingPolicyGitHub  = "github-vault"
 	RoutingPolicyFolder  = "folder"
 
 	lanDialTimeout            = 1500 * time.Millisecond
@@ -94,8 +95,11 @@ type PairedDevice struct {
 
 // SyncConfig stores user-selected routing policy (Paused by default; optional Sync Folder path).
 type SyncConfig struct {
-	Policy     string `json:"policy"` // paused | auto | lan-only | folder
-	SyncFolder string `json:"syncFolder,omitempty"`
+	Policy         string `json:"policy"` // paused | auto | lan-only | github-vault | folder
+	SyncFolder     string `json:"syncFolder,omitempty"`
+	GitHubAccount  string `json:"githubAccount,omitempty"`
+	AutoIncludeEnv bool   `json:"autoIncludeEnv,omitempty"`
+	AutoOnCommit   bool   `json:"autoOnCommit,omitempty"`
 }
 
 // FolderSnapshotSummary describes an encrypted `.gmshelf` snapshot sitting inside a mapped cloud folder.
@@ -231,7 +235,7 @@ func LoadSyncConfig() SyncConfig {
 	}
 	_ = json.Unmarshal(b, &cfg)
 	switch cfg.Policy {
-	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyFolder:
+	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyGitHub, RoutingPolicyFolder:
 	default:
 		cfg.Policy = RoutingPolicyPaused
 	}
@@ -241,7 +245,7 @@ func LoadSyncConfig() SyncConfig {
 // SaveSyncConfig validates and persists the sync routing configuration safely.
 func SaveSyncConfig(cfg SyncConfig) error {
 	switch cfg.Policy {
-	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyFolder:
+	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyGitHub, RoutingPolicyFolder:
 	default:
 		return fmt.Errorf("invalid routing policy %q", cfg.Policy)
 	}
@@ -493,20 +497,41 @@ func IsExperimentalLANEnabled() bool {
 //   - "folder"   -> P3 Sync Folder directly
 func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig, targetPeerAddr string) (*SmartSyncResult, error) {
 	if cfg.Policy == RoutingPolicyPaused && strings.TrimSpace(targetPeerAddr) == "" {
-		return nil, errors.New("device sync is paused by default (enable 'auto', 'lan-only', or 'folder', or use 'gitm shelf export')")
+		return nil, errors.New("device sync is paused by default (enable 'auto', 'github-vault', 'lan-only', or 'folder', or use 'gitm shelf export')")
 	}
 	if (cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") && !IsExperimentalLANEnabled() {
-		return nil, errors.New("direct LAN sync is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in, or use Sync Folder / 'gitm shelf export')")
+		return nil, errors.New("direct LAN sync is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in, or use GitHub Private Vault / Sync Folder / 'gitm shelf export')")
+	}
+
+	var ghCred *githubSyncAccountCreds
+	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+		if c, cErr := resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount); cErr == nil {
+			ghCred = c
+			_, _ = newGitHubVaultClient().SyncDevicePublicKeyRing(ctx, ghCred.Username, ghCred.Token)
+		} else if cfg.Policy == RoutingPolicyGitHub {
+			return nil, cErr
+		}
 	}
 
 	peers, _ := ListPairedDevices()
 	var recipientSpecs []string
-	if opts.RecipientSpecs != nil {
-		recipientSpecs = append(recipientSpecs, opts.RecipientSpecs...)
+	seenSpecs := make(map[string]bool)
+	addRecip := func(s string) {
+		t := strings.TrimSpace(s)
+		if t != "" && !seenSpecs[t] {
+			seenSpecs[t] = true
+			recipientSpecs = append(recipientSpecs, t)
+		}
+	}
+	for _, s := range opts.RecipientSpecs {
+		addRecip(s)
 	}
 	for _, p := range peers {
-		if p.AgeRecipient != "" {
-			recipientSpecs = append(recipientSpecs, p.AgeRecipient)
+		addRecip(p.AgeRecipient)
+	}
+	if cfg.Policy != RoutingPolicyLANOnly {
+		for _, k := range CollectTrustedDeviceAgeRecipients() {
+			addRecip(k)
 		}
 	}
 	opts.RecipientSpecs = recipientSpecs
@@ -542,7 +567,32 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}
 	}
 
-	// P2: Optional Pro Cloud Relay (ONLY when registered & non-NDA)
+	// P2: Zero-Server Private GitHub Vault (encrypted PQ .gmshelf inside user's private gitmultiverse-sync-vault)
+	var ghErr error
+	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+		if ghCred == nil && opts.DB != nil {
+			ghCred, ghErr = resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount)
+		}
+		if ghCred != nil {
+			if pErr := newGitHubVaultClient().PushEncryptedSnapshot(ctx, ghCred.Username, ghCred.Token, *manifest, cipherBytes); pErr == nil {
+				return &SmartSyncResult{
+					RouteUsed: "github-vault",
+					Manifest:  *manifest,
+					Detail:    fmt.Sprintf("Synced encrypted snapshot -> github.com/%s/%s (%.1f KB)", ghCred.Username, GitHubVaultRepoName, float64(len(cipherBytes))/1024),
+				}, nil
+			} else {
+				ghErr = pErr
+			}
+		}
+		if cfg.Policy == RoutingPolicyGitHub {
+			if ghErr != nil {
+				return nil, ghErr
+			}
+			return nil, errors.New("no authenticated GitHub account token found for private vault sync")
+		}
+	}
+
+	// P3: Optional Pro Cloud Relay (ONLY when registered & non-NDA)
 	if cfg.Policy == RoutingPolicyAuto {
 		if relay := activeProRelay(); relay != nil && relay.IsConfigured() {
 			if err := relay.PushSnapshot(ctx, *manifest, cipherBytes); err == nil {
@@ -555,7 +605,7 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}
 	}
 
-	// P3: Mapped Local Sync Folder (OneDrive / Google Drive / Dropbox / Syncthing)
+	// P4: Mapped Local Sync Folder (OneDrive / Google Drive / Dropbox / Syncthing)
 	if cfg.SyncFolder != "" && (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyFolder) {
 		dest, sErr := SaveSnapshotToSyncFolder(cfg.SyncFolder, *manifest, cipherBytes)
 		if sErr != nil {
@@ -568,19 +618,22 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}, nil
 	}
 
-	return nil, errors.New("no paired online LAN peer or configured Sync Folder reachable (use 'gitm shelf export' for manual .gmshelf file handoff)")
+	if ghErr != nil {
+		return nil, fmt.Errorf("no paired LAN peer, sync folder, or GitHub Vault reachable (%v)", ghErr)
+	}
+	return nil, errors.New("no paired online LAN peer, authenticated GitHub Vault, or Sync Folder reachable (use 'gitm shelf export' for manual .gmshelf handoff)")
 }
 
 // LANReceiverSession represents a listening mutual-TLS LAN pairing & encrypted snapshot receiver.
 type LANReceiverSession struct {
-	Address     string
-	PairingPIN  string
-	SPKIHash    string
-	Device      DeviceIdentity
-	ExpiresAt   time.Time
-	Received    func() []ShelfManifest
-	Close       func() error
-	WaitClosed  <-chan struct{}
+	Address    string
+	PairingPIN string
+	SPKIHash   string
+	Device     DeviceIdentity
+	ExpiresAt  time.Time
+	Received   func() []ShelfManifest
+	Close      func() error
+	WaitClosed <-chan struct{}
 }
 
 // StartLANReceiver starts a TLS 1.3 LAN endpoint bound with a single-use 6-digit ephemeral PIN.
@@ -758,7 +811,7 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 			http.Error(w, "invalid target repository name", http.StatusBadRequest)
 			return
 		}
-		imp, iErr := ApplyEncryptedShelfBytes(r.Context(), db, userID, body, targetRepo, passphrase, false)
+		imp, iErr := ApplyEncryptedShelfBytes(r.Context(), db, userID, body, targetRepo, passphrase, true)
 		if iErr != nil {
 			http.Error(w, iErr.Error(), http.StatusUnprocessableEntity)
 			return

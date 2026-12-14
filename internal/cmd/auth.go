@@ -118,6 +118,11 @@ func runAuthLoginWizard() error {
 	fmt.Println()
 	uiKV("Account", acc.Name)
 	uiKV("Email", acc.Email)
+	if pol := services.LoadSyncConfig().Policy; pol == services.RoutingPolicyAuto || pol == services.RoutingPolicyGitHub {
+		if keys, sErr := services.SyncGitHubDeviceRing(ctx, db, user.ID, acc.Name); sErr == nil {
+			uiKV("Devices", fmt.Sprintf("Registered this laptop in private vault ring (%d key(s))", len(keys)))
+		}
+	}
 	uiKV("Next", fmt.Sprintf("Run '%s' in any project or '%s' in a new folder", uiCyan("gitm use "+acc.Name), uiCyan("gitm init")))
 	return nil
 }
@@ -268,6 +273,13 @@ func runAuth(cmd *cobra.Command, provider string) error {
 	}
 	if result.SSHKeysFound > 0 {
 		fmt.Printf("  SSH keys on %s: %d\n", provider, result.SSHKeysFound)
+	}
+	if provider == "github" {
+		if pol := services.LoadSyncConfig().Policy; pol == services.RoutingPolicyAuto || pol == services.RoutingPolicyGitHub {
+			if keys, sErr := services.SyncGitHubDeviceRing(context.Background(), db, user.ID, ""); sErr == nil {
+				fmt.Printf("  Device Sync Ring:  %d public PQ device key(s) synced\n", len(keys))
+			}
+		}
 	}
 
 	return nil

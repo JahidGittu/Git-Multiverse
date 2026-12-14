@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -427,5 +429,112 @@ func TestVaultAndSeal_MixedPQAndSSHRecipients(t *testing.T) {
 	rawPeer, _ := os.ReadFile(outPeer)
 	if !strings.Contains(string(rawPeer), "STRIPE_KEY=demo_mixed_pq_ssh_token") {
 		t.Fatalf("teammate SSH unlock content mismatch: %q", string(rawPeer))
+	}
+}
+
+func TestAutoShadowRepoEnvFiles_IdempotentAndUnstagesPlaintext(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("GITM_CONFIG_DIR", filepath.Join(home, ".config", "gitmultiverse"))
+
+	// Register a synthetic peer laptop PQ public recipient so auto-shadow wraps for it too
+	peerID, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatalf("GenerateHybridIdentity peer: %v", err)
+	}
+	CacheGitHubVaultPeerRecipients([]string{peerID.Recipient().String(), "not-a-valid-key"})
+
+	repoDir := filepath.Join(home, "stripe-app")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTestCmd(t, "", "init", repoDir)
+	runGitTestCmd(t, repoDir, "config", "user.name", "Alex Work")
+	runGitTestCmd(t, repoDir, "config", "user.email", "alex@acme-corp.dev")
+	if err := SetAutoShadowEnabled(repoDir, true); err != nil {
+		t.Fatalf("SetAutoShadowEnabled: %v", err)
+	}
+	if !IsAutoShadowEnabled(repoDir) {
+		t.Fatalf("expected IsAutoShadowEnabled true")
+	}
+
+	envPath := filepath.Join(repoDir, ".env")
+	_ = os.WriteFile(envPath, []byte("STRIPE_KEY=sk_live_zero_command_999\nDB_URL=postgres://app\n"), 0600)
+	_ = os.WriteFile(filepath.Join(repoDir, ".env.example"), []byte("STRIPE_KEY=\n"), 0644)
+	_ = os.WriteFile(filepath.Join(repoDir, "app.ts"), []byte("export const ready = true;\n"), 0644)
+
+	// Simulate user running `git add .` BEFORE .gitignore exists (accidentally stages .env!)
+	runGitTestCmd(t, repoDir, "add", ".")
+
+	res, err := AutoShadowRepoEnvFiles(repoDir, AutoShadowOptions{StageEncrypted: true})
+	if err != nil {
+		t.Fatalf("AutoShadowRepoEnvFiles #1 failed: %v", err)
+	}
+	if len(res.Created) != 1 || res.Created[0] != ".env.gitm" {
+		t.Fatalf("expected Created=[.env.gitm], got %+v", res)
+	}
+	if len(res.UnstagedPlain) != 1 || res.UnstagedPlain[0] != ".env" {
+		t.Fatalf("expected accidental staged .env unstaged cleanly, got %+v", res)
+	}
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("expected plaintext .env preserved on disk: %v", err)
+	}
+	vaultPath := envPath + ".gitm"
+	vaultBytes1, err := os.ReadFile(vaultPath)
+	if err != nil || !IsVerifiedEncryptedVaultContent(vaultBytes1) {
+		t.Fatalf("expected verified .env.gitm, err=%v", err)
+	}
+	if strings.Contains(string(vaultBytes1), "sk_live_zero_command_999") {
+		t.Fatalf(".env.gitm leaked plaintext secret")
+	}
+
+	// Verify peer recipient was embedded into .env.gitm specs
+	specs, _ := ReadVaultRecipientSpecs(vaultPath)
+	foundPeer := false
+	for _, s := range specs {
+		if s == peerID.Recipient().String() {
+			foundPeer = true
+		}
+	}
+	if !foundPeer {
+		t.Fatalf("expected peer age1pq recipient enrolled in .env.gitm, specs=%+v", specs)
+	}
+
+	// Commit and verify NO plaintext .env is inside HEAD tree
+	runGitTestCmd(t, repoDir, "commit", "--no-verify", "-m", "feat: stripe setup")
+	lsOut := runGitTestCmd(t, repoDir, "ls-tree", "-r", "--name-only", "HEAD")
+	if strings.Contains("\n"+lsOut+"\n", "\n.env\n") {
+		t.Fatalf("SECURITY VIOLATION: plaintext .env committed into HEAD:\n%s", lsOut)
+	}
+	if !strings.Contains(lsOut, ".env.gitm") || !strings.Contains(lsOut, ".gitignore") {
+		t.Fatalf("expected .env.gitm and .gitignore in HEAD:\n%s", lsOut)
+	}
+
+	// #2: Unchanged .env -> ZERO DEK churn (.env.gitm bytes byte-for-byte identical)
+	res2, err := AutoShadowRepoEnvFiles(repoDir, AutoShadowOptions{StageEncrypted: true})
+	if err != nil {
+		t.Fatalf("AutoShadowRepoEnvFiles #2 failed: %v", err)
+	}
+	if len(res2.Unchanged) != 1 || len(res2.Created) != 0 || len(res2.Updated) != 0 {
+		t.Fatalf("expected unchanged vault on #2, got %+v", res2)
+	}
+	vaultBytes2, _ := os.ReadFile(vaultPath)
+	if !bytes.Equal(vaultBytes1, vaultBytes2) {
+		t.Fatalf("expected byte-identical .env.gitm when plaintext .env did not change")
+	}
+
+	// #3: Updating .env rotates encrypted .env.gitm cleanly
+	_ = os.WriteFile(envPath, []byte("STRIPE_KEY=sk_live_rotated_777\nDB_URL=postgres://app\n"), 0600)
+	res3, err := AutoShadowRepoEnvFiles(repoDir, AutoShadowOptions{StageEncrypted: true})
+	if err != nil {
+		t.Fatalf("AutoShadowRepoEnvFiles #3 failed: %v", err)
+	}
+	if len(res3.Updated) != 1 || res3.Updated[0] != ".env.gitm" {
+		t.Fatalf("expected Updated=[.env.gitm], got %+v", res3)
+	}
+	vaultBytes3, _ := os.ReadFile(vaultPath)
+	if bytes.Equal(vaultBytes2, vaultBytes3) || !IsVerifiedEncryptedVaultContent(vaultBytes3) {
+		t.Fatalf("expected refreshed valid .env.gitm after plaintext edit")
 	}
 }

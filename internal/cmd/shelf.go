@@ -15,13 +15,15 @@ import (
 
 var shelfCmd = &cobra.Command{
 	Use:   "shelf",
-	Short: "Portable .gmshelf handoff & smart sync-folder multi-device sync (LAN is [experimental])",
+	Short: "Zero-command multi-device sync (GitHub Private Vault + LAN P2P) & portable .gmshelf handoff",
 	Long: `Share repositories cleanly across laptops without raw folder leaks or split-brain overwrites:
+  gitm shelf sync [dir]           Sync current/all local repos via LAN or private GitHub vault
+  gitm shelf pull [repo] [dir]    List, preview, or resume encrypted work from other devices
   gitm shelf export               Export compact encrypted .gmshelf snapshot (valid .git only)
   gitm shelf import <file> [dir]  Dry-run preview (default) or --apply unpack of .gmshelf
   gitm shelf inbox                List snapshots waiting inside mapped sync folder
-  gitm shelf policy [mode]        Set routing policy: paused | auto | lan-only | folder
-  gitm shelf devices              List locally paired peer devices
+  gitm shelf policy [mode]        Set routing policy: paused | auto | github-vault | lan-only | folder
+  gitm shelf devices              List locally paired & GitHub-vault peer devices
   gitm shelf receive              [experimental: GITM_EXPERIMENTAL_LAN=1] Listen on LAN with TLS 1.3
   gitm shelf pair <addr> --pin N  [experimental: GITM_EXPERIMENTAL_LAN=1] Pair with a LAN peer`,
 	Args: cobra.NoArgs,
@@ -31,16 +33,20 @@ var shelfCmd = &cobra.Command{
 }
 
 var (
-	shelfOutPath       string
-	shelfPassphrase    string
-	shelfAskPassphrase bool
-	shelfIncludeEnv    bool
-	shelfApplyWT       bool
-	shelfForceApply    bool
-	shelfPin           string
-	shelfDestRoot      string
-	shelfLoopback      bool
-	shelfFolderPath    string
+	shelfOutPath          string
+	shelfPassphrase       string
+	shelfAskPassphrase    bool
+	shelfIncludeEnv       bool
+	shelfApplyWT          bool
+	shelfForceApply       bool
+	shelfPin              string
+	shelfDestRoot         string
+	shelfLoopback         bool
+	shelfFolderPath       string
+	shelfGitHubAccount    string
+	shelfSyncAutoOnCommit bool
+	shelfSyncAll          bool
+	shelfSyncQuiet        bool
 )
 
 func resolveShelfPassphrase(confirmTwice bool) (string, error) {
@@ -264,26 +270,184 @@ var shelfPairCmd = &cobra.Command{
 }
 
 var shelfPolicyCmd = &cobra.Command{
-	Use:   "policy [paused|auto|lan-only|folder]",
-	Short: "Inspect or update smart sync routing policy",
+	Use:   "policy [paused|auto|github-vault|lan-only|folder]",
+	Short: "Inspect or update smart multi-device sync routing policy",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := services.LoadSyncConfig()
-		if len(args) == 0 {
-			fmt.Printf("\n  Routing policy: %s\n", cfg.Policy)
-			if cfg.SyncFolder != "" {
-				fmt.Printf("  Sync folder:    %s\n", cfg.SyncFolder)
+		if len(args) == 0 && !cmd.Flags().Changed("folder") && !cmd.Flags().Changed("github-account") && !cmd.Flags().Changed("include-env") && !cmd.Flags().Changed("auto-commit") {
+			fmt.Printf("\n  Routing policy:    %s\n", cfg.Policy)
+			if cfg.GitHubAccount != "" {
+				fmt.Printf("  GitHub account:    %s\n", cfg.GitHubAccount)
 			}
+			if cfg.SyncFolder != "" {
+				fmt.Printf("  Sync folder:       %s\n", cfg.SyncFolder)
+			}
+			fmt.Printf("  Encrypted .env:    %t\n", cfg.AutoIncludeEnv)
+			fmt.Printf("  Auto on commit:    %t\n\n", cfg.AutoOnCommit)
 			return nil
 		}
-		cfg.Policy = strings.ToLower(strings.TrimSpace(args[0]))
-		if strings.TrimSpace(shelfFolderPath) != "" {
+		if len(args) > 0 {
+			cfg.Policy = strings.ToLower(strings.TrimSpace(args[0]))
+		}
+		if cmd.Flags().Changed("folder") {
 			cfg.SyncFolder = shelfFolderPath
+		}
+		if cmd.Flags().Changed("github-account") {
+			cfg.GitHubAccount = strings.TrimSpace(shelfGitHubAccount)
+		}
+		if cmd.Flags().Changed("include-env") {
+			cfg.AutoIncludeEnv = shelfIncludeEnv
+		}
+		if cmd.Flags().Changed("auto-commit") {
+			cfg.AutoOnCommit = shelfSyncAutoOnCommit
 		}
 		if err := services.SaveSyncConfig(cfg); err != nil {
 			return err
 		}
 		fmt.Printf("Updated sync routing policy -> %s\n", cfg.Policy)
+		return nil
+	},
+}
+
+var shelfSyncCmd = &cobra.Command{
+	Use:   "sync [repo-dir]",
+	Short: "Encrypt & push current (or all) local repos to peer devices (LAN -> GitHub Private Vault -> Folder)",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		db, dbErr := initDB()
+		var userID uuid.UUID
+		if dbErr == nil && db != nil {
+			if u, uErr := repository.NewUserRepository(db).FindOrCreateGuest(cmd.Context(), "GitMultiverse User"); uErr == nil && u != nil {
+				userID = u.ID
+			}
+		} else {
+			db = nil
+		}
+		cfg := services.LoadSyncConfig()
+		if cfg.Policy == services.RoutingPolicyPaused {
+			cfg.Policy = services.RoutingPolicyAuto
+		}
+		if cmd.Flags().Changed("include-env") {
+			cfg.AutoIncludeEnv = shelfIncludeEnv
+		}
+		if shelfSyncAll {
+			roots := services.ResolveDefaultWorkspaceRoots()
+			var repoPaths []string
+			for _, wr := range roots {
+				if scanned, sErr := services.ScanRepositories(db, cmd.Context(), wr); sErr == nil {
+					for _, sr := range scanned {
+						repoPaths = append(repoPaths, sr.Path)
+					}
+				}
+			}
+			sum, sErr := services.AutoSyncWatchedRepos(cmd.Context(), db, userID, repoPaths, false)
+			if sErr != nil {
+				return sErr
+			}
+			if !shelfSyncQuiet {
+				fmt.Printf("\n  Synced %d repo(s), skipped %d unchanged, %d error(s)\n", len(sum.SyncedRepos), len(sum.SkippedRepos), len(sum.Errors))
+				for _, r := range sum.SyncedRepos {
+					fmt.Printf("  ✓ %-24s [%s] %s\n", r.Manifest.RepoName, r.RouteUsed, r.Detail)
+				}
+				for _, e := range sum.Errors {
+					fmt.Printf("  ! %s\n", e)
+				}
+			}
+			return nil
+		}
+		repoDir := "."
+		if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+			repoDir = args[0]
+		}
+		res, err := services.RouteSmartSync(cmd.Context(), services.ShelfExportOptions{
+			RepoDir:    repoDir,
+			Passphrase: shelfPassphrase,
+			IncludeEnv: cfg.AutoIncludeEnv,
+			DB:         db,
+			UserID:     userID,
+		}, cfg, "")
+		if err != nil {
+			return err
+		}
+		if !shelfSyncQuiet {
+			fmt.Printf("\n  ✓ Synced %s (%s) via %s\n  %s\n\n", res.Manifest.RepoName, res.Manifest.SnapshotID, res.RouteUsed, res.Detail)
+		}
+		return nil
+	},
+}
+
+var shelfPullCmd = &cobra.Command{
+	Use:   "pull [repo-name] [target-dir]",
+	Short: "Discover and pull encrypted workspace snapshots from your other devices via GitHub Private Vault",
+	Args:  cobra.MaximumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		db, err := initDB()
+		if err != nil {
+			return err
+		}
+		user, err := repository.NewUserRepository(db).FindOrCreateGuest(cmd.Context(), "GitMultiverse User")
+		if err != nil {
+			return err
+		}
+		cfg := services.LoadSyncConfig()
+		list, err := services.ListGitHubVaultSnapshots(cmd.Context(), db, user.ID, cfg)
+		if err != nil {
+			return err
+		}
+		if len(args) == 0 {
+			if len(list) == 0 {
+				fmt.Println("\n  No snapshots found in your private GitHub sync vault yet.")
+				return nil
+			}
+			fmt.Printf("\n  GitHub Private Vault Snapshots (%d):\n\n", len(list))
+			for _, item := range list {
+				tag := "other device"
+				if !item.FromOtherDevice {
+					tag = "this device"
+				}
+				fmt.Printf("  %-22s from %-14s [%s · branch:%s · %s]\n",
+					item.Manifest.RepoName,
+					item.Manifest.DeviceName,
+					tag,
+					item.Manifest.Branch,
+					item.AccountUsername,
+				)
+			}
+			fmt.Print("\n  Resume any project: gitm shelf pull <repo-name> [target-dir] --apply\n\n")
+			return nil
+		}
+		wanted := strings.TrimSpace(args[0])
+		var chosen *services.GitHubVaultSnapshotSummary
+		for i := range list {
+			if strings.EqualFold(list[i].Manifest.RepoName, wanted) || strings.EqualFold(list[i].Manifest.SnapshotID, wanted) {
+				chosen = &list[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return fmt.Errorf("no snapshot matching %q found in your private GitHub sync vault", wanted)
+		}
+		targetDir := ""
+		if len(args) > 1 {
+			targetDir = args[1]
+		} else {
+			targetDir = filepath.Join(".", chosen.Manifest.RepoName)
+		}
+		res, err := services.PullGitHubVaultSnapshot(cmd.Context(), db, user.ID, chosen.AccountName, chosen.SnapshotPath, targetDir, shelfPassphrase, services.ShelfImportOptions{
+			ApplyWorktree: shelfApplyWT,
+			Force:         shelfForceApply,
+		})
+		if err != nil {
+			return err
+		}
+		if res.DryRun {
+			fmt.Printf("\n  [Preview from %s] %s -> %s\n", chosen.Manifest.DeviceName, res.Manifest.RepoName, res.TargetRepoDir)
+			fmt.Printf("  Files to add (%d) · overwrite (%d) · encrypted .env (%d)\n", len(res.PreviewAdded), len(res.PreviewChanged), len(res.PreviewEnvFiles))
+			fmt.Printf("  Run with --apply to extract into %s\n\n", res.TargetRepoDir)
+			return nil
+		}
+		fmt.Printf("\n  ✓ Resumed %s (from %s) -> %s (%d files, %d env)\n\n", res.Manifest.RepoName, chosen.Manifest.DeviceName, res.TargetRepoDir, res.FilesRestored, res.EnvRestored)
 		return nil
 	},
 }
@@ -360,8 +524,20 @@ func init() {
 	shelfPairCmd.Flags().StringVar(&shelfPin, "pin", "", "6-digit single-use PIN shown on receiving peer")
 
 	shelfPolicyCmd.Flags().StringVar(&shelfFolderPath, "folder", "", "Optional local cloud sync folder (OneDrive/Drive/Syncthing)")
+	shelfPolicyCmd.Flags().StringVar(&shelfGitHubAccount, "github-account", "", "Preferred GitHub account name for private vault sync")
+	shelfPolicyCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", false, "Include encrypted .env pocket during multi-device sync")
+	shelfPolicyCmd.Flags().BoolVar(&shelfSyncAutoOnCommit, "auto-commit", false, "Enable automatic multi-device sync sweeps on commits")
 	shelfInboxCmd.Flags().StringVar(&shelfFolderPath, "folder", "", "Sync folder path override")
 
-	shelfCmd.AddCommand(shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
+	shelfSyncCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", true, "Include encrypted .env pocket inside snapshot")
+	shelfSyncCmd.Flags().BoolVar(&shelfSyncAll, "all", false, "Sync all watched local repositories with unpushed or uncommitted edits")
+	shelfSyncCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Optional portable passphrase")
+	shelfSyncCmd.Flags().BoolVar(&shelfSyncQuiet, "quiet", false, "Suppress informational output")
+
+	shelfPullCmd.Flags().BoolVar(&shelfApplyWT, "apply", false, "Apply snapshot changes to disk (default false = dry-run preview)")
+	shelfPullCmd.Flags().BoolVar(&shelfForceApply, "force", false, "Overwrite uncommitted edits safely (creates checkpoint first)")
+	shelfPullCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if set on sender")
+
+	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
 	RootCmd.AddCommand(shelfCmd)
 }

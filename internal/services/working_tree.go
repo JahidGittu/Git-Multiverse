@@ -692,6 +692,15 @@ func SafeCommitRepo(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 	}
 
+	if IsAutoShadowEnabled(absPath) {
+		if _, shErr := AutoShadowRepoEnvFiles(absPath, AutoShadowOptions{StageEncrypted: true}); shErr != nil {
+			return &SafeCommitResult{
+				BlockedBy: "secret",
+				Summary:   fmt.Sprintf("Auto-shadow .env encryption failed: %v", shErr),
+			}, nil
+		}
+	}
+
 	// Verify there are actually staged changes before invoking git commit
 	wt, wErr := GetRepoWorkingTree(absPath)
 	if wErr != nil {

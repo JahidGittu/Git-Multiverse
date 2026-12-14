@@ -211,6 +211,14 @@ Examples:
 
 		applyRepoErgonomicDefaults(absTarget)
 		createdGitignore := seedMinimalGitignore(absTarget)
+		_ = services.SetAutoShadowEnabled(absTarget, true)
+		autoShadowHookInstalled := false
+		if !services.IsGlobalHookInstalled() && !services.IsRepoHookInstalled(absTarget) {
+			if services.InstallRepoPreCommitHook(absTarget) == nil {
+				autoShadowHookInstalled = true
+			}
+		}
+		initialShadowRes, _ := services.AutoShadowRepoEnvFiles(absTarget, services.AutoShadowOptions{})
 
 		hasPAT, hasSSH, authCancelled := ensureAccountAuthInInit(ctx, db, user, selectedAcc, authFlag, yesFlag)
 		if authCancelled {
@@ -253,6 +261,15 @@ Examples:
 		uiKV("Identity", fmt.Sprintf("%s <%s> (%s)", res.DisplayName, res.Email, selectedAcc.Name))
 		if createdGitignore {
 			uiKV("Safeguard", "Seeded clean .gitignore (.env* protected)")
+		}
+		if initialShadowRes != nil && (len(initialShadowRes.Created) > 0 || len(initialShadowRes.Updated) > 0) {
+			changed := append([]string{}, initialShadowRes.Created...)
+			changed = append(changed, initialShadowRes.Updated...)
+			uiKV("Env Vault", fmt.Sprintf("Auto-encrypted %s (auto-updates on git commit)", strings.Join(changed, ", ")))
+		} else if autoShadowHookInstalled {
+			uiKV("Env Vault", "Zero-command .env auto-shadow enabled on git commit")
+		} else {
+			uiKV("Env Vault", "Zero-command .env auto-shadow enabled (gitmultiverse.autoShadowEnv=true)")
 		}
 		if remoteURL != "" {
 			uiKV("Remote", "origin -> "+remoteURL)

@@ -23,23 +23,23 @@ Only **Git** (`2.25+`) is required — no external `gh` CLI, Go, or Node runtime
 ```bash
 # 1. Sign in directly from your browser (native GitHub Device Flow — zero gh CLI required)
 gitm auth login
-gitm auth status
 
-# 2. Initialize or bind any folder to an account (name, email, token, SSH key, signing)
+# 2. Initialize or bind any folder (zero-command .env auto-shadow enabled automatically!)
 gitm init ./client-app --account work
 gitm use personal
 
-# 3. Encrypt .env for Git & run your app without storing plaintext .env files on disk
-gitm env lock .env
+# 3. Normal git commit auto-encrypts changed .env -> .env.gitm while keeping disk .env gitignored
+git add . && git commit -m "feat: stripe setup"
 gitm env run -- npm run dev
 
 # 4. Save an invisible pre-AI checkpoint & restore cleanly if an agent breaks files
 gitm checkpoint save "before agent refactor"
 gitm checkpoint restore
 
-# 5. Transfer unfinished commits + untracked files to another laptop without pushing to GitHub
-gitm shelf export -p --include-env
-gitm shelf import project.gmshelf ./project --apply -p
+# 5. Zero-command multi-device sync (LAN P2P first -> your private gitmultiverse-sync-vault on GitHub)
+gitm shelf policy auto --include-env --auto-commit
+gitm shelf sync
+gitm shelf pull fintech-api --apply
 ```
 
 ---

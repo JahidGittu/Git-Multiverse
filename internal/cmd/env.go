@@ -47,19 +47,24 @@ var (
 	envRunFile               string
 	envRunEphemeral          bool
 	envRunAllowDangerous     bool
-	envSealTo           []string
-	envSealOut          string
-	envSealStdout       bool
-	envSealAllowRSA     bool
-	envSealYes          bool
-	envOpenOut          string
-	envShareViews       int
-	envShareExpires     string
-	envShareLoopback    bool
-	envShareInsecureLAN bool
-	envFetchPin         string
-	envFetchOut         string
-	envInspectJSON      bool
+	envSealTo                []string
+	envSealOut               string
+	envSealStdout            bool
+	envSealAllowRSA          bool
+	envSealYes               bool
+	envOpenOut               string
+	envShareViews            int
+	envShareExpires          string
+	envShareLoopback         bool
+	envShareInsecureLAN      bool
+	envFetchPin              string
+	envFetchOut              string
+	envInspectJSON           bool
+	envAutoShadowStage       bool
+	envAutoShadowEnable      bool
+	envAutoShadowDis         bool
+	envAutoShadowForce       bool
+	envAutoShadowQuiet       bool
 )
 
 var envLockCmd = &cobra.Command{
@@ -476,6 +481,57 @@ func init() {
 	envFetchCmd.Flags().StringVar(&envFetchPin, "pin", "", "Expected sha256/... TLS SPKI pin printed by 'gitm env share'")
 	envFetchCmd.Flags().StringVarP(&envFetchOut, "out", "o", "", "Write decrypted env to file instead of stdout")
 
-	envCmd.AddCommand(envLockCmd, envUnlockCmd, envRotateCmd, envRunCmd, envSealCmd, envOpenCmd, envShareCmd, envFetchCmd)
+	envAutoShadowCmd.Flags().BoolVar(&envAutoShadowStage, "stage", false, "Stage .env*.gitm + .gitignore updates cleanly inside pre-commit")
+	envAutoShadowCmd.Flags().BoolVar(&envAutoShadowEnable, "enable", false, "Enable zero-command .env -> .env.gitm auto-shadowing on git commit for this repo")
+	envAutoShadowCmd.Flags().BoolVar(&envAutoShadowDis, "disable", false, "Disable zero-command auto-shadowing for this repo")
+	envAutoShadowCmd.Flags().BoolVar(&envAutoShadowForce, "force", false, "Run auto-shadow pass immediately even if gitmultiverse.autoShadowEnv is unset")
+	envAutoShadowCmd.Flags().BoolVar(&envAutoShadowQuiet, "quiet", false, "Suppress informational output")
+
+	envCmd.AddCommand(envLockCmd, envUnlockCmd, envRotateCmd, envRunCmd, envSealCmd, envOpenCmd, envShareCmd, envFetchCmd, envAutoShadowCmd)
 	RootCmd.AddCommand(envCmd)
+}
+
+var envAutoShadowCmd = &cobra.Command{
+	Use:   "auto-shadow",
+	Short: "Auto-encrypt changed .env* into .env*.gitm cleanly (used automatically on git commit)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		root, ok := resolveCurrentRepoForEnv()
+		if !ok {
+			return fmt.Errorf("current directory is not inside a valid Git repository (.git required)")
+		}
+		if envAutoShadowEnable && envAutoShadowDis {
+			return fmt.Errorf("cannot specify both --enable and --disable")
+		}
+		if envAutoShadowEnable {
+			if err := services.SetAutoShadowEnabled(root, true); err != nil {
+				return err
+			}
+			if !services.IsGlobalHookInstalled() {
+				_ = services.InstallRepoPreCommitHook(root)
+			}
+			envAutoShadowForce = true
+		}
+		if envAutoShadowDis {
+			if err := services.SetAutoShadowEnabled(root, false); err != nil {
+				return err
+			}
+			if !envAutoShadowQuiet {
+				fmt.Println("Disabled zero-command .env auto-shadowing in this repository.")
+			}
+			return nil
+		}
+		res, err := services.AutoShadowRepoEnvFiles(root, services.AutoShadowOptions{
+			StageEncrypted: envAutoShadowStage,
+			Force:          envAutoShadowForce,
+		})
+		if err != nil {
+			return err
+		}
+		if !envAutoShadowQuiet && (len(res.Created) > 0 || len(res.Updated) > 0 || len(res.UnstagedPlain) > 0) {
+			changed := append([]string{}, res.Created...)
+			changed = append(changed, res.Updated...)
+			fmt.Printf("  🔐 [GitMultiverse] Auto-encrypted %s (plaintext .env stays gitignored on disk)\n", strings.Join(changed, ", "))
+		}
+		return nil
+	},
 }

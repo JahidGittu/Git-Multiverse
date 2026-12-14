@@ -57,6 +57,7 @@ import {
   inspectRepoConfig,
   isWailsRuntime,
   launchUninstallerAndQuit,
+  listGitHubVaultSnapshots,
   runInstallation,
   saveWorkbenchState,
   scanRepositories,
@@ -75,6 +76,7 @@ import type {
   CloneEntry,
   DashboardStats,
   DirectoryRule,
+  GitHubVaultSnapshotSummary,
   OutputLogEntry,
   Pattern,
   RepoConfigInspection,
@@ -262,6 +264,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [rules, setRules] = useState<DirectoryRule[]>([]);
   const [history, setHistory] = useState<CloneEntry[]>([]);
   const [repos, setRepos] = useState<RepoScanResult[]>([]);
+  const [vaultSnapshots, setVaultSnapshots] = useState<GitHubVaultSnapshotSummary[]>([]);
   const [audits, setAudits] = useState<AuditLog[]>([]);
   const [showInstaller, setShowInstaller] = useState(false);
   const [importingFromPC, setImportingFromPC] = useState(false);
@@ -370,7 +373,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       addLog(label, String(err), 'err');
       return null;
     };
-    const [st, accs, keys, pats, rls, hist, auds, needInstall] = await Promise.all([
+    const [st, accs, keys, pats, rls, hist, auds, needInstall, ghSnaps] = await Promise.all([
       getDashboardStats().catch(logErr('stats')),
       getAccounts().catch(logErr('accounts')),
       getSSHKeys().catch(logErr('ssh')),
@@ -379,6 +382,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       getCloneHistory().catch(logErr('history')),
       getAuditLogs().catch(logErr('audit')),
       shouldShowInstaller().catch(() => false),
+      listGitHubVaultSnapshots().catch(() => []),
     ]);
     if (st) setStats(st);
     if (Array.isArray(accs)) setAccounts(accs);
@@ -387,6 +391,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     if (Array.isArray(rls)) setRules(rls);
     if (Array.isArray(hist)) setHistory(hist);
     if (Array.isArray(auds)) setAudits(auds);
+    if (Array.isArray(ghSnaps)) setVaultSnapshots(ghSnaps);
     setShowInstaller(Boolean(needInstall));
   }, [addLog]);
 
@@ -1293,6 +1298,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   stats={stats}
                   rules={rules}
                   repos={repos}
+                  vaultSnapshots={vaultSnapshots}
                   accountFilter={accountFilter}
                   onAccountFilterChange={setAccountFilter}
                   activeRepoPath={activeRepoPath}
@@ -1308,6 +1314,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onOpenCloneModal={() => setCloneModalOpen(true)}
                   onOpenDiagnose={(rp) => openDiagnoseModal(rp)}
                   onOpenSettingsFolders={() => openSystemTab('general', true)}
+                  onOpenDeviceShelf={() => setShelfDrawerOpen(true)}
                   onRefreshAll={async () => {
                     await refreshAll();
                     if (activeRepoPath) await inspectRepo(activeRepoPath);
@@ -1496,7 +1503,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.5.1</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v2.6.0</span>
         </div>
       </footer>
 

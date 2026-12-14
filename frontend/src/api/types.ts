@@ -649,11 +649,41 @@ export interface CommitSuggestResult {
   timedOut?: boolean;
 }
 
-export type SyncRoutingPolicy = 'paused' | 'auto' | 'lan-only' | 'folder';
+export type SyncRoutingPolicy = 'paused' | 'auto' | 'lan-only' | 'github-vault' | 'folder';
 
 export interface SyncConfig {
   policy: SyncRoutingPolicy;
   syncFolder?: string;
+  githubAccount?: string;
+  autoIncludeEnv?: boolean;
+  autoOnCommit?: boolean;
+}
+
+export interface AutoShadowResult {
+  enabled: boolean;
+  created?: string[];
+  updated?: string[];
+  unchanged?: string[];
+  unstagedPlain?: string[];
+  stagedVaults?: string[];
+  gitignoreAdded: boolean;
+}
+
+export interface GitHubVaultSnapshotSummary {
+  accountName: string;
+  accountUsername: string;
+  snapshotPath: string;
+  manifest: ShelfManifest;
+  sizeBytes: number;
+  fromOtherDevice: boolean;
+}
+
+export interface AutoSyncRunSummary {
+  syncedRepos?: SmartSyncResult[];
+  skippedRepos?: string[];
+  errors?: string[];
+  incoming?: GitHubVaultSnapshotSummary[];
+  deviceCount: number;
 }
 
 export interface PairedDevice {

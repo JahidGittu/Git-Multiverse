@@ -1,6 +1,6 @@
 # GitMultiverse Production Build Script (Wails v2 Workbench + CLI + Interceptor)
 $ErrorActionPreference = "Stop"
-$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.5.10" }
+$Version = if ($env:VERSION) { $env:VERSION.TrimStart('v') } else { "2.6.0" }
 $GitCommit = (git rev-parse --short HEAD 2>$null)
 if (-not $GitCommit) { $GitCommit = "dev" }
 $BuildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")

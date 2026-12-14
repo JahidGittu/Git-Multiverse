@@ -15,12 +15,15 @@ import {
 import Modal from '../components/Modal';
 import StatusPill from '../components/StatusPill';
 import {
+  autoSyncAllDevices,
   exportRepoShelfBundle,
   getSyncConfig,
   importRepoShelfBundle,
+  listGitHubVaultSnapshots,
   listPairedDevices,
   listSyncFolderSnapshots,
   pairLANDevice,
+  pullGitHubVaultSnapshot,
   saveFileDialog,
   saveSyncConfig,
   selectDirectory,
@@ -31,8 +34,10 @@ import {
 } from '../api';
 import type {
   FolderSnapshotSummary,
+  GitHubVaultSnapshotSummary,
   LANReceiveStatus,
   PairedDevice,
+  ShelfImportResult,
   SyncConfig,
   SyncRoutingPolicy,
 } from '../api/types';
@@ -55,28 +60,35 @@ export default function DeviceShelfDrawer({
   const [syncCfg, setSyncCfg] = useState<SyncConfig>({ policy: 'paused', syncFolder: '' });
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [inbox, setInbox] = useState<FolderSnapshotSummary[]>([]);
+  const [vaultInbox, setVaultInbox] = useState<GitHubVaultSnapshotSummary[]>([]);
   const [lanStatus, setLanStatus] = useState<LANReceiveStatus | null>(null);
   const [passphrase, setPassphrase] = useState('');
-  const [includeEnv, setIncludeEnv] = useState(false);
+  const [includeEnv, setIncludeEnv] = useState(true);
   const [pairAddr, setPairAddr] = useState('');
   const [pairPin, setPairPin] = useState('');
   const [busy, setBusy] = useState('');
   const [pendingPreview, setPendingPreview] = useState<{
-    file: string;
+    file?: string;
+    githubItem?: GitHubVaultSnapshotSummary;
     dest: string;
-    result: import('../api/types').ShelfImportResult;
+    result: ShelfImportResult;
   } | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [cfg, devs, snaps] = await Promise.all([
+      const [cfg, devs, snaps, ghSnaps] = await Promise.all([
         getSyncConfig(),
         listPairedDevices(),
         listSyncFolderSnapshots().catch(() => []),
+        listGitHubVaultSnapshots().catch(() => []),
       ]);
       setSyncCfg(cfg);
+      if (cfg.autoIncludeEnv !== undefined) {
+        setIncludeEnv(Boolean(cfg.autoIncludeEnv));
+      }
       setDevices(devs);
       setInbox(snaps);
+      setVaultInbox(ghSnaps);
     } catch {
       // ignore offline preview errors
     }
@@ -86,13 +98,22 @@ export default function DeviceShelfDrawer({
     if (open) void loadAll();
   }, [open, loadAll]);
 
-  const updatePolicy = async (policy: SyncRoutingPolicy, folder = syncCfg.syncFolder || '') => {
+  const updatePolicy = async (
+    policy: SyncRoutingPolicy,
+    folder = syncCfg.syncFolder || '',
+    extra?: Partial<SyncConfig>
+  ) => {
     setBusy('policy');
     try {
-      const next = { policy, syncFolder: folder };
+      const next: SyncConfig = { ...syncCfg, policy, syncFolder: folder, ...extra };
       await saveSyncConfig(next);
       setSyncCfg(next);
-      setInbox(await listSyncFolderSnapshots().catch(() => []));
+      const [snaps, ghSnaps] = await Promise.all([
+        listSyncFolderSnapshots().catch(() => []),
+        listGitHubVaultSnapshots().catch(() => []),
+      ]);
+      setInbox(snaps);
+      setVaultInbox(ghSnaps);
       toast(`Sync policy set to ${policy}`, 'success');
     } catch (err) {
       toast(String(err), 'error');
@@ -115,18 +136,31 @@ export default function DeviceShelfDrawer({
               tone={
                 syncCfg.policy === 'paused'
                   ? 'muted'
-                  : syncCfg.policy === 'lan-only'
+                  : syncCfg.policy === 'lan-only' || syncCfg.policy === 'auto' || syncCfg.policy === 'github-vault'
                     ? 'ok'
                     : 'info'
               }
-              label={syncCfg.policy === 'lan-only' ? 'Strict NDA (LAN Only)' : syncCfg.policy}
+              label={
+                syncCfg.policy === 'lan-only'
+                  ? 'Strict NDA (LAN Only)'
+                  : syncCfg.policy === 'auto'
+                    ? 'Auto (LAN -> GitHub Vault)'
+                    : syncCfg.policy === 'github-vault'
+                      ? 'GitHub Private Vault'
+                      : syncCfg.policy
+              }
             />
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <p className="text-[11px] text-app-dim">
+            Zero-server E2E sync: automatically routes via Office/Home LAN P2P first, or falls back to your private{' '}
+            <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository encrypted with post-quantum keys (private keys never leave devices).
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
             {(
               [
-                ['paused', 'Paused (Manual)'],
-                ['auto', 'Auto (LAN First)'],
+                ['paused', 'Paused'],
+                ['auto', 'Auto (Smart)'],
+                ['github-vault', 'GitHub Vault'],
                 ['lan-only', 'LAN Only (NDA)'],
                 ['folder', 'Sync Folder'],
               ] as const
@@ -136,7 +170,7 @@ export default function DeviceShelfDrawer({
                 type="button"
                 disabled={Boolean(busy)}
                 onClick={() => void updatePolicy(val)}
-                className={`px-2.5 py-1.5 rounded border text-xs font-medium transition-colors ${
+                className={`px-2 py-1.5 rounded border text-[11px] font-medium transition-colors ${
                   syncCfg.policy === val
                     ? 'bg-app-selected text-app-selected-text border-app-accent/60'
                     : 'bg-app-input text-app-muted border-app-border hover:text-app-text'
@@ -145,6 +179,70 @@ export default function DeviceShelfDrawer({
                 {lbl}
               </button>
             ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-app-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(syncCfg.autoIncludeEnv)}
+                  onChange={(e) => {
+                    const v = e.target.checked;
+                    setIncludeEnv(v);
+                    void updatePolicy(syncCfg.policy === 'paused' ? 'auto' : syncCfg.policy, syncCfg.syncFolder || '', {
+                      autoIncludeEnv: v,
+                    });
+                  }}
+                  className="rounded border-app-border"
+                />
+                Auto-sync encrypted .env
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-app-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(syncCfg.autoOnCommit)}
+                  onChange={(e) =>
+                    void updatePolicy(syncCfg.policy === 'paused' ? 'auto' : syncCfg.policy, syncCfg.syncFolder || '', {
+                      autoOnCommit: e.target.checked,
+                    })
+                  }
+                  className="rounded border-app-border"
+                />
+                Sync after commits
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(busy) || syncCfg.policy === 'paused'}
+              onClick={async () => {
+                setBusy('sync-all');
+                try {
+                  const s = await autoSyncAllDevices(false);
+                  const synced = s.syncedRepos?.length ?? 0;
+                  const errs = s.errors?.length ?? 0;
+                  if (errs > 0) {
+                    toast(`Synced ${synced} repo(s); ${errs} skipped/err: ${s.errors?.[0]}`, 'warning');
+                  } else {
+                    toast(
+                      synced > 0
+                        ? `Synced ${synced} repo(s) (${s.deviceCount} device key(s) registered)`
+                        : `All active repos up to date across ${s.deviceCount} device key(s)`,
+                      'success'
+                    );
+                  }
+                  await loadAll();
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setBusy('');
+                }
+              }}
+              className="btn-secondary py-1 shrink-0"
+            >
+              {busy === 'sync-all' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+              Sync All Now
+            </button>
           </div>
 
           <div className="flex items-center gap-2 pt-1">
@@ -306,14 +404,16 @@ export default function DeviceShelfDrawer({
                   type="button"
                   disabled={Boolean(busy) || pendingPreview.result.hasConflict}
                   onClick={async () => {
-                    const { file, dest } = pendingPreview;
+                    const { file, githubItem, dest } = pendingPreview;
                     setBusy('apply-import');
                     try {
-                      const res = await importRepoShelfBundle(file, dest, passphrase, true);
+                      const res = githubItem
+                        ? await pullGitHubVaultSnapshot(githubItem.accountName, githubItem.snapshotPath, dest, passphrase, true, false)
+                        : await importRepoShelfBundle(file || '', dest, passphrase, true);
                       toast(
                         res.hasConflict
                           ? `Diverged safely at ${res.importedRef} — no local files overwritten`
-                          : `Imported ${res.manifest.repoName} (${res.filesRestored} files, ${res.envRestored} .env)`,
+                          : `Resumed ${res.manifest.repoName} (${res.filesRestored} files, ${res.envRestored} .env)`,
                         res.hasConflict ? 'warning' : 'success'
                       );
                       setPendingPreview(null);
@@ -435,6 +535,65 @@ export default function DeviceShelfDrawer({
             </div>
           )}
         </div>
+
+        {/* Cross-Device GitHub Private Vault Inbox */}
+        {vaultInbox.length > 0 && (
+          <div className="surface p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-app-text">
+                Multi-Device Private Vault ({vaultInbox.length})
+              </span>
+              <button type="button" onClick={() => void loadAll()} className="btn-ghost py-0.5">
+                <RefreshCw className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="divide-y divide-app-border max-h-44 overflow-y-auto">
+              {vaultInbox.map((item) => (
+                <div key={item.snapshotPath} className="py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-app-text truncate flex items-center gap-1.5">
+                      <span>{item.manifest.repoName}</span>
+                      <span className="text-app-dim">·</span>
+                      <span className="text-app-accent-soft">{item.manifest.deviceName}</span>
+                      {!item.fromOtherDevice && <span className="text-[10px] text-app-dim">(this device)</span>}
+                    </div>
+                    <div className="text-[11px] text-app-dim truncate">
+                      branch <span className="font-mono">{item.manifest.branch}</span> · @{item.accountUsername} · {(item.sizeBytes / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={async () => {
+                      const dest = await selectDirectory(`Resume ${item.manifest.repoName} into Folder`);
+                      if (!dest) return;
+                      setBusy(`ghpull:${item.snapshotPath}`);
+                      try {
+                        const preview = await pullGitHubVaultSnapshot(
+                          item.accountName,
+                          item.snapshotPath,
+                          dest,
+                          passphrase,
+                          false,
+                          false
+                        );
+                        setPendingPreview({ githubItem: item, dest, result: preview });
+                        toast(`Preview ready for ${preview.manifest.repoName} — click Apply Snapshot to resume`, 'info');
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setBusy('');
+                      }
+                    }}
+                    className="btn-primary py-1 shrink-0"
+                  >
+                    {busy === `ghpull:${item.snapshotPath}` ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Resume Here'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Sync Folder Inbox */}
         {inbox.length > 0 && (

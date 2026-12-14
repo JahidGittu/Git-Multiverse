@@ -8,6 +8,7 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Laptop,
   Loader2,
   Plus,
   RefreshCw,
@@ -32,6 +33,7 @@ import type {
   ConfigPreviewResult,
   DashboardStats,
   DirectoryRule,
+  GitHubVaultSnapshotSummary,
   RepoScanResult,
 } from '../api/types';
 import { useToast } from '../components/Toast';
@@ -42,6 +44,7 @@ interface OverviewViewProps {
   stats: DashboardStats | null;
   rules: DirectoryRule[];
   repos: RepoScanResult[];
+  vaultSnapshots?: GitHubVaultSnapshotSummary[];
   accountFilter: string;
   onAccountFilterChange: (acct: string) => void;
   activeRepoPath: string;
@@ -55,6 +58,7 @@ interface OverviewViewProps {
   onOpenCloneModal: () => void;
   onOpenDiagnose: (repoPath?: string) => void;
   onOpenSettingsFolders: () => void;
+  onOpenDeviceShelf?: () => void;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -69,6 +73,7 @@ export default function OverviewView({
   stats,
   rules = [],
   repos = [],
+  vaultSnapshots = [],
   accountFilter = 'all',
   onAccountFilterChange,
   activeRepoPath,
@@ -81,6 +86,7 @@ export default function OverviewView({
   onOpenCloneModal,
   onOpenDiagnose,
   onOpenSettingsFolders,
+  onOpenDeviceShelf,
   onRefreshAll,
 }: OverviewViewProps) {
   const { toast } = useToast();
@@ -143,6 +149,11 @@ export default function OverviewView({
   const missingTokenHTTPSAccounts = useMemo(
     () => accounts.filter((a) => !a.has_token && !a.ssh_key_id && !a.ssh_ready && a.auth_summary !== 'gh CLI Ready'),
     [accounts]
+  );
+
+  const remoteDeviceSnapshots = useMemo(
+    () => (vaultSnapshots || []).filter((s) => s.fromOtherDevice),
+    [vaultSnapshots]
   );
 
   const accountMismatchRepos = useMemo(() => {
@@ -521,6 +532,31 @@ export default function OverviewView({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Auto-Synced Work Waiting From Other Devices */}
+      {remoteDeviceSnapshots.length > 0 && onOpenDeviceShelf && (
+        <div className="surface p-3.5 border-l-2 border-l-app-accent flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-semibold text-app-text flex items-center gap-2 flex-wrap">
+              <Laptop className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+              <span>
+                Ready From {remoteDeviceSnapshots[0].manifest.deviceName}: {remoteDeviceSnapshots[0].manifest.repoName}
+              </span>
+              <span className="font-mono text-[11px] text-app-muted">
+                ({remoteDeviceSnapshots[0].manifest.branch})
+              </span>
+            </div>
+            <p className="text-[11px] text-app-muted truncate">
+              End-to-end encrypted in private <code className="font-mono">gitmultiverse-sync-vault</code> ·{' '}
+              {remoteDeviceSnapshots.length} project snapshot(s) ready to resume locally
+            </p>
+          </div>
+          <button type="button" onClick={onOpenDeviceShelf} className="btn-primary py-1.5 shrink-0">
+            Resume Here
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

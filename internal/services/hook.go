@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	hookBlockStart          = "# >>> GitMultiverse Pre-Commit Hook >>>"
-	hookBlockEnd            = "# <<< GitMultiverse Pre-Commit Hook <<<"
-	prePushHookBlockStart   = "# >>> GitMultiverse Pre-Push Hook >>>"
-	prePushHookBlockEnd     = "# <<< GitMultiverse Pre-Push Hook <<<"
-	forwarderMarker         = "# GitMultiverse-Managed-Hook-Forwarder"
+	hookBlockStart        = "# >>> GitMultiverse Pre-Commit Hook >>>"
+	hookBlockEnd          = "# <<< GitMultiverse Pre-Commit Hook <<<"
+	prePushHookBlockStart = "# >>> GitMultiverse Pre-Push Hook >>>"
+	prePushHookBlockEnd   = "# <<< GitMultiverse Pre-Push Hook <<<"
+	forwarderMarker       = "# GitMultiverse-Managed-Hook-Forwarder"
 )
 
 var standardGitHookNames = []string{
@@ -165,6 +165,10 @@ if [ "$IS_ALLOWED" -eq 0 ] && [ -n "$GITM_BIN" ]; then
 fi
 
 ALLOW_SENSITIVE=$(git config --bool --get gitmultiverse.allowSensitive 2>/dev/null)
+AUTO_SHADOW=$(git config --bool --get gitmultiverse.autoShadowEnv 2>/dev/null)
+if [ "$ALLOW_SENSITIVE" != "true" ] && [ "$AUTO_SHADOW" = "true" ] && [ -n "$GITM_BIN" ] && [ -x "$GITM_BIN" ]; then
+    "$GITM_BIN" env auto-shadow --stage || exit 1
+fi
 if [ "$ALLOW_SENSITIVE" != "true" ]; then
     STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)
     OLD_IFS="$IFS"

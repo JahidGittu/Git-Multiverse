@@ -1129,7 +1129,11 @@ func (a *App) CompleteGitHubDeviceFlow(clientID string, deviceResp services.Devi
 	if err != nil {
 		return nil, err
 	}
-	return services.ImportFromGitHub(a.db, ctx, user.ID, tok.AccessToken)
+	res, iErr := services.ImportFromGitHub(a.db, ctx, user.ID, tok.AccessToken)
+	if iErr == nil {
+		a.maybeRegisterDeviceRingAsync(user.ID)
+	}
+	return res, iErr
 }
 
 func (a *App) AuthGitHub(clientID, clientSecret, token string) (*services.ImportResult, error) {
@@ -1145,7 +1149,26 @@ func (a *App) AuthGitHub(clientID, clientSecret, token string) (*services.Import
 		}
 		token = oauthToken.AccessToken
 	}
-	return services.ImportFromGitHub(a.db, ctx, user.ID, token)
+	res, iErr := services.ImportFromGitHub(a.db, ctx, user.ID, token)
+	if iErr == nil {
+		a.maybeRegisterDeviceRingAsync(user.ID)
+	}
+	return res, iErr
+}
+
+func (a *App) maybeRegisterDeviceRingAsync(userID uuid.UUID) {
+	if a.ctx == nil {
+		return
+	}
+	pol := services.LoadSyncConfig().Policy
+	if pol != services.RoutingPolicyAuto && pol != services.RoutingPolicyGitHub {
+		return
+	}
+	go func() {
+		bgCtx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
+		_, _ = services.SyncGitHubDeviceRing(bgCtx, a.db, userID, "")
+	}()
 }
 
 func (a *App) AuthGitLab(clientID, clientSecret, token string) (*services.ImportResult, error) {
@@ -2491,7 +2514,18 @@ func (a *App) SafeCommitRepo(repoPath, message string, stageAll, allowMismatch b
 	if err != nil {
 		return nil, err
 	}
-	return services.SafeCommitRepo(a.db, ctx, user.ID, repoPath, message, stageAll, allowMismatch)
+	res, cErr := services.SafeCommitRepo(a.db, ctx, user.ID, repoPath, message, stageAll, allowMismatch)
+	if cErr == nil && res != nil && res.Success && a.ctx != nil {
+		cfg := services.LoadSyncConfig()
+		if cfg.AutoOnCommit && cfg.Policy != services.RoutingPolicyPaused && cfg.Policy != services.RoutingPolicyLANOnly {
+			go func(p string, uid uuid.UUID) {
+				bgCtx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
+				defer cancel()
+				_, _ = services.AutoSyncWatchedRepos(bgCtx, a.db, uid, []string{p}, false)
+			}(repoPath, user.ID)
+		}
+	}
+	return res, cErr
 }
 
 func (a *App) SafePushRepo(repoPath string, allowOverride bool) (*services.SafePushResult, error) {
@@ -2810,6 +2844,76 @@ func (a *App) StopLANReceiveSession() error {
 
 func (a *App) PairLANDevice(peerAddr, pin string) (*services.PairedDevice, error) {
 	return services.PairWithLANPeer(a.safeCtx(), peerAddr, pin)
+}
+
+func (a *App) IsAutoShadowEnvEnabled(repoPath string) bool {
+	return services.IsAutoShadowEnabled(repoPath)
+}
+
+func (a *App) SetAutoShadowEnvEnabled(repoPath string, enabled bool) (*services.AutoShadowResult, error) {
+	if err := services.SetAutoShadowEnabled(repoPath, enabled); err != nil {
+		return nil, err
+	}
+	if enabled {
+		if !services.IsGlobalHookInstalled() && !services.IsRepoHookInstalled(repoPath) {
+			_ = services.InstallRepoPreCommitHook(repoPath)
+		}
+		return services.AutoShadowRepoEnvFiles(repoPath, services.AutoShadowOptions{})
+	}
+	return &services.AutoShadowResult{Enabled: false}, nil
+}
+
+func (a *App) SyncGitHubDeviceRing() (int, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return 0, err
+	}
+	cfg := services.LoadSyncConfig()
+	keys, err := services.SyncGitHubDeviceRing(ctx, a.db, user.ID, cfg.GitHubAccount)
+	if err != nil {
+		return 0, err
+	}
+	return len(keys), nil
+}
+
+func (a *App) ListGitHubVaultSnapshots() ([]services.GitHubVaultSnapshotSummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ListGitHubVaultSnapshots(ctx, a.db, user.ID, services.LoadSyncConfig())
+}
+
+func (a *App) PullGitHubVaultSnapshot(accountName, snapshotPath, targetDir, passphrase string, applyWorktree, force bool) (*services.ShelfImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.PullGitHubVaultSnapshot(ctx, a.db, user.ID, accountName, snapshotPath, targetDir, passphrase, services.ShelfImportOptions{
+		ApplyWorktree: applyWorktree,
+		Force:         force,
+	})
+}
+
+func (a *App) AutoSyncAllDevices(force bool) (*services.AutoSyncRunSummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	roots := a.GetScanRoots()
+	var repoPaths []string
+	for _, r := range roots {
+		if scanned, sErr := services.ScanRepositories(a.db, ctx, r); sErr == nil {
+			for _, sr := range scanned {
+				repoPaths = append(repoPaths, sr.Path)
+			}
+		}
+	}
+	return services.AutoSyncWatchedRepos(ctx, a.db, user.ID, repoPaths, force)
 }
 
 // --- Helpers ---
