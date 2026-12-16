@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are released on the latest `v2.5.x` minor line and published with verified SHA-256 checksums on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
+Security fixes are released on the latest `v2.6.x` minor line and published with verified SHA-256 checksums on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
 
 ## Local-First Cryptography & Isolation Architecture
 
@@ -11,10 +11,11 @@ GitMultiverse is designed **local-first**: your Git credentials, SSH keys, `.env
 - **OS-Backed Device Master Key:**
   - **Windows:** Wrapped via Win32 DPAPI (`CryptProtectData` / `CRYPTPROTECT_UI_FORBIDDEN`) with app-specific entropy (`GMK-DPAPI-V2:`) and owner-only NTFS ACLs.
   - **macOS / Linux:** Stored via macOS Keychain (`security`) or Linux Secret Service (`secret-tool`) with automatic migration from legacy file keys and exclusive `0600` file permissions + symlink/reparse-point refusal.
-- **At-Rest Credential Encryption:** Personal Access Tokens and OAuth tokens in the local SQLite vault are encrypted with AES-256-GCM using HKDF-derived per-record keys.
-- **Post-Quantum `.env.gitm` Vault (`GITM-VAULT-VER=2`):**
-  - Values are encrypted with `age` post-quantum hybrid recipients (`mlkem768x25519` / `age1pq1...`) by default (`enc:v2:` with key-committed AAD), protected by an HKDF-derived whole-file HMAC-SHA256 (`# GITM-MAC=`) that rejects tampering or plaintext injection on `unlock` / `env run`.
-  - `gitm env run` injects decrypted values directly into child process memory without writing a plaintext `.env` file to disk, and blocks execution-hijacking variables (`LD_PRELOAD`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `PATH`, etc.) by default (`exit 3`).
+- **At-Rest Credential Encryption:** Personal Access Tokens and OAuth tokens in the local SQLite vault are encrypted with AES-256-GCM using PBKDF2-HMAC-SHA256-derived per-record salted keys.
+- **Age-Hybrid `.env.gitm` Vault (`GITM-VAULT-VER=2`):**
+  - By default, the local device recipient uses the age hybrid construction (`X25519 + ML-KEM-768`, `age1pq1...`). Explicit SSH or standard-age compatibility recipients can add classical slots; because each slot can unwrap the same DEK, any classical slot means the vault is not PQ-only.
+  - V2 values use per-variable AES-256-GCM and a whole-file HMAC-SHA256. The current MAC subkey is derived with HMAC-SHA256 plus a domain-separation label and the wrapped DEK (not HKDF). The MAC covers the version, wrapped DEK, canonical recipient-spec header, encrypted format header, and ordered variable entries. The human-readable recipient-label header is not MAC-covered; scan-time metadata is unverified until decrypt/unlock validates the MAC.
+  - `gitm env run` avoids materializing a plaintext `.env` file by default and blocks execution-hijacking variables (`LD_PRELOAD`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `PATH`, etc.) unless explicitly allowed; the launched child process can still read the environment variables it receives.
 - **GitHub Browser Sign-In (RFC 8628 Device Flow):** Uses a public OAuth App Client ID with **zero embedded client secrets**. Tokens are exchanged directly between your device and GitHub over HTTPS and redacted from all CLI logs and error output.
 - **Credential Helper Isolation (`!gitm credential`):** Requires explicit `https` transport, checks repository/host ownership against the active folder, never leaks cached credentials from another account on vault lookup miss (`quit=1`), and clears preceding OS helpers cleanly.
 - **Safe Git Subprocesses & Secret/Conflict Guards:**

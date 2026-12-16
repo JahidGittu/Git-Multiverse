@@ -256,8 +256,15 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		result.GPGKey = gpgKey
 	}
 
-	// Ensure gitm credential helper is registered if a stored PAT exists for this account.
-	if result.HasStoredToken {
+	// Ensure gitm credential helper is registered whenever a stored PAT exists OR when
+	// the account/repo uses HTTPS without SSH-only isolation (preventing tokenless GCM fallback).
+	shouldEnableCredHelper := result.HasStoredToken || (account.SSHKeyID == nil && result.SSHKey == "")
+	if !shouldEnableCredHelper && scope == ScopeLocal && absDir != "" {
+		if rURL := strings.ToLower(strings.TrimSpace(getPrimaryOrAnyRemoteURL(absDir))); strings.HasPrefix(rURL, "http://") || strings.HasPrefix(rURL, "https://") {
+			shouldEnableCredHelper = true
+		}
+	}
+	if shouldEnableCredHelper {
 		if err := fixGitCredentialHelper(); err == nil {
 			result.CredentialHelper = true
 		} else {
@@ -443,6 +450,27 @@ func LookupSSHConfigHostAlias(host string) (isAlias bool, realHostName string) {
 func IsSSHConfigHostAlias(host string) bool {
 	ok, _ := LookupSSHConfigHostAlias(host)
 	return ok
+}
+
+// EnsureGitCredentialHelper guarantees global !gitm credential helper isolation.
+func EnsureGitCredentialHelper() error {
+	return fixGitCredentialHelper()
+}
+
+func fixGitCredentialHelperIfNeeded(repoPath string, account *models.Account) error {
+	if account == nil {
+		return nil
+	}
+	if account.SSHKeyID == nil {
+		return fixGitCredentialHelper()
+	}
+	if repoPath != "" {
+		rURL := strings.ToLower(strings.TrimSpace(getPrimaryOrAnyRemoteURL(repoPath)))
+		if strings.HasPrefix(rURL, "http://") || strings.HasPrefix(rURL, "https://") {
+			return fixGitCredentialHelper()
+		}
+	}
+	return nil
 }
 
 func providerDefaultHost(provider string) string {

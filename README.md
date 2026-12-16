@@ -6,7 +6,7 @@
 
 **One Developer. Multiple Accounts. Complete Control.**
 
-Isolate multi-account Git identities without HTTP `403` collisions, encrypt `.env` secrets with post-quantum `age`, snapshot pre-AI edits outside branch history, and move unfinished work across laptops with encrypted `.gmshelf` bundles — all from one local-first CLI (`gitm`) and cross-platform Desktop Workbench.
+Isolate multi-account Git identities to reduce wrong-account and identity collisions, protect `.env` secrets with an age-based encrypted vault, snapshot pre-AI edits outside branch history, and move unfinished work across laptops with encrypted `.gmshelf` bundles — all from one local-first CLI (`gitm`) and cross-platform Desktop Workbench.
 
 [![CI](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml/badge.svg)](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/JahidGittu/Git-Multiverse?display_name=tag&sort=semver)](https://github.com/JahidGittu/Git-Multiverse/releases/latest)
@@ -48,11 +48,13 @@ gitm shelf pull fintech-api --apply
 
 | Capability | GitMultiverse (`gitm`) | Manual `includeIf` | `dotenvx` | `gh` CLI | `git stash` |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| **Zero-403 multi-account HTTPS + SSH** | Native browser sign-in, per-folder `user.name/email`, `!gitm credential` isolation, `IdentitiesOnly` SSH, self-healing `403` push rescue | Manual `.gitconfig` + `~/.ssh/config` edits | No | GitHub-only auth | No |
-| **Post-quantum `.env` vault + disk-free exec** | `mlkem768x25519` + whole-file HMAC (`GITM-VAULT-VER=2`), diff-readable `.env.gitm`, `gitm env run` in RAM | No | Yes (`secp256k1`) | No | No |
+| **Wrong-account / identity-collision prevention** | Native browser sign-in, per-folder `user.name/email`, `!gitm credential` isolation, `IdentitiesOnly` SSH, diagnostics and recovery for authentication failures | Manual `.gitconfig` + `~/.ssh/config` edits | No | GitHub-only auth | No |
+| **`.env` vault + disk-free file execution** | Age hybrid recipient slots when every recipient is hybrid; whole-file HMAC (`GITM-VAULT-VER=2`); explicit legacy SSH compatibility, which makes a mixed vault non-PQ-only | No | Yes (`secp256k1`) | No | No |
 | **Pre-AI non-destructive checkpoints** | Per-worktree hidden `refs/gitm-checkpoints/<wt>/`, selective path restore, auto undo backup, never indexes `.env` | No | No | No | Pollutes stash stack / drops untracked |
 | **Fail-closed commit & push guards** | Blocks `.env`, PEM keys, API tokens, `>95 MB` blobs across push range, and merge conflict markers (`exit 3`) | Manual hooks | Pre-commit only | Server-side GH013 | No |
 | **Encrypted offline laptop handoff** | `.gmshelf` bundle (unpushed commits + untracked files + optional `.env` pocket), masked `-p` prompt, dry-run default | No | No | Requires push | Local only |
+
+**Security claim boundaries:** GitMultiverse helps prevent wrong-account and identity collisions, but cannot guarantee that every HTTP `403` is eliminated; provider permissions, SSO, token scopes, branch protection, and provider policy remain authoritative. A vault is PQ-only only when every usable recipient path is hybrid/PQ. Any non-hybrid recipient path (for example, classical SSH or standard age) makes the vault non-PQ-only: mixed when combined with hybrid recipients, otherwise non-PQ-only.
 
 ---
 
@@ -132,7 +134,7 @@ gitm sync                                            # Safe pull --rebase --auto
 gitm undo --move feat/wip                            # Move unpushed commits to new branch & rewind source safely
 gitm fix --apply                                     # Fix wrong-email unpushed commits (protects signed commits)
 
-# Post-quantum .env vault & sharing
+# Encrypted .env vault & sharing (age-hybrid by default)
 gitm env lock .env --to github:teammate              # Diff-readable .env.gitm (preserves existing teammates)
 gitm env unlock .env.gitm                            # Byte-identical local .env restore
 gitm env run -- npm run dev                          # Run app without storing plaintext .env files on disk
@@ -165,7 +167,7 @@ Git-Multiverse/
 │   └── installer/            # Unix TUI installer
 ├── internal/
 │   ├── cmd/                  # Cobra commands, interactive pickers, exit-code contract
-│   ├── services/             # Vault crypto, OS keystore, .env PQ vault, checkpoints, shelf, push safety
+│   ├── services/             # Vault crypto, OS keystore, .env encrypted vault, checkpoints, shelf, push safety
 │   ├── config/               # XDG / GITM_CONFIG_DIR resolution & app configuration
 │   ├── database/             # Local SQLite store & migrations
 │   ├── handlers/             # Local API handlers & middleware
@@ -196,7 +198,7 @@ Features marked `[experimental]` are disabled by default until threat modeling a
 - **Getting Started & Full Guide:** [docs/getting-started.md](docs/getting-started.md) · [docs/GUIDE.md](docs/GUIDE.md)
 - **CLI Reference & Exit Codes (`0`/`1`/`2`/`3`):** [docs/cli-reference.md](docs/cli-reference.md) · [docs/exit-codes.md](docs/exit-codes.md)
 - **Distribution & Package Managers (Scoop, Homebrew, WinGet, Linux):** [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)
-- **Security Policy & Architecture Notes:** [SECURITY.md](SECURITY.md) · [docs/design/keystore.md](docs/design/keystore.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
+- **Security Policy & Architecture Notes:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/keystore.md](docs/design/keystore.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
 - **Open-Core Boundary & Changelog:** [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Contributing & Code of Conduct:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 

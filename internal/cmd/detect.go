@@ -30,6 +30,54 @@ Examples:
   gitm detect  # uses current repo's remote`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		format, _ := cmd.Flags().GetString("format")
+		strict, _ := cmd.Flags().GetBool("strict")
+		accountArg, _ := cmd.Flags().GetString("account")
+
+		// Initialize database
+		db, err := initDB()
+		if err != nil {
+			return fmt.Errorf("failed to initialize database: %w", err)
+		}
+
+		if strings.TrimSpace(accountArg) != "" {
+			matched, mErr := resolveAccountByArg(context.Background(), db, accountArg)
+			if mErr != nil || matched == nil {
+				if format == "email" || format == "name" {
+					return nil
+				}
+				if format == "json" {
+					fmt.Println("null")
+					return nil
+				}
+				return mErr
+			}
+			switch format {
+			case "email":
+				fmt.Print(matched.Email)
+				return nil
+			case "name":
+				fmt.Print(matched.Name)
+				return nil
+			case "json":
+				b, _ := json.Marshal(struct {
+					Account string `json:"account"`
+					Email   string `json:"email"`
+					Name    string `json:"name"`
+				}{
+					Account: matched.Name,
+					Email:   matched.Email,
+					Name:    matched.AuthorName(),
+				})
+				fmt.Println(string(b))
+				return nil
+			default:
+				fmt.Printf("%s <%s>\n", matched.Name, matched.Email)
+				return nil
+			}
+		}
+
 		url := ""
 		if len(args) > 0 {
 			url = args[0]
@@ -49,15 +97,6 @@ Examples:
 					return err
 				}
 			}
-		}
-		verbose, _ := cmd.Flags().GetBool("verbose")
-		format, _ := cmd.Flags().GetString("format")
-		strict, _ := cmd.Flags().GetBool("strict")
-
-		// Initialize database
-		db, err := initDB()
-		if err != nil {
-			return fmt.Errorf("failed to initialize database: %w", err)
 		}
 
 		cfg := config.NewConfig()
@@ -190,6 +229,7 @@ Example:
 		verbose, _ := cmd.Flags().GetBool("verbose")
 		skipSelect, _ := cmd.Flags().GetBool("skip-select")
 		autoRule, _ := cmd.Flags().GetBool("auto-rule")
+		autoShadow, _ := cmd.Flags().GetBool("auto-shadow")
 		explicitAcc, _ := cmd.Flags().GetString("account")
 
 		// Initialize database
@@ -309,23 +349,31 @@ Example:
 			return fmt.Errorf("clone failed: %w", err)
 		}
 
-		// Add directory rule if --auto-rule
-		if autoRule {
-			clonedPath := resolveClonePath(args)
-			if clonedPath != "" {
-				var fullAcc *models.Account
-				var loadedAcc models.Account
-				if db.WithContext(ctx).Preload("SSHKey").First(&loadedAcc, "id = ?", selectedAccount.ID).Error == nil {
-					fullAcc = &loadedAcc
-				} else {
-					fullAcc = selectedAccount
-				}
-				if err := services.AddDirectoryRuleForAccount(clonedPath, fullAcc); err != nil {
-					fmt.Printf("\n⚠️  Clone OK, but auto-rule failed: %v\n", err)
-				} else {
-					fmt.Printf("\n✅ Directory rule added: %s → %s\n", clonedPath, selectedAccount.Name)
+		// Add directory rule if --auto-rule and enable .env auto-shadow if --auto-shadow
+		clonedPath := resolveClonePath(args)
+		if autoRule && clonedPath != "" {
+			var fullAcc *models.Account
+			var loadedAcc models.Account
+			if db.WithContext(ctx).Preload("SSHKey").First(&loadedAcc, "id = ?", selectedAccount.ID).Error == nil {
+				fullAcc = &loadedAcc
+			} else {
+				fullAcc = selectedAccount
+			}
+			if err := services.AddDirectoryRuleForAccount(clonedPath, fullAcc); err != nil {
+				fmt.Printf("\n⚠️  Clone OK, but auto-rule failed: %v\n", err)
+			} else {
+				fmt.Printf("\n✅ Directory rule added: %s → %s\n", clonedPath, selectedAccount.Name)
+			}
+		}
+		if autoShadow && clonedPath != "" {
+			if err := services.SetAutoShadowEnabled(clonedPath, true); err == nil {
+				if !services.IsGlobalHookInstalled() {
+					_ = services.InstallRepoPreCommitHook(clonedPath)
 				}
 			}
+		}
+		if syncCfg := services.LoadSyncConfig(); syncCfg.AutoWatchNewRepos && clonedPath != "" {
+			_ = services.AddWatchedRepoToSyncConfig(clonedPath)
 		}
 
 		fmt.Printf("\n✅ Repository cloned successfully with account '%s' configured!\n", selectedAccount.Name)
@@ -388,9 +436,11 @@ func init() {
 	detectCmd.Flags().BoolP("verbose", "v", false, "Show detailed detection information")
 	detectCmd.Flags().String("format", "", "Output format for hooks: email (output only email), name, json")
 	detectCmd.Flags().Bool("strict", false, "Only return accounts matching an explicit pattern/domain/org rule (skip fallback defaults)")
+	detectCmd.Flags().String("account", "", "Look up configured email/identity directly by bound account profile name")
 	cloneCmd.Flags().BoolP("verbose", "v", false, "Show verbose output during clone")
 	cloneCmd.Flags().BoolP("skip-select", "y", false, "Skip account selection and use auto-detected account")
 	cloneCmd.Flags().Bool("auto-rule", false, "Add directory rule so identity auto-applies when entering the cloned folder")
+	cloneCmd.Flags().Bool("auto-shadow", true, "Automatically enable zero-command .env -> .env.gitm shadow protection on clone")
 	cloneCmd.Flags().StringP("account", "a", "", "Account profile name or email to use explicitly")
 }
 

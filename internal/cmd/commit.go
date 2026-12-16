@@ -234,8 +234,26 @@ func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, ye
 		}
 	}
 
+	var shadowRes *services.AutoShadowResult
+	if !allowSecrets && services.IsAutoShadowEnabled(".") {
+		if sr, sErr := services.AutoShadowRepoEnvFiles(".", services.AutoShadowOptions{StageEncrypted: true}); sErr == nil && sr != nil {
+			shadowRes = sr
+			if sr.EmptyAfterUnstage {
+				return newSafetyBlockError("blocked plaintext .env from commit history (.env kept safely on disk; .env.gitm is already up to date — nothing left to commit)")
+			}
+			if len(sr.Created) > 0 || len(sr.Updated) > 0 {
+				changed := append([]string{}, sr.Created...)
+				changed = append(changed, sr.Updated...)
+				fmt.Printf("  🔐 [GitMultiverse] Auto-encrypted %s (plaintext .env stays gitignored on disk)\n", strings.Join(changed, ", "))
+			}
+		}
+	}
+
 	if !stageAll && !amend {
 		if wt, wErr := services.GetRepoWorkingTree("."); wErr == nil && wt.StagedCount == 0 {
+			if shadowRes != nil && len(shadowRes.UnstagedPlain) > 0 {
+				return newSafetyBlockError("blocked plaintext .env from commit history (.env kept safely on disk)")
+			}
 			if wt.Clean {
 				return fmt.Errorf("working tree is clean — nothing to commit")
 			}
@@ -265,6 +283,7 @@ func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, ye
 	c.Stdin = os.Stdin
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
+	c.Env = append(os.Environ(), "GITM_SKIP_POST_COMMIT_SYNC=1")
 	// R13: When --reset-author is passed, bind author and committer explicitly from the active Git config/account.
 	if resetAuthor {
 		activeNameOut, _ := pkgGit.SafeReadOnly(".", "config", "user.name").Output()
@@ -272,7 +291,7 @@ func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, ye
 		activeName := strings.TrimSpace(string(activeNameOut))
 		activeEmail := strings.TrimSpace(string(activeEmailOut))
 		if activeName != "" && activeEmail != "" {
-			c.Env = append(os.Environ(),
+			c.Env = append(c.Env,
 				"GIT_AUTHOR_NAME="+activeName,
 				"GIT_AUTHOR_EMAIL="+activeEmail,
 				"GIT_COMMITTER_NAME="+activeName,
@@ -286,6 +305,17 @@ func runSafeCommitCLI(message string, stageAll, amend, resetAuthor, noVerify, ye
 	nameOut, _ := pkgGit.SafeReadOnly(".", "config", "user.name").Output()
 	emailOut, _ := pkgGit.SafeReadOnly(".", "config", "user.email").Output()
 	fmt.Printf("  ✅ Committed [%s · %s]\n", strings.TrimSpace(string(nameOut)), strings.TrimSpace(string(emailOut)))
+
+	// Debounced AutoOnCommit sync (instant no-op if paused or disabled or unwatched)
+	if syncCfg := services.LoadSyncConfig(); syncCfg.AutoOnCommit && syncCfg.Policy != services.RoutingPolicyPaused {
+		if syncDB, dErr := initDB(); dErr == nil && syncDB != nil {
+			if u, uErr := repository.NewUserRepository(syncDB).FindOrCreateGuest(context.Background(), "GitMultiverse User"); uErr == nil && u != nil {
+				if synced, _ := services.TriggerAutoOnCommitSync(context.Background(), syncDB, u.ID, "."); synced {
+					fmt.Println("  ☁️  [GitMultiverse] Synced encrypted snapshot across peer devices")
+				}
+			}
+		}
+	}
 	return nil
 }
 

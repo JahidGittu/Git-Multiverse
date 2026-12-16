@@ -9,6 +9,7 @@ import (
 
 	"github.com/JahidGittu/Git-Multiverse/internal/repository"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -45,6 +46,7 @@ var (
 	shelfFolderPath       string
 	shelfGitHubAccount    string
 	shelfSyncAutoOnCommit bool
+	shelfSyncHookMode     bool
 	shelfSyncAll          bool
 	shelfSyncQuiet        bool
 )
@@ -277,6 +279,9 @@ var shelfPolicyCmd = &cobra.Command{
 		cfg := services.LoadSyncConfig()
 		if len(args) == 0 && !cmd.Flags().Changed("folder") && !cmd.Flags().Changed("github-account") && !cmd.Flags().Changed("include-env") && !cmd.Flags().Changed("auto-commit") {
 			fmt.Printf("\n  Routing policy:    %s\n", cfg.Policy)
+			if cfg.SyncScope != "" {
+				fmt.Printf("  Sync scope:        %s (%d repo(s))\n", cfg.SyncScope, len(cfg.WatchedRepos))
+			}
 			if cfg.GitHubAccount != "" {
 				fmt.Printf("  GitHub account:    %s\n", cfg.GitHubAccount)
 			}
@@ -284,7 +289,9 @@ var shelfPolicyCmd = &cobra.Command{
 				fmt.Printf("  Sync folder:       %s\n", cfg.SyncFolder)
 			}
 			fmt.Printf("  Encrypted .env:    %t\n", cfg.AutoIncludeEnv)
-			fmt.Printf("  Auto on commit:    %t\n\n", cfg.AutoOnCommit)
+			fmt.Printf("  Auto on commit:    %t\n", cfg.AutoOnCommit)
+			fmt.Printf("  Auto-watch init:   %t\n", cfg.AutoWatchNewRepos)
+			fmt.Printf("  LAN experimental:  %t (GITM_EXPERIMENTAL_LAN=1)\n\n", cfg.ExperimentalLANEnabled)
 			return nil
 		}
 		if len(args) > 0 {
@@ -315,6 +322,39 @@ var shelfSyncCmd = &cobra.Command{
 	Short: "Encrypt & push current (or all) local repos to peer devices (LAN -> GitHub Private Vault -> Folder)",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg := services.LoadSyncConfig()
+		if shelfSyncHookMode {
+			// Ultra-fast no-op exit BEFORE opening DB if paused, AutoOnCommit off, or unwatched repo.
+			if cfg.Policy == services.RoutingPolicyPaused || !cfg.AutoOnCommit {
+				return nil
+			}
+			repoDir := "."
+			if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+				repoDir = args[0]
+			}
+			if root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir); ok {
+				repoDir = root
+			} else if abs, aErr := filepath.Abs(repoDir); aErr == nil {
+				repoDir = abs
+			}
+			if !services.IsRepoWatchedForSync(cfg, repoDir) {
+				return nil
+			}
+			db, dbErr := initDB()
+			if dbErr != nil || db == nil {
+				return nil
+			}
+			u, uErr := repository.NewUserRepository(db).FindOrCreateGuest(cmd.Context(), "GitMultiverse User")
+			if uErr != nil || u == nil {
+				return nil
+			}
+			synced, _ := services.TriggerAutoOnCommitSync(cmd.Context(), db, u.ID, repoDir)
+			if synced && !shelfSyncQuiet {
+				fmt.Println("  ☁️  [GitMultiverse] Synced committed snapshot to peer devices")
+			}
+			return nil
+		}
+
 		db, dbErr := initDB()
 		var userID uuid.UUID
 		if dbErr == nil && db != nil {
@@ -324,7 +364,6 @@ var shelfSyncCmd = &cobra.Command{
 		} else {
 			db = nil
 		}
-		cfg := services.LoadSyncConfig()
 		if cfg.Policy == services.RoutingPolicyPaused {
 			cfg.Policy = services.RoutingPolicyAuto
 		}
@@ -332,12 +371,16 @@ var shelfSyncCmd = &cobra.Command{
 			cfg.AutoIncludeEnv = shelfIncludeEnv
 		}
 		if shelfSyncAll {
-			roots := services.ResolveDefaultWorkspaceRoots()
 			var repoPaths []string
-			for _, wr := range roots {
-				if scanned, sErr := services.ScanRepositories(db, cmd.Context(), wr); sErr == nil {
-					for _, sr := range scanned {
-						repoPaths = append(repoPaths, sr.Path)
+			if strings.EqualFold(cfg.SyncScope, "selected") && len(cfg.WatchedRepos) > 0 {
+				repoPaths = append(repoPaths, cfg.WatchedRepos...)
+			} else {
+				roots := services.ResolveDefaultWorkspaceRoots()
+				for _, wr := range roots {
+					if scanned, sErr := services.ScanRepositories(db, cmd.Context(), wr); sErr == nil {
+						for _, sr := range scanned {
+							repoPaths = append(repoPaths, sr.Path)
+						}
 					}
 				}
 			}
@@ -431,6 +474,9 @@ var shelfPullCmd = &cobra.Command{
 		targetDir := ""
 		if len(args) > 1 {
 			targetDir = args[1]
+		} else if strings.TrimSpace(chosen.LocalMatchPath) != "" {
+			targetDir = chosen.LocalMatchPath
+			fmt.Printf("  Matched local checkout by root fingerprint: %s\n", targetDir)
 		} else {
 			targetDir = filepath.Join(".", chosen.Manifest.RepoName)
 		}
@@ -531,6 +577,7 @@ func init() {
 
 	shelfSyncCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", true, "Include encrypted .env pocket inside snapshot")
 	shelfSyncCmd.Flags().BoolVar(&shelfSyncAll, "all", false, "Sync all watched local repositories with unpushed or uncommitted edits")
+	shelfSyncCmd.Flags().BoolVar(&shelfSyncHookMode, "auto-on-commit", false, "Triggered automatically after commits (fast no-op when paused or unwatched)")
 	shelfSyncCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Optional portable passphrase")
 	shelfSyncCmd.Flags().BoolVar(&shelfSyncQuiet, "quiet", false, "Suppress informational output")
 

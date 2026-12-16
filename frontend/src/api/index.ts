@@ -47,6 +47,7 @@ import type {
   EnvFileSummary,
   EnvEntry,
   EnvLockResult,
+  RepoTeammatesDiscovery,
   CheckpointInfo,
   CheckpointRestoreResult,
   CommitSuggestResult,
@@ -906,7 +907,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.6.1',
+        appVersion: '2.6.2',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -968,7 +969,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         summaryText:
           '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.6.1 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.6.1',
+        appVersion: '2.6.2',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -979,8 +980,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '2.6.1',
-        latestVersion: '2.6.1',
+        currentVersion: '2.6.2',
+        latestVersion: '2.6.2',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -988,11 +989,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '2.6.1',
-        newVersion: '2.6.1',
+        oldVersion: '2.6.2',
+        newVersion: '2.6.2',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (2.6.1).',
+        message: 'Already on latest version (2.6.2).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1304,9 +1305,51 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           varCount: 2,
           encryptedCount: 2,
           hasVaultMate: false,
+          cryptoMode: 'pq-only',
+          recipients: ['age1pq...local'],
           keys: [
-            { key: 'DATABASE_URL', maskedValue: 'enc:v1:••••', encrypted: true },
-            { key: 'STRIPE_KEY', maskedValue: 'enc:v1:••••', encrypted: true },
+            { key: 'DATABASE_URL', maskedValue: 'enc:v2:••••', encrypted: true },
+            { key: 'STRIPE_KEY', maskedValue: 'enc:v2:••••', encrypted: true },
+          ],
+        },
+        {
+          name: '.env.staging.gitm',
+          kind: 'vault',
+          gitIgnored: false,
+          sizeBytes: 512,
+          varCount: 1,
+          encryptedCount: 1,
+          hasVaultMate: false,
+          cryptoMode: 'mixed-pq-non-pq',
+          recipients: ['age1pq...local', 'ssh-ed25519:SHA256:sarah'],
+          keys: [
+            { key: 'STAGING_API_KEY', maskedValue: 'enc:v2:••••', encrypted: true },
+          ],
+        },
+        {
+          name: '.env.ssh.gitm',
+          kind: 'vault',
+          gitIgnored: false,
+          sizeBytes: 380,
+          varCount: 1,
+          encryptedCount: 1,
+          hasVaultMate: false,
+          cryptoMode: 'non-pq-only',
+          recipients: ['ssh-ed25519:SHA256:legacy'],
+          keys: [
+            { key: 'LEGACY_TOKEN', maskedValue: 'enc:v2:••••', encrypted: true },
+          ],
+        },
+        {
+          name: '.env.v1.gitm',
+          kind: 'vault',
+          gitIgnored: false,
+          sizeBytes: 310,
+          varCount: 1,
+          encryptedCount: 1,
+          hasVaultMate: false,
+          keys: [
+            { key: 'OLD_KEY', maskedValue: 'enc:v1:••••', encrypted: true },
           ],
         },
       ] satisfies EnvFileSummary[] as T;
@@ -1317,6 +1360,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         varCount: 2,
         recipientCount: 1,
         recipients: ['age1pq...local'],
+        cryptoMode: 'pq-only',
         gitignoreAdded: false,
       } satisfies EnvLockResult as T;
     case 'UnlockRepoEnvFile':
@@ -1328,6 +1372,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         varCount: 2,
         recipientCount: 1,
         recipients: ['age1pq...rotated'],
+        cryptoMode: 'pq-only',
         gitignoreAdded: false,
       } satisfies EnvLockResult as T;
     case 'SealRepoEnvForGitHub':
@@ -1373,8 +1418,59 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         redactedDiffPreview: 'Modified files only (secrets scrubbed)',
         changedFiles: ['frontend/src/views/WorkspaceView.tsx'],
       } satisfies CommitSuggestResult as T;
+    case 'DiscoverRepoTeammates':
+      return {
+        repoOwner: 'alex-work',
+        repoName: 'fintech-api',
+        provider: 'github',
+        sourceNote: 'Loaded 2 collaborator(s) from GitHub alex-work/fintech-api',
+        teammates: [
+          {
+            username: 'sarah-dev',
+            role: 'write',
+            source: 'github-collab',
+            sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewSarahKey'],
+            keyTypes: ['ssh-ed25519'],
+            fingerprints: ['SHA256:PreviewSarahFingerprint'],
+            ready: true,
+            alreadyIn: true,
+          },
+          {
+            username: 'rafi-backend',
+            role: 'write',
+            source: 'github-collab',
+            sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewRafiKey'],
+            keyTypes: ['ssh-ed25519'],
+            fingerprints: ['SHA256:PreviewRafiFingerprint'],
+            ready: true,
+            alreadyIn: false,
+          },
+        ],
+      } satisfies RepoTeammatesDiscovery as T;
+    case 'UpdateRepoEnvTeamSharing':
+      return {
+        sourceFile: '.env',
+        vaultFile: '.env.gitm',
+        varCount: 2,
+        recipientCount: Array.isArray(args[2]) ? args[2].length + 1 : 1,
+        recipients: ['age1pq...local', ...(Array.isArray(args[2]) ? (args[2] as string[]) : [])],
+        gitignoreAdded: true,
+      } satisfies EnvLockResult as T;
+    case 'ListScanDrives':
+      return ['C:\\', 'D:\\'] as T;
+    case 'DiscoverGitRepos':
+      return previewState.repos as T;
     case 'GetSyncConfig':
-      return { policy: 'auto', syncFolder: '', autoIncludeEnv: true, autoOnCommit: true } satisfies SyncConfig as T;
+      return {
+        policy: 'paused',
+        syncFolder: '',
+        autoIncludeEnv: true,
+        autoOnCommit: true,
+        syncScope: 'selected',
+        watchedRepos: [defaultPath],
+        autoWatchNewRepos: true,
+        experimentalLanEnabled: false,
+      } satisfies SyncConfig as T;
     case 'SaveSyncConfig':
     case 'StopLANReceiveSession':
       return undefined as T;
@@ -1779,6 +1875,17 @@ export const sealRepoEnvForGitHub = (
 ) => callGo<string>('SealRepoEnvForGitHub', repoPath, fileName, githubUser, allowRSA);
 export const revealRepoEnvFile = (repoPath: string, fileName: string) =>
   asList(callGo<EnvEntry[]>('RevealRepoEnvFile', repoPath, fileName));
+export const discoverRepoTeammates = (repoPath: string, allowRSA = false) =>
+  callGo<RepoTeammatesDiscovery>('DiscoverRepoTeammates', repoPath, allowRSA);
+export const updateRepoEnvTeamSharing = (
+  repoPath: string,
+  fileName: string,
+  recipients: string[],
+  replaceExisting = true
+) => callGo<EnvLockResult>('UpdateRepoEnvTeamSharing', repoPath, fileName, recipients, replaceExisting);
+export const listScanDrives = () => asList(callGo<string[]>('ListScanDrives'));
+export const discoverGitRepos = (roots: string[] = [], scanAllDrives = false) =>
+  asList(callGo<RepoScanResult[]>('DiscoverGitRepos', roots, scanAllDrives));
 export const listCheckpoints = (repoPath: string) =>
   asList(callGo<CheckpointInfo[]>('ListCheckpoints', repoPath));
 export const createCheckpoint = (repoPath: string, label = '') =>

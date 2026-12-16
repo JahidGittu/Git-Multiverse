@@ -252,6 +252,14 @@ Examples:
 			} else {
 				_ = pkgGit.Safe(absTarget, "remote", "add", "origin", remoteURL).Run()
 			}
+			if !isSSHRemote && !res.CredentialHelper {
+				if services.EnsureGitCredentialHelper() == nil {
+					res.CredentialHelper = true
+				}
+			}
+		}
+		if syncCfg := services.LoadSyncConfig(); syncCfg.AutoWatchNewRepos {
+			_ = services.AddWatchedRepoToSyncConfig(absTarget)
 		}
 
 		fmt.Println()

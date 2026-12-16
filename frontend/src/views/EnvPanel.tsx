@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CheckSquare,
   Copy,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
   Lock,
+  Plus,
   RefreshCw,
   Send,
   ShieldCheck,
+  Square,
   Unlock,
+  Users,
 } from 'lucide-react';
 import StatusPill from '../components/StatusPill';
 import {
+  discoverRepoTeammates,
   inspectRepoEnvFiles,
   isAutoShadowEnvEnabled,
   lockRepoEnvFile,
@@ -21,8 +26,9 @@ import {
   sealRepoEnvForGitHub,
   setAutoShadowEnvEnabled,
   unlockRepoEnvFile,
+  updateRepoEnvTeamSharing,
 } from '../api';
-import type { EnvEntry, EnvFileSummary } from '../api/types';
+import type { EnvEntry, EnvFileSummary, RepoTeammateKey, RepoTeammatesDiscovery } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface EnvPanelProps {
@@ -39,6 +45,12 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
   const [sealFile, setSealFile] = useState<string>('');
   const [sealGitHubUser, setSealGitHubUser] = useState<string>('');
   const [sealedBlock, setSealedBlock] = useState<string>('');
+  const [teamFile, setTeamFile] = useState<string>('');
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamData, setTeamData] = useState<RepoTeammatesDiscovery | null>(null);
+  const [teamChecked, setTeamChecked] = useState<Record<string, boolean>>({});
+  const [teamCustomInput, setTeamCustomInput] = useState('');
+  const [teamCustomList, setTeamCustomList] = useState<string[]>([]);
 
   const loadFiles = useCallback(async () => {
     if (!repoPath) return;
@@ -79,6 +91,31 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
       toast(String(err), 'error');
     } finally {
       setBusy('');
+    }
+  };
+
+  const openTeamPanelForFile = async (fileName: string) => {
+    if (teamFile === fileName) {
+      setTeamFile('');
+      return;
+    }
+    setTeamFile(fileName);
+    setSealFile('');
+    setTeamLoading(true);
+    try {
+      const disc = await discoverRepoTeammates(repoPath, false);
+      setTeamData(disc);
+      const initChecked: Record<string, boolean> = {};
+      for (const t of disc.teammates || []) {
+        if (!t.isSelf && t.ready && t.alreadyIn) {
+          initChecked[t.username.toLowerCase()] = true;
+        }
+      }
+      setTeamChecked(initChecked);
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setTeamLoading(false);
     }
   };
 
@@ -157,6 +194,14 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
             const revealedVars = revealed[f.name]?.filter((e) => e.kind === 'var') || null;
             const isVault = f.kind === 'vault';
             const isPlain = f.kind === 'plaintext';
+            const cryptoMode = f.cryptoMode ?? 'unknown';
+            const cryptoModeLabel =
+              cryptoMode === 'pq-only' ? 'PQ recipient metadata' :
+              cryptoMode === 'mixed-pq-non-pq' ? 'Mixed: PQ + non-PQ' :
+              cryptoMode === 'non-pq-only' ? 'Non-PQ recipient metadata' :
+              'Protection mode unknown';
+            const cryptoModeTone = cryptoMode === 'pq-only' ? 'info' :
+              cryptoMode === 'unknown' ? 'muted' : 'warn';
             return (
               <div key={f.name} className="surface overflow-hidden">
                 <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
@@ -166,14 +211,31 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                       tone={isVault || f.kind === 'sealed' ? 'ok' : isPlain ? 'warn' : 'info'}
                       label={isVault ? 'Encrypted Vault (.gitm)' : f.kind === 'sealed' ? 'Sealed Archive (.sealed)' : f.kind === 'template' ? 'Template' : 'Plaintext'}
                     />
+                    {isVault && (
+                      <StatusPill tone={cryptoModeTone} label={cryptoModeLabel} />
+                    )}
                     {isPlain && (
                       <StatusPill
                         tone={f.gitIgnored ? 'ok' : 'critical'}
                         label={f.gitIgnored ? 'Gitignored' : 'NOT in .gitignore'}
                       />
                     )}
-                    <span className="text-[11px] text-app-dim">{f.varCount} vars</span>
+                    {f.driftFromPlaintext && (
+                      <StatusPill tone="warn" label="Unsynced Changes vs .env.gitm" />
+                    )}
+                    <span className="text-[11px] text-app-dim">{f.varCount} {f.varCount === 1 ? 'var' : 'vars'}</span>
                   </div>
+                  {isVault && (
+                    <p className="basis-full text-[11px] text-app-muted">
+                      {cryptoMode === 'pq-only'
+                        ? 'Recipient headers indicate hybrid/PQ keys. This scan does not verify the V2 integrity MAC; unlock the vault to verify its authenticated contents and metadata.'
+                        : cryptoMode === 'mixed-pq-non-pq'
+                          ? 'A non-PQ recipient path can recover the same key, so this vault is not PQ-only. This classification is inferred from unverified recipient metadata.'
+                          : cryptoMode === 'non-pq-only'
+                            ? 'Recipient headers indicate non-PQ keys only. This classification is inferred from unverified recipient metadata.'
+                            : 'Recipient metadata is missing or unrecognized. Protection mode cannot be determined from this scan.'}
+                    </p>
+                  )}
 
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {f.varCount > 0 && (
@@ -246,21 +308,210 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                     )}
 
                     {(isPlain || isVault) && (
-                      <button
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={() => {
-                          setSealFile(sealFile === f.name ? '' : f.name);
-                          setSealedBlock('');
-                        }}
-                        className="btn-primary py-1"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        Seal for Teammate
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => void openTeamPanelForFile(f.name)}
+                          className={teamFile === f.name ? 'btn-primary py-1' : 'btn-secondary py-1'}
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          Share with Team
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => {
+                            setTeamFile('');
+                            setSealFile(sealFile === f.name ? '' : f.name);
+                            setSealedBlock('');
+                          }}
+                          className="btn-primary py-1"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Seal 1-Off
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
+
+                {teamFile === f.name && (() => {
+                  const teammates: RepoTeammateKey[] = (teamData?.teammates || []).filter((t) => !t.isSelf);
+                  const readyTeammates = teammates.filter((t) => t.ready);
+                  const removedExisting = teammates.some(
+                    (t) => t.alreadyIn && !teamChecked[t.username.toLowerCase()]
+                  );
+                  const selectedHandles = teammates
+                    .filter((t) => t.ready && teamChecked[t.username.toLowerCase()])
+                    .flatMap((t) => (t.sshKeys && t.sshKeys.length > 0 ? t.sshKeys : [`github:${t.username}`]));
+                  const finalRecipients = [...selectedHandles, ...teamCustomList];
+                  return (
+                    <div className="px-4 py-3 bg-app-input/70 border-b border-app-border space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-app-text flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-app-accent-soft" />
+                            Team `.env.gitm` Encryption Recipients
+                          </div>
+                          <p className="text-[11px] text-app-muted">
+                            {teamData?.sourceNote || 'Select all ready collaborators or pick specific teammates. Your local PQ key is always included.'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={teamLoading || readyTeammates.length === 0}
+                            onClick={() => {
+                              const next: Record<string, boolean> = {};
+                              for (const t of readyTeammates) next[t.username.toLowerCase()] = true;
+                              setTeamChecked(next);
+                            }}
+                            className="btn-secondary py-1 text-[11px]"
+                          >
+                            Share with All Ready ({readyTeammates.length})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={teamLoading}
+                            onClick={() => {
+                              setTeamChecked({});
+                              setTeamCustomList([]);
+                            }}
+                            className="btn-ghost py-1 text-[11px]"
+                          >
+                            Only Me
+                          </button>
+                        </div>
+                      </div>
+
+                      {teamLoading ? (
+                        <div className="py-3 text-app-muted flex items-center gap-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-app-accent-soft" />
+                          Discovering repository collaborators &amp; GitHub SSH Ed25519 keys...
+                        </div>
+                      ) : teammates.length === 0 ? (
+                        <div className="py-2 text-[11px] text-app-muted">
+                          No GitHub collaborators detected for this repo yet — add a teammate manually below using <code className="font-mono">github:username</code>.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-app-border border border-app-border rounded bg-app-surface max-h-48 overflow-y-auto">
+                          {teammates.map((t) => {
+                            const key = t.username.toLowerCase();
+                            const checked = Boolean(teamChecked[key]);
+                            return (
+                              <button
+                                key={t.username}
+                                type="button"
+                                disabled={!t.ready}
+                                onClick={() =>
+                                  setTeamChecked((prev) => ({ ...prev, [key]: !prev[key] }))
+                                }
+                                className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                                  !t.ready
+                                    ? 'opacity-60 cursor-not-allowed'
+                                    : checked
+                                      ? 'bg-app-selected/40'
+                                      : 'hover:bg-app-hover/50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-app-accent-soft shrink-0">
+                                    {checked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 text-app-dim" />}
+                                  </span>
+                                  <span className="font-mono font-medium text-app-text">@{t.username}</span>
+                                  {t.role && <span className="pill-muted">{t.role}</span>}
+                                  {t.alreadyIn && <StatusPill tone="ok" withIcon={false} label="Shared" />}
+                                </div>
+                                <span className="text-[11px] text-app-dim truncate">
+                                  {t.ready
+                                    ? `${t.keyTypes?.join(', ') || 'ssh-ed25519'} ready`
+                                    : t.reason || 'No SSH key'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={teamCustomInput}
+                          onChange={(e) => setTeamCustomInput(e.target.value)}
+                          placeholder="Add teammate manually: github:alice, ssh-ed25519..., or age1..."
+                          className="input flex-1 min-w-[220px] py-1 text-xs font-mono"
+                        />
+                        <button
+                          type="button"
+                          disabled={!teamCustomInput.trim()}
+                          onClick={() => {
+                            const v = teamCustomInput.trim();
+                            if (!v) return;
+                            const spec = v.startsWith('ssh-') || v.startsWith('age1') || v.startsWith('github:') ? v : `github:${v.replace(/^@/, '')}`;
+                            setTeamCustomList((prev) => (prev.includes(spec) ? prev : [...prev, spec]));
+                            setTeamCustomInput('');
+                          }}
+                          className="btn-secondary py-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Add
+                        </button>
+                      </div>
+
+                      {teamCustomList.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {teamCustomList.map((spec) => (
+                            <button
+                              key={spec}
+                              type="button"
+                              onClick={() => setTeamCustomList((prev) => prev.filter((x) => x !== spec))}
+                              className="pill-muted hover:text-app-err"
+                              title="Click to remove"
+                            >
+                              {spec} ×
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {removedExisting && (
+                        <div className="p-2 rounded bg-app-warn/10 border border-app-warn/30 text-[11px] text-app-warn">
+                          Removing an existing teammate rotates `.env.gitm` keys for future commits. Remember to also rotate any upstream API/DB secrets they already read.
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button type="button" onClick={() => setTeamFile('')} className="btn-ghost py-1">
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busy) || teamLoading}
+                          onClick={async () => {
+                            setBusy(`team:${f.name}`);
+                            try {
+                              const r = await updateRepoEnvTeamSharing(repoPath, f.name, finalRecipients, true);
+                              toast(
+                                `Encrypted ${r.vaultFile.split(/[\\/]/).pop()} for ${r.recipientCount} recipient key(s)`,
+                                'success'
+                              );
+                              setTeamFile('');
+                              await loadFiles();
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setBusy('');
+                            }
+                          }}
+                          className="btn-primary py-1"
+                        >
+                          {busy === `team:${f.name}` && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          Save &amp; Encrypt Team Access
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {sealFile === f.name && (
                   <div className="px-4 py-3 bg-app-input border-b border-app-border space-y-2.5">

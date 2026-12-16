@@ -383,6 +383,9 @@ func TestVaultAndSeal_MixedPQAndSSHRecipients(t *testing.T) {
 	if len(lockRes.Recipients) < 2 {
 		t.Fatalf("expected >= 2 recipients recorded, got %+v", lockRes.Recipients)
 	}
+	if lockRes.CryptoMode != "mixed-pq-non-pq" {
+		t.Fatalf("expected mixed PQ/non-PQ recipient mode, got %q", lockRes.CryptoMode)
+	}
 	if !IsVerifiedEncryptedVaultFile(vaultPath) {
 		t.Fatalf("expected .env.gitm to verify cleanly")
 	}

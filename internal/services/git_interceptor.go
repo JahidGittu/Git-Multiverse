@@ -506,6 +506,7 @@ func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Acco
 		}
 	}
 
+	_ = fixGitCredentialHelperIfNeeded(repoPath, account)
 	return nil
 }
 

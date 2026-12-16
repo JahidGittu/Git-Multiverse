@@ -2,6 +2,23 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.6.2] - 2026-12-16
+
+### Added & Improved
+- **Origin Ownership Classifier (`repo_scanner.go` & Overview):** Third-party repositories cloned with plain `git clone` (inheriting global config without local binding or account/org rules) now classify cleanly as `External / Cloned` with their remote owner badge (`External · @owner`) and optional 1-click **Bind Account** selector instead of polluting your personal account lists.
+- **Google-Drive-Style `.git` Sync Scope & Whole-PC Discovery (`SyncScopePickerModal`, `DiscoverGitRepos`):** Sync stays safely paused until you explicitly approve `.git` repositories. Includes bounded **"Scan Whole PC (All Drives)"** and **"Scan Specific Folder..."** discovery, one-click **"Select My Repos Only"** exclusion of external clones, and `"Auto-watch new gitm init/clone repos"` opt-in.
+- **Smart Team `.env.gitm` Sharing (`DiscoverRepoTeammates`, `gitm env lock/rotate --team`, `EnvPanel`):** Automatically discovers GitHub repository collaborators (with safe git-history fallback) and resolves their `ssh-ed25519` key readiness so you can encrypt `.env.gitm` for **all ready teammates** OR toggle **individual collaborators**, with explicit rotation warnings when revoking access.
+- **Live `.env` Drift Detection & Edge-Case Guards:** Detects unsynced plaintext `.env` edits against `.env.gitm` in scans and UI (`Unsynced Changes vs .env.gitm`), auto-shadows `.env` before `gitm commit`, aborts cleanly instead of creating an empty commit if `git add -f .env` leaves zero staged diff, and wires `--auto-shadow` + hooks on `gitm clone`.
+- **1-Click Root-Hash Resume (`LocalMatchPath`):** Matches incoming GitHub Private Vault snapshots by `RepoFingerprint` to existing local checkouts for 1-click dry-run preview & resume in CLI (`gitm shelf pull <repo>`) and Desktop UI.
+- **Debounced CLI & Hook Auto-Commit Sync:** Wires debounced `AutoOnCommit` sync into `gitm commit` and `post-commit` hooks (instant no-op when paused, disabled, rebasing, or outside `watchedRepos`).
+- **Vault Crypto-Mode Classifier & Badges (`env_vault.go`, `gitm env`, `EnvPanel`):** Classifies `.env.gitm` recipient sets as `pq-only`, `mixed-pq-non-pq`, `non-pq-only`, or `unknown` from canonical `GITM-RECIPIENT-SPECS` headers (never spoofable display headers), emits CLI warnings on non-PQ/mixed recipients, clarifies `--allow-classical` help text, and displays truthful UI badges explicitly noting scan-time metadata is unverified until V2 MAC verification on unlock.
+- **V2 Integrity Tests & Architecture Specifications (`core_p0_regression_test.go`, `docs/ARCHITECTURE_SPEC_V1.md`, `docs/design/env-vault-crypto.md`):** Adds header-tampering MAC regression coverage (`GITM-RECIPIENT-SPECS` / `GITM-ENC-FORMAT`) and crypto-mode classification tests, refines security claim boundaries across `README.md`, `docs/GUIDE.md`, and `SECURITY.md` (`HMAC-SHA256` subkey + `PBKDF2-HMAC-SHA256` token store, accurate `env run` and HTTP `403` wording), and publishes the `v1.0` architecture & vault crypto specs.
+
+### Fixed
+- **Org/Client Repo Pre-Commit Wrong-Email Blocker (`hook.go` & `gitm detect --account`):** Repositories bound via `gitm init --account work` or `gitm use` now block wrong commit emails even when the org remote has no saved URL pattern.
+- **Tokenless `gitm init` / `gitm clone` Credential Helper (`profile_switcher.go`, `git_interceptor.go`):** Ensures global `!gitm credential` isolation applies cleanly for HTTPS/non-SSH bindings even before a PAT is stored so pushes never leak silently into stale OS credential managers.
+- **Honest Sync Copy & UI Version Consistency:** Surfaces `GITM_EXPERIMENTAL_LAN=1` gate clearly in Device Shelf LAN controls and syncs `2.6.2` metadata across CLI, Desktop, Wails, and build scripts.
+
 ## [2.5.8] - 2026-12-14
 
 ### Security

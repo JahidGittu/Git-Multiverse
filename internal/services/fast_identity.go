@@ -27,6 +27,14 @@ type FastIdentityInfo struct {
 	CommitSign   string
 }
 
+func fastIdentityHomeDir() string {
+	if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
 // FastReadRepoIdentity resolves effective Git identity, credential helper, signing config, and origin URL
 // purely in-process by reading Git config files in Git's precedence order (global -> includeIf -> local).
 func FastReadRepoIdentity(dir string) *FastIdentityInfo {
@@ -42,7 +50,7 @@ func FastReadRepoIdentity(dir string) *FastIdentityInfo {
 	// 1. Read global config (GIT_CONFIG_GLOBAL -> ~/.gitconfig)
 	globalPath := strings.TrimSpace(os.Getenv("GIT_CONFIG_GLOBAL"))
 	if globalPath == "" {
-		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		if home := fastIdentityHomeDir(); home != "" {
 			globalPath = filepath.Join(home, ".gitconfig")
 		}
 	}
@@ -294,7 +302,7 @@ func findGitDirFast(startDir string) (gitDir, repoRoot string) {
 
 func expandGitIncludePath(p, baseDir string) string {
 	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil {
+		if home := fastIdentityHomeDir(); home != "" {
 			return filepath.Join(home, p[2:])
 		}
 	}
@@ -317,7 +325,7 @@ func matchGitDirCondition(cond, normTargetSlash string) bool {
 		return false
 	}
 	if strings.HasPrefix(pattern, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
+		if home := fastIdentityHomeDir(); home != "" {
 			pattern = filepath.ToSlash(home) + pattern[1:]
 		}
 	}

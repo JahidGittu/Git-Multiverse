@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CheckSquare,
   Download,
   FolderOpen,
   Laptop,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import StatusPill from '../components/StatusPill';
+import SyncScopePickerModal from '../components/SyncScopePickerModal';
 import {
   autoSyncAllDevices,
   exportRepoShelfBundle,
@@ -67,6 +69,8 @@ export default function DeviceShelfDrawer({
   const [pairAddr, setPairAddr] = useState('');
   const [pairPin, setPairPin] = useState('');
   const [busy, setBusy] = useState('');
+  const [scopePickerOpen, setScopePickerOpen] = useState(false);
+  const [pendingActivationPolicy, setPendingActivationPolicy] = useState<SyncRoutingPolicy | null>(null);
   const [pendingPreview, setPendingPreview] = useState<{
     file?: string;
     githubItem?: GitHubVaultSnapshotSummary;
@@ -152,8 +156,9 @@ export default function DeviceShelfDrawer({
             />
           </div>
           <p className="text-[11px] text-app-dim">
-            Zero-server E2E sync: automatically routes via Office/Home LAN P2P first, or falls back to your private{' '}
-            <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository encrypted with post-quantum keys (private keys never leave devices).
+            Zero-server E2E sync uses your private{' '}
+            <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository or a local Sync Folder encrypted with post-quantum keys (private keys never leave devices).{' '}
+            {!syncCfg.experimentalLanEnabled && 'Direct LAN P2P requires GITM_EXPERIMENTAL_LAN=1.'}
           </p>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
             {(
@@ -168,9 +173,23 @@ export default function DeviceShelfDrawer({
               <button
                 key={val}
                 type="button"
-                disabled={Boolean(busy)}
-                onClick={() => void updatePolicy(val)}
-                className={`px-2 py-1.5 rounded border text-[11px] font-medium transition-colors ${
+                disabled={Boolean(busy) || (val === 'lan-only' && !syncCfg.experimentalLanEnabled)}
+                onClick={() => {
+                  const hasSelectedScope =
+                    syncCfg.syncScope === 'selected' && (syncCfg.watchedRepos?.length ?? 0) > 0;
+                  if (val !== 'paused' && val !== 'lan-only' && !hasSelectedScope) {
+                    setPendingActivationPolicy(val);
+                    setScopePickerOpen(true);
+                    return;
+                  }
+                  void updatePolicy(val);
+                }}
+                title={
+                  val === 'lan-only' && !syncCfg.experimentalLanEnabled
+                    ? 'Requires GITM_EXPERIMENTAL_LAN=1'
+                    : undefined
+                }
+                className={`px-2 py-1.5 rounded border text-[11px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                   syncCfg.policy === val
                     ? 'bg-app-selected text-app-selected-text border-app-accent/60'
                     : 'bg-app-input text-app-muted border-app-border hover:text-app-text'
@@ -179,6 +198,34 @@ export default function DeviceShelfDrawer({
                 {lbl}
               </button>
             ))}
+          </div>
+
+          {/* Permitted .git Sync Scope Bar */}
+          <div className="p-2.5 rounded bg-app-input/70 border border-app-border flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium text-app-text flex items-center gap-1.5">
+                <CheckSquare className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
+                <span>
+                  {syncCfg.syncScope === 'selected'
+                    ? `Watching ${syncCfg.watchedRepos?.length ?? 0} selected .git project(s)`
+                    : 'No individual .git projects selected yet (Paused until you approve)'}
+                </span>
+              </div>
+              <div className="text-[11px] text-app-dim">
+                Scan Whole PC drives or pick specific folders — third-party clones stay excluded unless checked.
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(busy)}
+              onClick={() => {
+                setPendingActivationPolicy(null);
+                setScopePickerOpen(true);
+              }}
+              className="btn-secondary py-1 shrink-0"
+            >
+              Choose .git Projects...
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -457,7 +504,7 @@ export default function DeviceShelfDrawer({
             ) : (
               <button
                 type="button"
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || !syncCfg.experimentalLanEnabled}
                 onClick={async () => {
                   setBusy('lan-listen');
                   try {
@@ -469,12 +516,18 @@ export default function DeviceShelfDrawer({
                     setBusy('');
                   }
                 }}
-                className="btn-secondary py-1"
+                className="btn-secondary py-1 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Radio className="w-3.5 h-3.5" /> Receive on LAN
               </button>
             )}
           </div>
+
+          {!syncCfg.experimentalLanEnabled && (
+            <div className="p-2 rounded bg-app-input/70 border border-app-border text-[11px] text-app-muted">
+              Disabled by default in OSS releases (<code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code> required to enable LAN listener &amp; peer pairing). Private GitHub Vault and Sync Folder work out of the box.
+            </div>
+          )}
 
           {lanStatus?.active && (
             <div className="p-2.5 rounded bg-app-input border border-app-accent/40 flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
@@ -501,7 +554,7 @@ export default function DeviceShelfDrawer({
             />
             <button
               type="button"
-              disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy)}
+              disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy) || !syncCfg.experimentalLanEnabled}
               onClick={async () => {
                 setBusy('pair');
                 try {
@@ -559,36 +612,70 @@ export default function DeviceShelfDrawer({
                     </div>
                     <div className="text-[11px] text-app-dim truncate">
                       branch <span className="font-mono">{item.manifest.branch}</span> · @{item.accountUsername} · {(item.sizeBytes / 1024).toFixed(1)} KB
+                      {item.localMatchPath ? ` · local: ${item.localMatchPath}` : ''}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(busy)}
-                    onClick={async () => {
-                      const dest = await selectDirectory(`Resume ${item.manifest.repoName} into Folder`);
-                      if (!dest) return;
-                      setBusy(`ghpull:${item.snapshotPath}`);
-                      try {
-                        const preview = await pullGitHubVaultSnapshot(
-                          item.accountName,
-                          item.snapshotPath,
-                          dest,
-                          passphrase,
-                          false,
-                          false
-                        );
-                        setPendingPreview({ githubItem: item, dest, result: preview });
-                        toast(`Preview ready for ${preview.manifest.repoName} — click Apply Snapshot to resume`, 'info');
-                      } catch (err) {
-                        toast(String(err), 'error');
-                      } finally {
-                        setBusy('');
-                      }
-                    }}
-                    className="btn-primary py-1 shrink-0"
-                  >
-                    {busy === `ghpull:${item.snapshotPath}` ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Resume Here'}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.localMatchPath && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={async () => {
+                          const dest = item.localMatchPath || '';
+                          if (!dest) return;
+                          setBusy(`ghpull-fast:${item.snapshotPath}`);
+                          try {
+                            const preview = await pullGitHubVaultSnapshot(
+                              item.accountName,
+                              item.snapshotPath,
+                              dest,
+                              passphrase,
+                              false,
+                              false
+                            );
+                            setPendingPreview({ githubItem: item, dest, result: preview });
+                            toast(`Preview ready in ${dest.split(/[\\/]/).pop()} — click Apply Snapshot`, 'info');
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          } finally {
+                            setBusy('');
+                          }
+                        }}
+                        className="btn-primary py-1 shrink-0"
+                        title={`1-Click Resume directly into matched folder ${item.localMatchPath}`}
+                      >
+                        {busy === `ghpull-fast:${item.snapshotPath}` ? <Loader2 className="w-3 h-3 animate-spin" /> : '1-Click Resume'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={async () => {
+                        const dest = await selectDirectory(`Resume ${item.manifest.repoName} into Folder`);
+                        if (!dest) return;
+                        setBusy(`ghpull:${item.snapshotPath}`);
+                        try {
+                          const preview = await pullGitHubVaultSnapshot(
+                            item.accountName,
+                            item.snapshotPath,
+                            dest,
+                            passphrase,
+                            false,
+                            false
+                          );
+                          setPendingPreview({ githubItem: item, dest, result: preview });
+                          toast(`Preview ready for ${preview.manifest.repoName} — click Apply Snapshot to resume`, 'info');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusy('');
+                        }
+                      }}
+                      className={item.localMatchPath ? 'btn-secondary py-1 shrink-0' : 'btn-primary py-1 shrink-0'}
+                    >
+                      {busy === `ghpull:${item.snapshotPath}` ? <Loader2 className="w-3 h-3 animate-spin" /> : item.localMatchPath ? 'Other Folder...' : 'Resume Here'}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -639,6 +726,25 @@ export default function DeviceShelfDrawer({
           </div>
         )}
       </div>
+
+      <SyncScopePickerModal
+        open={scopePickerOpen}
+        onClose={() => {
+          setScopePickerOpen(false);
+          setPendingActivationPolicy(null);
+        }}
+        initialWatchedRepos={syncCfg.watchedRepos || []}
+        initialAutoWatchNewRepos={syncCfg.autoWatchNewRepos ?? true}
+        onSaveSelection={async (watchedRepos, autoWatchNewRepos) => {
+          const targetPolicy = pendingActivationPolicy || (watchedRepos.length === 0 ? 'paused' : syncCfg.policy);
+          await updatePolicy(targetPolicy, syncCfg.syncFolder || '', {
+            syncScope: 'selected',
+            watchedRepos,
+            autoWatchNewRepos,
+          });
+          setPendingActivationPolicy(null);
+        }}
+      />
     </Modal>
   );
 }

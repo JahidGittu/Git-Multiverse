@@ -8,11 +8,11 @@
 
 ## Software Overview
 
-**GitMultiverse (v2.5.1)** is an enterprise multi-account Git identity, encrypted secret vault, and cross-device workspace manager that handles commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), `.env` post-quantum encryption, pre-AI safety checkpoints, and zero-knowledge `.gmshelf` laptop handoff without manual switching or HTTP `403` collisions. It provides:
+**GitMultiverse (v2.x)** is a local-first multi-account Git identity, encrypted secret vault, and cross-device workspace tool that manages commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), age-based `.env` encryption, pre-AI safety checkpoints, and encrypted `.gmshelf` laptop handoff while helping reduce wrong-account and identity collisions. It provides:
 
 - **CLI** (`gitm`) — Full-featured command-line tool including `gitm env` (`lock`/`unlock`/`rotate`/`run`/`seal`/`open`/`share`), `gitm checkpoint`, `gitm shelf` (`export`/`import`/`receive`/`pair`), `gitm commit --suggest`, `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
 - **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Strict `.git`-Only Repository Guard, Changes & Ship cockpit with heuristic commit suggestions, `.env & Secrets` encrypted inspector, Pre-AI Checkpoints restore UI, Device Shelf & Office LAN PIN Sync drawer, Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, and `Ctrl+K` Command Palette
-- **Shared encrypted vault** — CLI and Desktop share the same SQLite vault (`~/.config/gitmultiverse/`, Win32 DPAPI-wrapped master key on Windows) and post-quantum `age` (`mlkem768x25519` + SSH Ed25519) key slots
+- **Shared encrypted vault** — CLI and Desktop share the same SQLite vault (`~/.config/gitmultiverse/`, Win32 DPAPI-wrapped master key on Windows) and age hybrid recipient slots for the local device by default, with optional legacy SSH compatibility; any classical recipient slot means the vault is not PQ-only
 
 Both interfaces support the complete feature set: account & PAT vault management, `403` push rescue, GitHub Device Flow OAuth, encrypted `.env.gitm` commits & RAM-only execution, ephemeral bot-proof secret links (`#fragment`), pre-AI git checkpoints, encrypted `.gmshelf` cross-device sync (LAN TLS 1.3 PIN + OneDrive/GDrive folder routing), smart clone, guarded init, directory rules, commit fixing, SSH keys, hooks, PBKDF2-encrypted backup/restore, and diagnostics.
 

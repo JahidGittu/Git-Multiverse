@@ -226,3 +226,24 @@ func MultiSelectAccount(accounts []models.Account, message string) ([]*models.Ac
 	}
 	return result, nil
 }
+
+// MultiSelectIndices lets an interactive user check multiple string options with optional default indices.
+func MultiSelectIndices(message string, options []string, defaultIndices []int) ([]int, error) {
+	if len(options) == 0 {
+		return nil, fmt.Errorf("no options available")
+	}
+	if !IsInteractiveTTY() {
+		return nil, errNonInteractivePrompt(message)
+	}
+	var selected []int
+	prompt := &survey.MultiSelect{
+		Message:  message,
+		Options:  options,
+		Default:  defaultIndices,
+		PageSize: 12,
+	}
+	if err := survey.AskOne(prompt, &selected, survey.WithKeepFilter(true)); err != nil {
+		return nil, err
+	}
+	return selected, nil
+}

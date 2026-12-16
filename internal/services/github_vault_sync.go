@@ -60,12 +60,14 @@ type GitHubVaultManifestBlob struct {
 
 // GitHubVaultSnapshotSummary describes an encrypted snapshot waiting on GitHub Private Vault.
 type GitHubVaultSnapshotSummary struct {
-	AccountName     string        `json:"accountName"`
-	AccountUsername string        `json:"accountUsername"`
-	SnapshotPath    string        `json:"snapshotPath"`
-	Manifest        ShelfManifest `json:"manifest"`
-	SizeBytes       int64         `json:"sizeBytes"`
-	FromOtherDevice bool          `json:"fromOtherDevice"`
+	AccountName      string        `json:"accountName"`
+	AccountUsername  string        `json:"accountUsername"`
+	SnapshotPath     string        `json:"snapshotPath"`
+	Manifest         ShelfManifest `json:"manifest"`
+	SizeBytes        int64         `json:"sizeBytes"`
+	FromOtherDevice  bool          `json:"fromOtherDevice"`
+	LocalMatchPath   string        `json:"localMatchPath,omitempty"`
+	LocalMatchBranch string        `json:"localMatchBranch,omitempty"`
 }
 
 // AutoSyncRunSummary summarizes an automatic or manual multi-device sync sweep.
@@ -764,8 +766,14 @@ func SyncGitHubDeviceRing(ctx context.Context, db *gorm.DB, userID uuid.UUID, pr
 	return merged, nil
 }
 
-// ListGitHubVaultSnapshots discovers encrypted workspace snapshots uploaded from your other devices.
+// ListGitHubVaultSnapshots discovers encrypted workspace snapshots uploaded from your other devices,
+// matching them by RepoFingerprint against local workspace & watched checkouts for 1-click resume.
 func ListGitHubVaultSnapshots(ctx context.Context, db *gorm.DB, userID uuid.UUID, cfg SyncConfig) ([]GitHubVaultSnapshotSummary, error) {
+	return ListGitHubVaultSnapshotsWithLocalMatch(ctx, db, userID, cfg, nil)
+}
+
+// ListGitHubVaultSnapshotsWithLocalMatch populates LocalMatchPath/LocalMatchBranch against extra local roots.
+func ListGitHubVaultSnapshotsWithLocalMatch(ctx context.Context, db *gorm.DB, userID uuid.UUID, cfg SyncConfig, extraRoots []string) ([]GitHubVaultSnapshotSummary, error) {
 	if cfg.Policy == RoutingPolicyLANOnly {
 		return nil, nil
 	}
@@ -789,10 +797,60 @@ func ListGitHubVaultSnapshots(ctx context.Context, db *gorm.DB, userID uuid.UUID
 		}
 		all = append(all, items...)
 	}
+	if len(all) > 0 {
+		annotateSnapshotsWithLocalMatches(all, cfg, extraRoots)
+	}
 	sort.Slice(all, func(i, j int) bool {
 		return all[i].Manifest.CreatedAt.After(all[j].Manifest.CreatedAt)
 	})
 	return all, nil
+}
+
+func annotateSnapshotsWithLocalMatches(items []GitHubVaultSnapshotSummary, cfg SyncConfig, extraRoots []string) {
+	type localCheckout struct {
+		path   string
+		branch string
+	}
+	candidatePaths := make([]string, 0, len(cfg.WatchedRepos)+8)
+	candidatePaths = append(candidatePaths, cfg.WatchedRepos...)
+	var searchRoots []string
+	searchRoots = append(searchRoots, extraRoots...)
+	searchRoots = append(searchRoots, ResolveDefaultWorkspaceRoots()...)
+	if len(searchRoots) > 0 {
+		candidatePaths = append(candidatePaths, collectGitRepoPaths(context.Background(), searchRoots, 5, 10000)...)
+	}
+	byFingerprint := make(map[string]localCheckout)
+	seen := make(map[string]bool)
+	for _, p := range candidatePaths {
+		root, ok := pkgGit.ResolveGitWorktreeRoot(p)
+		if !ok {
+			continue
+		}
+		key := normalizeWatchedRepoKey(root)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		fp := computeRepoFingerprint(root)
+		if fp == "" {
+			continue
+		}
+		br := ""
+		if bOut, bErr := pkgGit.SafeReadOnly(root, "symbolic-ref", "--short", "-q", "HEAD").Output(); bErr == nil {
+			br = strings.TrimSpace(string(bOut))
+		}
+		byFingerprint[fp] = localCheckout{path: root, branch: br}
+	}
+	for i := range items {
+		fp := strings.TrimSpace(items[i].Manifest.RepoFingerprint)
+		if fp == "" {
+			continue
+		}
+		if match, ok := byFingerprint[fp]; ok {
+			items[i].LocalMatchPath = match.path
+			items[i].LocalMatchBranch = match.branch
+		}
+	}
 }
 
 // PullGitHubVaultSnapshot downloads, decrypts, and previews/applies a snapshot from GitHub Private Vault.
@@ -884,7 +942,10 @@ func AutoSyncWatchedRepos(ctx context.Context, db *gorm.DB, userID uuid.UUID, re
 	if cfg.Policy == RoutingPolicyPaused {
 		return &AutoSyncRunSummary{}, nil
 	}
-	devRing, _ := SyncGitHubDeviceRing(ctx, db, userID, cfg.GitHubAccount)
+	var devRing []string
+	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+		devRing, _ = SyncGitHubDeviceRing(ctx, db, userID, cfg.GitHubAccount)
+	}
 	githubVaultStateMu.Lock()
 	cache := loadSyncDigestCache()
 	githubVaultStateMu.Unlock()
@@ -893,6 +954,10 @@ func AutoSyncWatchedRepos(ctx context.Context, db *gorm.DB, userID uuid.UUID, re
 	for _, repoPath := range repoPaths {
 		root, ok := pkgGit.ResolveGitWorktreeRoot(repoPath)
 		if !ok {
+			continue
+		}
+		if !IsRepoWatchedForSync(cfg, root) {
+			summary.SkippedRepos = append(summary.SkippedRepos, filepath.Base(root))
 			continue
 		}
 		if !force && !repoHasLocalOrUnpushedState(root) {
@@ -923,8 +988,98 @@ func AutoSyncWatchedRepos(ctx context.Context, db *gorm.DB, userID uuid.UUID, re
 			githubVaultStateMu.Unlock()
 		}
 	}
-	if incoming, iErr := ListGitHubVaultSnapshots(ctx, db, userID, cfg); iErr == nil {
-		summary.Incoming = incoming
+	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+		if incoming, iErr := ListGitHubVaultSnapshots(ctx, db, userID, cfg); iErr == nil {
+			summary.Incoming = incoming
+		}
 	}
 	return summary, nil
+}
+
+const autoCommitSyncDebounceWindow = 2 * time.Second
+
+func isRebaseOperationInProgress(repoRoot string) bool {
+	gdOut, err := pkgGit.SafeReadOnly(repoRoot, "rev-parse", "--git-dir").Output()
+	if err != nil {
+		return false
+	}
+	gitDir := strings.TrimSpace(string(gdOut))
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(repoRoot, gitDir)
+	}
+	for _, sub := range []string{"rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"} {
+		if _, sErr := os.Stat(filepath.Join(gitDir, sub)); sErr == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func loadSyncDebounceMap() map[string]int64 {
+	dir, err := shelfConfigDir()
+	if err != nil {
+		return map[string]int64{}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "sync_debounce.json"))
+	if err != nil {
+		return map[string]int64{}
+	}
+	out := map[string]int64{}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func saveSyncDebounceMap(m map[string]int64) {
+	dir, err := shelfConfigDir()
+	if err != nil {
+		return
+	}
+	b, _ := json.MarshalIndent(m, "", "  ")
+	_ = writePrivateFileAtomic(filepath.Join(dir, "sync_debounce.json"), b)
+}
+
+// TriggerAutoOnCommitSync runs a debounced, bounded AutoOnCommit snapshot push for a single committed repo.
+// Returns (true, nil) when a snapshot was uploaded, or (false, nil) when paused, unwatched, debounced, or unchanged.
+func TriggerAutoOnCommitSync(ctx context.Context, db *gorm.DB, userID uuid.UUID, repoDir string) (bool, error) {
+	cfg := LoadSyncConfig()
+	if cfg.Policy == RoutingPolicyPaused || !cfg.AutoOnCommit {
+		return false, nil
+	}
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
+	if !ok {
+		return false, nil
+	}
+	if !IsRepoWatchedForSync(cfg, root) {
+		return false, nil
+	}
+	if isRebaseOperationInProgress(root) {
+		return false, nil
+	}
+
+	debounceKey := normalizeWatchedRepoKey(root)
+	nowMs := time.Now().UnixMilli()
+	githubVaultStateMu.Lock()
+	deb := loadSyncDebounceMap()
+	lastMs := deb[debounceKey]
+	if nowMs-lastMs < autoCommitSyncDebounceWindow.Milliseconds() {
+		githubVaultStateMu.Unlock()
+		return false, nil
+	}
+	deb[debounceKey] = nowMs
+	saveSyncDebounceMap(deb)
+	githubVaultStateMu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	sum, err := AutoSyncWatchedRepos(syncCtx, db, userID, []string{root}, false)
+	if err != nil {
+		return false, err
+	}
+	if sum != nil && len(sum.Errors) > 0 && len(sum.SyncedRepos) == 0 {
+		return false, errors.New(sum.Errors[0])
+	}
+	return sum != nil && len(sum.SyncedRepos) > 0, nil
 }

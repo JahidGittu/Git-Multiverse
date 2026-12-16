@@ -75,6 +75,9 @@ func TestR2_VaultV2WholeFileMACNoDowngradePQDefaultAndEnvRunGuard(t *testing.T) 
 	if res.RecipientCount != 1 {
 		t.Fatalf("expected strictly 1 PQ recipient by default (no silent classical SSH downgrade), got %d: %v", res.RecipientCount, res.Recipients)
 	}
+	if res.CryptoMode != "pq-only" {
+		t.Fatalf("expected PQ-only recipient mode by default, got %q", res.CryptoMode)
+	}
 	vaultRaw, _ := os.ReadFile(res.VaultFile)
 	vaultStr := string(vaultRaw)
 	if !strings.Contains(vaultStr, envVaultVersion2Header) || !strings.Contains(vaultStr, envVaultMACPrefix) || !strings.Contains(vaultStr, envEncValueV2Prefix) {
@@ -118,10 +121,69 @@ func TestR2_VaultV2WholeFileMACNoDowngradePQDefaultAndEnvRunGuard(t *testing.T) 
 		t.Fatalf("expected RunWithVaultEnv to block LD_PRELOAD/NODE_OPTIONS with exit 3, got code=%d err=%v", code, err)
 	}
 
-	// 5. DEK slot cap (>16 slots refused)
+	// 5. Security-relevant metadata headers are authenticated before values are decrypted.
+	for i, headerPrefix := range []string{envVaultRecipSpecPref, envVaultFmtPrefix} {
+		lines := strings.Split(vaultStr, "\n")
+		changed := false
+		for lineIndex := range lines {
+			if strings.HasPrefix(lines[lineIndex], headerPrefix) {
+				lines[lineIndex] = headerPrefix + "tampered"
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			t.Fatalf("expected %s header in generated V2 vault", headerPrefix)
+		}
+		tamperedHeaderPath := filepath.Join(repoDir, "metadata-header-tamper-"+string(rune('a'+i))+".gitm")
+		if err := os.WriteFile(tamperedHeaderPath, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, tamperErr := DecryptVaultEntries(tamperedHeaderPath, nil); tamperErr == nil || !strings.Contains(tamperErr.Error(), "whole-file MAC") {
+			t.Fatalf("expected tampered %s header to fail whole-file MAC verification, got: %v", headerPrefix, tamperErr)
+		}
+	}
+
+	// 6. DEK slot cap (>16 slots refused)
 	excessSlots := strings.Repeat("AAAA|", 17) + "AAAA"
 	if _, err := unwrapDEKWithAge(excessSlots, nil); err == nil || !strings.Contains(err.Error(), "max 16") {
 		t.Fatalf("expected >16 DEK slots to be refused cleanly, got: %v", err)
+	}
+}
+
+func TestR2_VaultCryptoModeClassification(t *testing.T) {
+	hybridID, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshSpec := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	hybridSpec := hybridID.Recipient().String()
+
+	tests := []struct {
+		name  string
+		specs []string
+		want  string
+	}{
+		{name: "hybrid only", specs: []string{hybridSpec}, want: "pq-only"},
+		{name: "hybrid plus ssh", specs: []string{hybridSpec, sshSpec}, want: "mixed-pq-non-pq"},
+		{name: "ssh only", specs: []string{sshSpec}, want: "non-pq-only"},
+		{name: "legacy metadata missing", specs: nil, want: "unknown"},
+		{name: "unrecognized recipient", specs: []string{"recipient-format-not-recognized"}, want: "unknown"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyVaultCryptoMode(tc.specs); got != tc.want {
+				t.Fatalf("classifyVaultCryptoMode(%v) = %q, want %q", tc.specs, got, tc.want)
+			}
+		})
 	}
 }
 

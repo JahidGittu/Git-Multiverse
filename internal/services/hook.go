@@ -8,11 +8,13 @@ import (
 )
 
 const (
-	hookBlockStart        = "# >>> GitMultiverse Pre-Commit Hook >>>"
-	hookBlockEnd          = "# <<< GitMultiverse Pre-Commit Hook <<<"
-	prePushHookBlockStart = "# >>> GitMultiverse Pre-Push Hook >>>"
-	prePushHookBlockEnd   = "# <<< GitMultiverse Pre-Push Hook <<<"
-	forwarderMarker       = "# GitMultiverse-Managed-Hook-Forwarder"
+	hookBlockStart          = "# >>> GitMultiverse Pre-Commit Hook >>>"
+	hookBlockEnd            = "# <<< GitMultiverse Pre-Commit Hook <<<"
+	prePushHookBlockStart   = "# >>> GitMultiverse Pre-Push Hook >>>"
+	prePushHookBlockEnd     = "# <<< GitMultiverse Pre-Push Hook <<<"
+	postCommitHookBlockStart = "# >>> GitMultiverse Post-Commit Hook >>>"
+	postCommitHookBlockEnd   = "# <<< GitMultiverse Post-Commit Hook <<<"
+	forwarderMarker         = "# GitMultiverse-Managed-Hook-Forwarder"
 )
 
 var standardGitHookNames = []string{
@@ -147,20 +149,28 @@ fi
 
 if [ "$IS_ALLOWED" -eq 0 ] && [ -n "$GITM_BIN" ]; then
     REMOTE_URL=$(git config --get remote.origin.url 2>/dev/null || git config --get-regexp '^remote\..+\.url$' 2>/dev/null | head -n1 | awk '{print $2}')
+    DETECTED=""
     if [ -n "$REMOTE_URL" ]; then
         DETECTED=$("$GITM_BIN" detect --strict --format email -- "$REMOTE_URL" 2>/dev/null)
-        DETECTED_LOWER=$(printf '%s' "$DETECTED" | tr '[:upper:]' '[:lower:]')
-        if [ -n "$DETECTED_LOWER" ] && [ "$DETECTED_LOWER" != "$EMAIL_LOWER" ]; then
-            echo ""
-            echo "  [GitMultiverse] ERROR: Commit email mismatch detected!"
-            echo "  Current:  $CONFIGURED_NAME <$CONFIGURED_EMAIL>"
-            echo "  Expected: $DETECTED"
-            echo ""
+    fi
+    if [ -z "$DETECTED" ] && [ -n "$CURRENT_ACCT" ]; then
+        DETECTED=$("$GITM_BIN" detect --account "$CURRENT_ACCT" --format email 2>/dev/null)
+    fi
+    DETECTED_LOWER=$(printf '%s' "$DETECTED" | tr '[:upper:]' '[:lower:]')
+    if [ -n "$DETECTED_LOWER" ] && [ "$DETECTED_LOWER" != "$EMAIL_LOWER" ]; then
+        echo ""
+        echo "  [GitMultiverse] ERROR: Commit email mismatch detected!"
+        echo "  Current:  $CONFIGURED_NAME <$CONFIGURED_EMAIL>"
+        echo "  Expected: $DETECTED"
+        echo ""
+        if [ -n "$CURRENT_ACCT" ]; then
+            echo "  To restore bound account:  gitm use \"$CURRENT_ACCT\""
+        else
             echo "  To switch account:  gitm use <account>"
-            echo "  To keep as collab:  git config --local gitmultiverse.ignoreMismatch true"
-            echo ""
-            exit 1
         fi
+        echo "  To keep as collab:  git config --local gitmultiverse.ignoreMismatch true"
+        echo ""
+        exit 1
     fi
 fi
 
@@ -274,7 +284,40 @@ fi
 ` + prePushHookBlockEnd + "\n"
 }
 
+func buildPostCommitHookBlock() string {
+	embeddedPath := resolveGitmExecutableForHook()
+	gitmResolve := `GITM_BIN=""
+if command -v gitm >/dev/null 2>&1; then
+    GITM_BIN="$(command -v gitm)"
+fi`
+	if embeddedPath != "" {
+		quoted := POSIXSingleQuote(embeddedPath)
+		gitmResolve = fmt.Sprintf(`GITM_BIN=""
+if [ -x %s ]; then
+    GITM_BIN=%s
+elif command -v gitm >/dev/null 2>&1; then
+    GITM_BIN="$(command -v gitm)"
+fi`, quoted, quoted)
+	}
+	return postCommitHookBlockStart + "\n" + `# GitMultiverse Post-Commit Auto-Sync Trigger (instant no-op when paused)
+if [ "${GITM_SKIP_POST_COMMIT_SYNC:-0}" != "1" ]; then
+` + gitmResolve + `
+    if [ -n "$GITM_BIN" ]; then
+        if [ "${GITM_SYNC_FOREGROUND:-0}" = "1" ]; then
+            "$GITM_BIN" shelf sync --auto-on-commit --quiet . >/dev/null 2>&1 || true
+        else
+            ("$GITM_BIN" shelf sync --auto-on-commit --quiet . </dev/null >/dev/null 2>&1 &)
+        fi
+    fi
+fi
+` + postCommitHookBlockEnd + "\n"
+}
+
 func buildHookForwarderScript(hookName string) string {
+	extraBlock := ""
+	if hookName == "post-commit" {
+		extraBlock = "\n" + buildPostCommitHookBlock()
+	}
 	return fmt.Sprintf(`#!/bin/sh
 %s
 # Forwards %s to repository-local .git/hooks/%s and any previously configured global core.hooksPath.
@@ -304,8 +347,8 @@ if [ -n "$PREV_HOOKS_PATH" ]; then
         "$PREV_HOOK" "$@" || exit $?
     fi
 fi
-exit 0
-`, forwarderMarker, hookName, hookName, hookName, hookName)
+%sexit 0
+`, forwarderMarker, hookName, hookName, hookName, hookName, extraBlock)
 }
 
 // GlobalHooksDir returns the global hooks path (~/.config/git/hooks).
@@ -337,21 +380,35 @@ func resolveRepoHooksDir(repoPath string) (string, error) {
 	return hooksDir, nil
 }
 
-// InstallRepoPreCommitHook installs the GitMultiverse pre-commit block into <repo>'s resolved hooks/pre-commit.
+// InstallRepoPreCommitHook installs the GitMultiverse pre-commit block (and post-commit sync block) into <repo>'s hooks.
 func InstallRepoPreCommitHook(repoPath string) error {
 	hooksDir, err := resolveRepoHooksDir(repoPath)
 	if err != nil {
 		return err
 	}
-	return installHookIntoFile(filepath.Join(hooksDir, "pre-commit"))
+	if err := installHookIntoFile(filepath.Join(hooksDir, "pre-commit")); err != nil {
+		return err
+	}
+	_ = installBlockIntoFile(filepath.Join(hooksDir, "post-commit"), postCommitHookBlockStart, postCommitHookBlockEnd, buildPostCommitHookBlock())
+	return nil
 }
 
-// RemoveRepoPreCommitHook removes only the GitMultiverse block from <repo>'s hooks/pre-commit.
+// InstallRepoPostCommitHook installs only the GitMultiverse post-commit auto-sync block into <repo>'s hooks/post-commit.
+func InstallRepoPostCommitHook(repoPath string) error {
+	hooksDir, err := resolveRepoHooksDir(repoPath)
+	if err != nil {
+		return err
+	}
+	return installBlockIntoFile(filepath.Join(hooksDir, "post-commit"), postCommitHookBlockStart, postCommitHookBlockEnd, buildPostCommitHookBlock())
+}
+
+// RemoveRepoPreCommitHook removes only GitMultiverse blocks from <repo>'s hooks.
 func RemoveRepoPreCommitHook(repoPath string) error {
 	hooksDir, err := resolveRepoHooksDir(repoPath)
 	if err != nil {
 		return nil
 	}
+	_ = removeBlockFromFile(filepath.Join(hooksDir, "post-commit"), postCommitHookBlockStart, postCommitHookBlockEnd)
 	return removeHookFromFile(filepath.Join(hooksDir, "pre-commit"))
 }
 

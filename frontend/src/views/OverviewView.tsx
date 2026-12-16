@@ -64,6 +64,8 @@ interface OverviewViewProps {
 
 function repoBelongsToAccount(repo: RepoScanResult, acctName: string): boolean {
   if (!acctName || acctName === 'all') return true;
+  if (acctName === '__external__') return Boolean(repo.isExternalOrigin);
+  if (repo.isExternalOrigin) return false;
   const owner = (repo.ownerAccount || repo.expectedAccount || repo.accountName || '').trim().toLowerCase();
   return owner === acctName.trim().toLowerCase();
 }
@@ -110,11 +112,13 @@ export default function OverviewView({
 
   const selectedAccountObj = useMemo(
     () =>
-      accountFilter === 'all'
+      accountFilter === 'all' || accountFilter === '__external__'
         ? undefined
         : accounts.find((a) => a.name.toLowerCase() === accountFilter.toLowerCase()),
     [accounts, accountFilter]
   );
+
+  const externalRepos = useMemo(() => repos.filter((r) => Boolean(r.isExternalOrigin)), [repos]);
 
   const scopedRepos = useMemo(
     () => (accountFilter === 'all' ? repos : repos.filter((r) => repoBelongsToAccount(r, accountFilter))),
@@ -538,6 +542,22 @@ export default function OverviewView({
                 </button>
               );
             })}
+
+            {externalRepos.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onAccountFilterChange('__external__')}
+                title="Third-party repositories cloned with plain git clone (inherited global config without explicit ownership)"
+                className={`px-2.5 py-1 rounded text-xs font-medium border flex items-center gap-1.5 transition-colors ${
+                  accountFilter === '__external__'
+                    ? 'bg-app-selected border-app-accent/50 text-app-selected-text'
+                    : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
+                }`}
+              >
+                <span>External / Cloned</span>
+                <span className="text-[11px] font-mono opacity-75">{externalRepos.length}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -556,8 +576,10 @@ export default function OverviewView({
               </span>
             </div>
             <p className="text-[11px] text-app-muted truncate">
-              End-to-end encrypted in private <code className="font-mono">gitmultiverse-sync-vault</code> ·{' '}
-              {remoteDeviceSnapshots.length} project snapshot(s) ready to resume locally
+              {remoteDeviceSnapshots[0].localMatchPath
+                ? `Matched local checkout: ${remoteDeviceSnapshots[0].localMatchPath} · `
+                : 'Encrypted in private gitmultiverse-sync-vault · '}
+              {remoteDeviceSnapshots.length} project snapshot(s) ready to resume
             </p>
           </div>
           <button type="button" onClick={onOpenDeviceShelf} className="btn-primary py-1.5 shrink-0">
@@ -572,7 +594,12 @@ export default function OverviewView({
         <div className="shrink-0 px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 flex-wrap">
             <span className="text-xs font-semibold text-app-text">
-              {selectedAccountObj ? `${selectedAccountObj.name} Projects` : 'Your Projects'} ({scopedRepos.length})
+              {accountFilter === '__external__'
+                ? 'External / 3rd-Party Clones'
+                : selectedAccountObj
+                  ? `${selectedAccountObj.name} Projects`
+                  : 'Your Projects'}{' '}
+              ({scopedRepos.length})
             </span>
             {totalUnpushedMismatches > 0 && (
               <button
@@ -678,11 +705,25 @@ export default function OverviewView({
                           {repo.branch}
                         </span>
                       )}
+                      {repo.isExternalOrigin && (
+                        <StatusPill
+                          tone="muted"
+                          withIcon={false}
+                          label={`External${repo.remoteOwner ? ` · @${repo.remoteOwner}` : ''}`}
+                        />
+                      )}
                       {repo.protocol && (
                         <StatusPill
                           tone={repo.protocol === 'ssh' ? 'info' : 'muted'}
                           withIcon={false}
                           label={repo.protocol.toUpperCase()}
+                        />
+                      )}
+                      {(repo.envDriftCount || 0) > 0 && (
+                        <StatusPill
+                          tone="warn"
+                          withIcon={false}
+                          label={`.env Outdated (${repo.envDriftCount})`}
                         />
                       )}
                       {repo.hasIssue && (
@@ -724,7 +765,9 @@ export default function OverviewView({
                     <div className="text-xs text-app-muted truncate">
                       {repo.hasIssue
                         ? repo.issueReason
-                        : `${repo.accountName || 'Configured'} · ${repo.userEmail || ''}`}
+                        : repo.isExternalOrigin
+                          ? `3rd-party remote (${repo.remoteOwner || 'external'}) · inherits ${repo.inheritedAccount || repo.accountName || 'global config'} unless bound`
+                          : `${repo.accountName || 'Configured'} · ${repo.userEmail || ''}`}
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px] font-mono text-app-dim">
@@ -746,7 +789,7 @@ export default function OverviewView({
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                    {repo.hasIssue && repo.status === 'no-identity' && accounts.length > 0 ? (
+                    {((repo.hasIssue && repo.status === 'no-identity') || (!repo.hasIssue && repo.isExternalOrigin)) && accounts.length > 0 ? (
                       <div className="flex items-center gap-1.5">
                         <select
                           aria-label={`Choose account for ${name}`}
@@ -766,12 +809,12 @@ export default function OverviewView({
                           type="button"
                           onClick={() => handleQuickFixRepo(repo, 'bind-account-https', inlineChoice)}
                           disabled={!inlineChoice || busyAction?.startsWith(repo.path)}
-                          className="btn-primary py-1"
+                          className={repo.isExternalOrigin ? 'btn-secondary py-1' : 'btn-primary py-1'}
                         >
                           {busyAction === `${repo.path}:bind-account-https` && (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           )}
-                          Apply
+                          {repo.isExternalOrigin ? 'Bind Account' : 'Apply'}
                         </button>
                       </div>
                     ) : (

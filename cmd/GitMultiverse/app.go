@@ -2517,11 +2517,11 @@ func (a *App) SafeCommitRepo(repoPath, message string, stageAll, allowMismatch b
 	res, cErr := services.SafeCommitRepo(a.db, ctx, user.ID, repoPath, message, stageAll, allowMismatch)
 	if cErr == nil && res != nil && res.Success && a.ctx != nil {
 		cfg := services.LoadSyncConfig()
-		if cfg.AutoOnCommit && cfg.Policy != services.RoutingPolicyPaused && cfg.Policy != services.RoutingPolicyLANOnly {
+		if cfg.AutoOnCommit && cfg.Policy != services.RoutingPolicyPaused {
 			go func(p string, uid uuid.UUID) {
 				bgCtx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
 				defer cancel()
-				_, _ = services.AutoSyncWatchedRepos(bgCtx, a.db, uid, []string{p}, false)
+				_, _ = services.TriggerAutoOnCommitSync(bgCtx, a.db, uid, p)
 			}(repoPath, user.ID)
 		}
 	}
@@ -2636,6 +2636,36 @@ func (a *App) RotateRepoEnvFile(repoPath, fileName string, recipients []string) 
 		return nil, err
 	}
 	return services.RotateEnvFile(root, full, specs, true, nil)
+}
+
+func (a *App) DiscoverRepoTeammates(repoPath string, allowRSA bool) (*services.RepoTeammatesDiscovery, error) {
+	ctx := a.safeCtx()
+	var userID uuid.UUID
+	if u, err := a.getGuestUser(); err == nil && u != nil {
+		userID = u.ID
+	}
+	return services.DiscoverRepoTeammates(ctx, a.db, userID, repoPath, allowRSA)
+}
+
+func (a *App) UpdateRepoEnvTeamSharing(repoPath, fileName string, recipients []string, replaceExisting bool) (*services.EnvLockResult, error) {
+	root, full, err := sanitizeEnvFileInRepo(repoPath, fileName)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := resolveGitHubSSHKeysForApp(a.safeCtx(), recipients, false)
+	if err != nil {
+		return nil, err
+	}
+	opts := services.EnvLockOptions{
+		ExtraRecipients:   specs,
+		ReplaceRecipients: replaceExisting,
+		IncludeLocal:      true,
+		EnsureIgnore:      true,
+	}
+	if services.IsVerifiedEncryptedVaultFile(full) {
+		return services.RotateEnvFileWithOptions(root, full, opts)
+	}
+	return services.LockEnvFileWithOptions(root, full, "", opts)
 }
 
 func (a *App) SealRepoEnvForGitHub(repoPath, fileName, githubUser string, allowRSA bool) (string, error) {
@@ -2877,13 +2907,24 @@ func (a *App) SyncGitHubDeviceRing() (int, error) {
 	return len(keys), nil
 }
 
+func (a *App) ListScanDrives() []string {
+	return services.ListAvailableScanDrives()
+}
+
+func (a *App) DiscoverGitRepos(roots []string, scanAllDrives bool) ([]services.RepoScanResult, error) {
+	return services.DiscoverGitRepos(a.db, a.safeCtx(), services.DiscoverGitReposOptions{
+		Roots:         roots,
+		ScanAllDrives: scanAllDrives,
+	})
+}
+
 func (a *App) ListGitHubVaultSnapshots() ([]services.GitHubVaultSnapshotSummary, error) {
 	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
 		return nil, err
 	}
-	return services.ListGitHubVaultSnapshots(ctx, a.db, user.ID, services.LoadSyncConfig())
+	return services.ListGitHubVaultSnapshotsWithLocalMatch(ctx, a.db, user.ID, services.LoadSyncConfig(), a.GetScanRoots())
 }
 
 func (a *App) PullGitHubVaultSnapshot(accountName, snapshotPath, targetDir, passphrase string, applyWorktree, force bool) (*services.ShelfImportResult, error) {
@@ -2904,12 +2945,34 @@ func (a *App) AutoSyncAllDevices(force bool) (*services.AutoSyncRunSummary, erro
 	if err != nil {
 		return nil, err
 	}
-	roots := a.GetScanRoots()
+	cfg := services.LoadSyncConfig()
+	seen := make(map[string]bool)
 	var repoPaths []string
-	for _, r := range roots {
-		if scanned, sErr := services.ScanRepositories(a.db, ctx, r); sErr == nil {
-			for _, sr := range scanned {
-				repoPaths = append(repoPaths, sr.Path)
+	addPath := func(p string) {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
+		if !seen[key] {
+			seen[key] = true
+			repoPaths = append(repoPaths, clean)
+		}
+	}
+	for _, w := range cfg.WatchedRepos {
+		addPath(w)
+	}
+	if !strings.EqualFold(cfg.SyncScope, "selected") || len(cfg.WatchedRepos) == 0 {
+		roots := a.GetScanRoots()
+		for _, r := range roots {
+			if scanned, sErr := services.ScanRepositories(a.db, ctx, r); sErr == nil {
+				for _, sr := range scanned {
+					addPath(sr.Path)
+				}
 			}
 		}
 	}

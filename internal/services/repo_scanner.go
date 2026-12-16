@@ -31,6 +31,22 @@ var scannerSkipDirs = map[string]bool{
 	"downloads": true, "onedrivetemp": true, "$sysreset": true, "chocolatey": true,
 	".nuget": true, ".m2": true, ".oh-my-zsh": true, "scoop": true,
 	"temp": true, "tmp": true, "dist": true, "build": true, "target": true, "pods": true,
+	"recovery": true, "perflogs": true, "msocache": true, "windows.old": true,
+	"programw6432": true,
+}
+
+func isWholeDriveSystemDir(parentPath, name string) bool {
+	lower := strings.ToLower(name)
+	cleanParent := filepath.Clean(parentPath)
+	isRootDir := cleanParent == "/" || (len(cleanParent) <= 3 && strings.HasSuffix(cleanParent, `\`))
+	if !isRootDir {
+		return false
+	}
+	switch lower {
+	case "proc", "sys", "dev", "run", "snap", "boot", "sbin", "bin", "usr", "var", "etc", "lib", "lib64", "lib32", "cores", "system", "private", "intel", "amd", "nvidia":
+		return true
+	}
+	return false
 }
 
 func isGoModuleCacheDir(dirPath string) bool {
@@ -77,31 +93,39 @@ func isFlutterSDKDir(dirPath string) bool {
 
 // RepoScanResult holds the result of scanning a single repository
 type RepoScanResult struct {
-	Path                  string `json:"path"`
-	RemoteURL             string `json:"remoteUrl"`
-	UserName              string `json:"userName"`
-	UserEmail             string `json:"userEmail"`
-	AccountName           string `json:"accountName"`
-	ExpectedAccount       string `json:"expectedAccount,omitempty"`
-	OwnerAccount          string `json:"ownerAccount,omitempty"`
-	Namespace             string `json:"namespace,omitempty"`
-	Status                string `json:"status"`
-	HasIssue              bool   `json:"hasIssue"`
-	IssueTag              string `json:"issueTag,omitempty"`
-	IssueReason           string `json:"issueReason,omitempty"`
-	FixID                 string `json:"fixId,omitempty"`
-	FixLabel              string `json:"fixLabel,omitempty"`
-	SecondaryFixID        string `json:"secondaryFixId,omitempty"`
-	SecondaryFixLabel     string `json:"secondaryFixLabel,omitempty"`
-	Branch                string `json:"branch,omitempty"`
-	Protocol              string `json:"protocol,omitempty"`
-	DirtyCount            int    `json:"dirtyCount"`
-	UnpushedCount         int    `json:"unpushedCount"`
-	UnpushedMismatchCount int    `json:"unpushedMismatchCount"`
-	HasIndexLock          bool   `json:"hasIndexLock"`
-	StagedSensitiveCount  int    `json:"stagedSensitiveCount"`
-	OversizedCount        int    `json:"oversizedCount"`
-	SSHSigningEnabled     bool   `json:"sshSigningEnabled"`
+	Path                  string   `json:"path"`
+	RemoteURL             string   `json:"remoteUrl"`
+	UserName              string   `json:"userName"`
+	UserEmail             string   `json:"userEmail"`
+	AccountName           string   `json:"accountName"`
+	ExpectedAccount       string   `json:"expectedAccount,omitempty"`
+	OwnerAccount          string   `json:"ownerAccount,omitempty"`
+	OriginOwnership       string   `json:"originOwnership,omitempty"` // bound | account-match | fork | external | local-only | unbound
+	IsExternalOrigin      bool     `json:"isExternalOrigin,omitempty"`
+	RemoteOwner           string   `json:"remoteOwner,omitempty"`
+	InheritedAccount      string   `json:"inheritedAccount,omitempty"`
+	IdentitySource        string   `json:"identitySource,omitempty"` // local | includeIf | global | none
+	Namespace             string   `json:"namespace,omitempty"`
+	Status                string   `json:"status"`
+	HasIssue              bool     `json:"hasIssue"`
+	IssueTag              string   `json:"issueTag,omitempty"`
+	IssueReason           string   `json:"issueReason,omitempty"`
+	FixID                 string   `json:"fixId,omitempty"`
+	FixLabel              string   `json:"fixLabel,omitempty"`
+	SecondaryFixID        string   `json:"secondaryFixId,omitempty"`
+	SecondaryFixLabel     string   `json:"secondaryFixLabel,omitempty"`
+	Branch                string   `json:"branch,omitempty"`
+	Protocol              string   `json:"protocol,omitempty"`
+	DirtyCount            int      `json:"dirtyCount"`
+	UnpushedCount         int      `json:"unpushedCount"`
+	UnpushedMismatchCount int      `json:"unpushedMismatchCount"`
+	HasIndexLock          bool     `json:"hasIndexLock"`
+	StagedSensitiveCount  int      `json:"stagedSensitiveCount"`
+	OversizedCount        int      `json:"oversizedCount"`
+	SSHSigningEnabled     bool     `json:"sshSigningEnabled"`
+	EnvDriftCount         int      `json:"envDriftCount,omitempty"`
+	EnvDriftFiles         []string `json:"envDriftFiles,omitempty"`
+	HasEnvVault           bool     `json:"hasEnvVault,omitempty"`
 }
 
 // ScanRepositories walks a directory tree, finds all git repos (including worktree/submodule .git files and bare repos),
@@ -145,29 +169,63 @@ func ResolveDefaultWorkspaceRoots() []string {
 	return found
 }
 
+// DiscoverGitReposOptions configures bounded multi-drive or folder-scoped .git repository discovery.
+type DiscoverGitReposOptions struct {
+	Roots         []string `json:"roots,omitempty"`
+	ScanAllDrives bool     `json:"scanAllDrives,omitempty"`
+	MaxDepth      int      `json:"maxDepth,omitempty"`
+	MaxDirs       int      `json:"maxDirs,omitempty"`
+}
+
+// DiscoverGitRepos safely crawls either all local drives (ScanAllDrives) or specific folders
+// using IsExcludedScanPath + symlink cycle guards and returns classified RepoScanResult entries.
+func DiscoverGitRepos(db *gorm.DB, ctx context.Context, opts DiscoverGitReposOptions) ([]RepoScanResult, error) {
+	roots := opts.Roots
+	maxDepth := opts.MaxDepth
+	maxDirs := opts.MaxDirs
+	if opts.ScanAllDrives {
+		roots = ListAvailableScanDrives()
+		if maxDepth <= 0 {
+			maxDepth = 6
+		}
+		if maxDirs <= 0 {
+			maxDirs = 100000
+		}
+	} else {
+		if len(roots) == 0 {
+			roots = ResolveDefaultWorkspaceRoots()
+		}
+		if maxDepth <= 0 {
+			maxDepth = 7
+		}
+		if maxDirs <= 0 {
+			maxDirs = 50000
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+	}
+	return scanRepositoriesMultiWithLimits(db, ctx, roots, maxDepth, maxDirs)
+}
+
 // ScanRepositoriesMulti scans one or more root folders concurrently with symlink cycle protection and deterministic issue sorting.
 func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]RepoScanResult, error) {
 	if len(roots) == 0 {
 		roots = ResolveDefaultWorkspaceRoots()
 	}
-	if len(roots) == 0 {
-		return []RepoScanResult{}, nil
-	}
+	return scanRepositoriesMultiWithLimits(db, ctx, roots, 5, 0)
+}
 
+func collectGitRepoPaths(ctx context.Context, roots []string, maxDepth, maxDirs int) []string {
 	var repoPaths []string
 	seenRepos := make(map[string]bool)
 	visitedDirs := make(map[string]bool)
-	maxDepth := 5
-
-	var accounts []models.Account
-	if db != nil {
-		userRepo := repository.NewUserRepository(db)
-		user, _ := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
-		if user != nil {
-			accountRepo := repository.NewAccountRepository(db)
-			accounts, _ = accountRepo.FindByUserID(ctx, user.ID)
-		}
-	}
+	visitedCount := 0
 
 	addRepo := func(repoDir string) {
 		canonical := filepath.Clean(repoDir)
@@ -206,6 +264,9 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 			if ctx != nil && ctx.Err() != nil {
 				break
 			}
+			if maxDirs > 0 && visitedCount >= maxDirs {
+				break
+			}
 			cur := queue[0]
 			queue = queue[1:]
 
@@ -221,6 +282,7 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 				continue
 			}
 			visitedDirs[vKey] = true
+			visitedCount++
 
 			entries, rErr := os.ReadDir(cur.path)
 			if rErr != nil {
@@ -251,7 +313,7 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 				name := ent.Name()
 				lowerName := strings.ToLower(name)
 				full := filepath.Join(cur.path, name)
-				if !ent.IsDir() || IsExcludedScanPath(name, full) {
+				if !ent.IsDir() || IsExcludedScanPath(name, full) || isWholeDriveSystemDir(cur.path, name) {
 					continue
 				}
 				if strings.HasSuffix(lowerName, ".git") {
@@ -261,7 +323,25 @@ func ScanRepositoriesMulti(db *gorm.DB, ctx context.Context, roots []string) ([]
 			}
 		}
 	}
+	return repoPaths
+}
 
+func scanRepositoriesMultiWithLimits(db *gorm.DB, ctx context.Context, roots []string, maxDepth, maxDirs int) ([]RepoScanResult, error) {
+	if len(roots) == 0 {
+		return []RepoScanResult{}, nil
+	}
+
+	var accounts []models.Account
+	if db != nil {
+		userRepo := repository.NewUserRepository(db)
+		user, _ := userRepo.FindOrCreateGuest(ctx, "GitMultiverse User")
+		if user != nil {
+			accountRepo := repository.NewAccountRepository(db)
+			accounts, _ = accountRepo.FindByUserID(ctx, user.ID)
+		}
+	}
+
+	repoPaths := collectGitRepoPaths(ctx, roots, maxDepth, maxDirs)
 	if len(repoPaths) == 0 {
 		return []RepoScanResult{}, nil
 	}
@@ -334,6 +414,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	var credHelpers []string
 	var sshCmd, acctHint, remotePushURL string
 	var ignoreMismatch, allowAccount, ignoreWrongFolder string
+	var allRemoteURLs []string
 
 	runCtx := ctx
 	if runCtx == nil {
@@ -358,8 +439,14 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 			switch key {
 			case "remote.origin.url":
 				result.RemoteURL = val
+				if val != "" {
+					allRemoteURLs = append(allRemoteURLs, val)
+				}
 			case "remote.origin.pushurl":
 				remotePushURL = val
+				if val != "" {
+					allRemoteURLs = append(allRemoteURLs, val)
+				}
 			case "user.name":
 				result.UserName = val
 			case "user.email":
@@ -379,13 +466,19 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 			case "gitmultiverse.ignorewrongfolder":
 				ignoreWrongFolder = val
 			default:
-				if result.RemoteURL == "" && strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
-					result.RemoteURL = val
+				if strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
+					if result.RemoteURL == "" {
+						result.RemoteURL = val
+					}
+					allRemoteURLs = append(allRemoteURLs, val)
 				}
 			}
 		}
 	} else {
 		result.RemoteURL = getPrimaryOrAnyRemoteURL(repoPath)
+		if result.RemoteURL != "" {
+			allRemoteURLs = append(allRemoteURLs, result.RemoteURL)
+		}
 		result.UserName = readGitConfigValue(repoPath, "user.name")
 		result.UserEmail = readGitConfigValue(repoPath, "user.email")
 		result.Namespace = readGitConfigValue(repoPath, "credential.namespace")
@@ -475,16 +568,25 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	if matchedAccount != nil {
 		result.AccountName = matchedAccount.Name
 	}
-	if isCollabTrusted := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
-		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name)); isCollabTrusted && matchedAccount != nil {
-		result.OwnerAccount = matchedAccount.Name
-		patternExpected = nil
-	} else if patternExpected != nil {
-		result.ExpectedAccount = patternExpected.Name
-		result.OwnerAccount = patternExpected.Name
-	} else if result.AccountName != "" {
-		result.OwnerAccount = result.AccountName
-	}
+	isMismatchIgnored := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
+		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name))
+	identityScope := detectEffectiveIdentitySource(cctx, repoPath, acctHint, nsSlug, isMismatchIgnored, result.UserEmail)
+	result.IdentitySource = identityScope
+
+	classifyRepoOriginOwnership(
+		&result,
+		effectiveRemote,
+		allRemoteURLs,
+		parsedRemote,
+		accounts,
+		sharedDet,
+		matchedAccount,
+		&patternExpected,
+		acctHint,
+		nsSlug,
+		identityScope,
+		isMismatchIgnored,
+	)
 
 	defaultAcctName := ""
 	for _, a := range accounts {
@@ -502,8 +604,6 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	if !strings.EqualFold(strings.TrimSpace(ignoreWrongFolder), "true") {
 		wrongFolder = detectWrongFolderInit(repoPath)
 	}
-	isMismatchIgnored := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
-		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name))
 
 	switch {
 	case wrongFolder.Detected:
@@ -602,6 +702,11 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 	}
 	if readGitConfigValue(repoPath, "commit.gpgsign") == "true" && readGitConfigValue(repoPath, "gpg.format") == "ssh" {
 		result.SSHSigningEnabled = true
+	}
+	if driftFiles, hasVault := CheckRepoEnvDrift(repoPath); hasVault || len(driftFiles) > 0 {
+		result.HasEnvVault = hasVault
+		result.EnvDriftFiles = driftFiles
+		result.EnvDriftCount = len(driftFiles)
 	}
 
 	if bOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
@@ -706,8 +811,6 @@ func runGitInDir(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// countDistinctHostLogins counts unique remote login identities (username/handle) on the target host
-// so two profiles sharing the exact same GitHub login username (e.g. personal + org) do not trigger false 403 alarms.
 func countDistinctHostLogins(accounts []models.Account, host string) int {
 	provider := hostToProvider(host)
 	distinct := make(map[string]bool)
@@ -737,4 +840,120 @@ func hasMultiKeySSHConflict(accounts []models.Account) bool {
 		}
 	}
 	return len(seen) > 1
+}
+
+func detectEffectiveIdentitySource(ctx context.Context, repoPath, acctHint, nsSlug string, isMismatchIgnored bool, effectiveEmail string) string {
+	if acctHint != "" || nsSlug != "" || isMismatchIgnored {
+		return "local"
+	}
+	if out, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "config", "--local", "--get", "user.email").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return "local"
+	}
+	if fastID := FastReadRepoIdentity(repoPath); fastID != nil {
+		if fastID.Scope == "includeIf" || fastID.Scope == "local" || fastID.Scope == "worktree" {
+			return fastID.Scope
+		}
+		if fastID.Scope == "global" && fastID.UserEmail != "" {
+			return "global"
+		}
+	}
+	if strings.TrimSpace(effectiveEmail) != "" {
+		return "global"
+	}
+	return "none"
+}
+
+func classifyRepoOriginOwnership(
+	result *RepoScanResult,
+	effectiveRemote string,
+	allRemoteURLs []string,
+	parsedRemote *pkgGit.GitURL,
+	accounts []models.Account,
+	sharedDet *detection.Detector,
+	matchedAccount *models.Account,
+	patternExpected **models.Account,
+	acctHint, nsSlug, identityScope string,
+	isMismatchIgnored bool,
+) {
+	if result == nil {
+		return
+	}
+	if parsedRemote != nil && parsedRemote.Owner != "" {
+		result.RemoteOwner = parsedRemote.Owner
+	}
+	explicitLocalBinding := acctHint != "" || nsSlug != "" || identityScope == "local" || identityScope == "includeIf" || identityScope == "worktree"
+
+	if isMismatchIgnored && matchedAccount != nil {
+		result.OwnerAccount = matchedAccount.Name
+		result.OriginOwnership = "bound"
+		*patternExpected = nil
+		return
+	}
+
+	if *patternExpected != nil {
+		result.ExpectedAccount = (*patternExpected).Name
+		result.OwnerAccount = (*patternExpected).Name
+		if explicitLocalBinding {
+			result.OriginOwnership = "bound"
+		} else {
+			result.OriginOwnership = "account-match"
+		}
+		return
+	}
+
+	if explicitLocalBinding && matchedAccount != nil {
+		result.OwnerAccount = matchedAccount.Name
+		result.OriginOwnership = "bound"
+		return
+	}
+
+	if strings.TrimSpace(effectiveRemote) == "" {
+		result.OriginOwnership = "local-only"
+		if matchedAccount != nil {
+			result.OwnerAccount = matchedAccount.Name
+		}
+		return
+	}
+
+	if len(allRemoteURLs) > 1 && len(accounts) > 0 {
+		for _, rURL := range allRemoteURLs {
+			if strings.EqualFold(strings.TrimSpace(rURL), strings.TrimSpace(effectiveRemote)) {
+				continue
+			}
+			p := pkgGit.ParseURL(rURL)
+			if sharedDet != nil {
+				if res := sharedDet.Detect(rURL); res != nil && res.Account != nil && res.Pattern != nil {
+					result.OwnerAccount = res.Account.Name
+					result.ExpectedAccount = res.Account.Name
+					result.OriginOwnership = "fork"
+					return
+				}
+			}
+			if p.Owner != "" {
+				for i := range accounts {
+					if strings.EqualFold(p.Owner, accounts[i].Username) || strings.EqualFold(p.Owner, accounts[i].Name) {
+						result.OwnerAccount = accounts[i].Name
+						result.ExpectedAccount = accounts[i].Name
+						result.OriginOwnership = "fork"
+						return
+					}
+				}
+			}
+		}
+	}
+
+	if parsedRemote != nil && parsedRemote.IsValid && parsedRemote.Owner != "" {
+		result.IsExternalOrigin = true
+		result.OriginOwnership = "external"
+		result.OwnerAccount = ""
+		if matchedAccount != nil {
+			result.InheritedAccount = matchedAccount.Name
+		}
+		return
+	}
+
+	result.OriginOwnership = "unbound"
+	if matchedAccount != nil {
+		result.OwnerAccount = matchedAccount.Name
+	}
 }

@@ -93,13 +93,69 @@ type PairedDevice struct {
 	PairedAt     time.Time `json:"pairedAt"`
 }
 
-// SyncConfig stores user-selected routing policy (Paused by default; optional Sync Folder path).
+// SyncConfig stores user-selected routing policy (Paused by default; optional Sync Folder path and per-repo permission list).
 type SyncConfig struct {
-	Policy         string `json:"policy"` // paused | auto | lan-only | github-vault | folder
-	SyncFolder     string `json:"syncFolder,omitempty"`
-	GitHubAccount  string `json:"githubAccount,omitempty"`
-	AutoIncludeEnv bool   `json:"autoIncludeEnv,omitempty"`
-	AutoOnCommit   bool   `json:"autoOnCommit,omitempty"`
+	Policy                 string   `json:"policy"` // paused | auto | lan-only | github-vault | folder
+	SyncFolder             string   `json:"syncFolder,omitempty"`
+	GitHubAccount          string   `json:"githubAccount,omitempty"`
+	AutoIncludeEnv         bool     `json:"autoIncludeEnv,omitempty"`
+	AutoOnCommit           bool     `json:"autoOnCommit,omitempty"`
+	SyncScope              string   `json:"syncScope,omitempty"`              // "" | "selected" | "workspace"
+	WatchedRepos           []string `json:"watchedRepos,omitempty"`           // canonical repo paths approved for sync
+	AutoWatchNewRepos      bool     `json:"autoWatchNewRepos,omitempty"`      // automatically add newly gitm init/clone repos
+	ExperimentalLANEnabled bool     `json:"experimentalLanEnabled,omitempty"` // computed runtime status of GITM_EXPERIMENTAL_LAN=1
+}
+
+func normalizeWatchedRepoKey(repoDir string) string {
+	trimmed := strings.TrimSpace(repoDir)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, aErr := filepath.Abs(trimmed); aErr == nil && abs != "" {
+		trimmed = abs
+	}
+	clean := filepath.Clean(trimmed)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		clean = filepath.Clean(resolved)
+	}
+	if os.PathSeparator == '\\' {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+// IsRepoWatchedForSync reports whether repoDir is authorized under the current SyncConfig scope.
+func IsRepoWatchedForSync(cfg SyncConfig, repoDir string) bool {
+	if !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") {
+		return true
+	}
+	key := normalizeWatchedRepoKey(repoDir)
+	if key == "" {
+		return false
+	}
+	for _, w := range cfg.WatchedRepos {
+		if normalizeWatchedRepoKey(w) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// AddWatchedRepoToSyncConfig adds repoDir to cfg.WatchedRepos if absent and persists sync_config.json.
+func AddWatchedRepoToSyncConfig(repoDir string) error {
+	cleanDir, err := ValidateSafeDirectoryPath(repoDir)
+	if err != nil {
+		return err
+	}
+	cfg := LoadSyncConfig()
+	key := normalizeWatchedRepoKey(cleanDir)
+	for _, existing := range cfg.WatchedRepos {
+		if normalizeWatchedRepoKey(existing) == key {
+			return nil
+		}
+	}
+	cfg.WatchedRepos = append(cfg.WatchedRepos, cleanDir)
+	return SaveSyncConfig(cfg)
 }
 
 // FolderSnapshotSummary describes an encrypted `.gmshelf` snapshot sitting inside a mapped cloud folder.
@@ -224,7 +280,10 @@ func saveDeviceRepoClockHead(repoFingerprint, deviceID string, seq uint64, snaps
 
 // LoadSyncConfig returns the saved sync routing settings (Paused by default).
 func LoadSyncConfig() SyncConfig {
-	cfg := SyncConfig{Policy: RoutingPolicyPaused}
+	cfg := SyncConfig{
+		Policy:                 RoutingPolicyPaused,
+		ExperimentalLANEnabled: IsExperimentalLANEnabled(),
+	}
 	dir, err := shelfConfigDir()
 	if err != nil {
 		return cfg
@@ -234,10 +293,19 @@ func LoadSyncConfig() SyncConfig {
 		return cfg
 	}
 	_ = json.Unmarshal(b, &cfg)
+	cfg.ExperimentalLANEnabled = IsExperimentalLANEnabled()
 	switch cfg.Policy {
 	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyGitHub, RoutingPolicyFolder:
 	default:
 		cfg.Policy = RoutingPolicyPaused
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SyncScope)) {
+	case "selected":
+		cfg.SyncScope = "selected"
+	case "workspace":
+		cfg.SyncScope = "workspace"
+	default:
+		cfg.SyncScope = ""
 	}
 	return cfg
 }
@@ -256,6 +324,37 @@ func SaveSyncConfig(cfg SyncConfig) error {
 		}
 		cfg.SyncFolder = safeFolder
 	}
+	switch strings.ToLower(strings.TrimSpace(cfg.SyncScope)) {
+	case "selected":
+		cfg.SyncScope = "selected"
+	case "workspace":
+		cfg.SyncScope = "workspace"
+	case "":
+		cfg.SyncScope = ""
+	default:
+		return fmt.Errorf("invalid sync scope %q", cfg.SyncScope)
+	}
+	if len(cfg.WatchedRepos) > 0 {
+		cleanRepos := make([]string, 0, len(cfg.WatchedRepos))
+		seen := make(map[string]bool, len(cfg.WatchedRepos))
+		for _, r := range cfg.WatchedRepos {
+			trimmed := strings.TrimSpace(r)
+			if trimmed == "" {
+				continue
+			}
+			safeRepo, rErr := ValidateSafeDirectoryPath(trimmed)
+			if rErr != nil {
+				return fmt.Errorf("unsafe watched repo %q: %w", trimmed, rErr)
+			}
+			k := normalizeWatchedRepoKey(safeRepo)
+			if !seen[k] {
+				seen[k] = true
+				cleanRepos = append(cleanRepos, safeRepo)
+			}
+		}
+		cfg.WatchedRepos = cleanRepos
+	}
+	cfg.ExperimentalLANEnabled = false // Runtime computed; never persist env-gate status to disk.
 	dir, err := shelfConfigDir()
 	if err != nil {
 		return err

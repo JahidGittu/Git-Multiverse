@@ -77,15 +77,17 @@ type EnvKeyPreview struct {
 
 // EnvFileSummary describes a repository .env or .env.gitm file safely.
 type EnvFileSummary struct {
-	Name           string          `json:"name"`
-	Kind           string          `json:"kind"` // "plaintext", "vault", "sealed", "template"
-	GitIgnored     bool            `json:"gitIgnored"`
-	SizeBytes      int64           `json:"sizeBytes"`
-	VarCount       int             `json:"varCount"`
-	EncryptedCount int             `json:"encryptedCount"`
-	HasVaultMate   bool            `json:"hasVaultMate"`
-	Recipients     []string        `json:"recipients,omitempty"`
-	Keys           []EnvKeyPreview `json:"keys"`
+	Name               string          `json:"name"`
+	Kind               string          `json:"kind"` // "plaintext", "vault", "sealed", "template"
+	GitIgnored         bool            `json:"gitIgnored"`
+	SizeBytes          int64           `json:"sizeBytes"`
+	VarCount           int             `json:"varCount"`
+	EncryptedCount     int             `json:"encryptedCount"`
+	HasVaultMate       bool            `json:"hasVaultMate"`
+	DriftFromPlaintext bool            `json:"driftFromPlaintext,omitempty"`
+	Recipients         []string        `json:"recipients,omitempty"`
+	CryptoMode         string          `json:"cryptoMode,omitempty"`
+	Keys               []EnvKeyPreview `json:"keys"`
 }
 
 // EnvLockOptions controls teammate recipient preservation, PQ defaults, and rotation behavior (R2/R9).
@@ -113,6 +115,7 @@ type EnvLockResult struct {
 	VarCount          int      `json:"varCount"`
 	RecipientCount    int      `json:"recipientCount"`
 	Recipients        []string `json:"recipients"`
+	CryptoMode        string   `json:"cryptoMode,omitempty"`
 	RemovedRecipients []string `json:"removedRecipients,omitempty"`
 	GitignoreAdded    bool     `json:"gitignoreAdded"`
 }
@@ -1248,6 +1251,31 @@ func extractRecipientHeadersFromRaw(raw []byte) (specs []string, labels []string
 	return specs, labels
 }
 
+// classifyVaultCryptoMode reports the weakest recognized recipient mode in a vault.
+// A single non-PQ recipient can recover the same DEK as a hybrid recipient, so
+// mixed recipient sets must never be described as PQ-only.
+func classifyVaultCryptoMode(specs []string) string {
+	if len(specs) == 0 {
+		return "unknown"
+	}
+	recipients, _, err := ParseRecipientStrings(specs)
+	if err != nil {
+		return "unknown"
+	}
+	pqRecs, standardRecs, scryptRecs := partitionAgeRecipients(recipients)
+	nonPQCount := len(standardRecs) + len(scryptRecs)
+	switch {
+	case len(pqRecs) > 0 && nonPQCount == 0:
+		return "pq-only"
+	case len(pqRecs) > 0:
+		return "mixed-pq-non-pq"
+	case nonPQCount > 0:
+		return "non-pq-only"
+	default:
+		return "unknown"
+	}
+}
+
 func mergeAndFilterRecipients(existingSpecs, localSpecs, extraSpecs, removeFilters []string, replaceExisting bool) (finalSpecs []string, removedLabels []string) {
 	seen := make(map[string]bool)
 	addSpec := func(s string) {
@@ -1469,6 +1497,7 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 		VarCount:          varCount,
 		RecipientCount:    len(recipients),
 		Recipients:        labels,
+		CryptoMode:        classifyVaultCryptoMode(specs),
 		RemovedRecipients: removedLabels,
 		GitignoreAdded:    giAdded,
 	}, nil
@@ -1722,6 +1751,7 @@ func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*
 		VarCount:          varCount,
 		RecipientCount:    len(recipients),
 		Recipients:        labels,
+		CryptoMode:        classifyVaultCryptoMode(specs),
 		RemovedRecipients: removedLabels,
 	}, nil
 }
@@ -1996,8 +2026,11 @@ func InspectRepoEnvFiles(repoDir string) ([]EnvFileSummary, error) {
 			HasVaultMate: existing[name+".gitm"],
 		}
 		if kind == "vault" {
-			_, lbls := extractRecipientHeadersFromRaw(raw)
-			sum.Recipients = lbls
+			specs, _ := extractRecipientHeadersFromRaw(raw)
+			if _, parsedLabels, parseErr := ParseRecipientStrings(specs); parseErr == nil {
+				sum.Recipients = parsedLabels
+			}
+			sum.CryptoMode = classifyVaultCryptoMode(specs)
 		}
 		if kind != "sealed" {
 			if parsed, _, pErr := ParseDotEnv(raw); pErr == nil {
@@ -2022,6 +2055,11 @@ func InspectRepoEnvFiles(repoDir string) ([]EnvFileSummary, error) {
 						MaskedValue: masked,
 						Encrypted:   e.Encrypted,
 					})
+				}
+				if kind == "plaintext" && sum.HasVaultMate && sum.VarCount > 0 {
+					if matches, readable := PlaintextMatchesLocalVault(filepath.Join(root, name+".gitm"), raw, parsed); readable && !matches {
+						sum.DriftFromPlaintext = true
+					}
 				}
 			}
 		}
@@ -2124,13 +2162,14 @@ type AutoShadowOptions struct {
 
 // AutoShadowResult summarizes files encrypted, preserved, or staged during AutoShadow.
 type AutoShadowResult struct {
-	Enabled        bool     `json:"enabled"`
-	Created        []string `json:"created,omitempty"`
-	Updated        []string `json:"updated,omitempty"`
-	Unchanged      []string `json:"unchanged,omitempty"`
-	UnstagedPlain  []string `json:"unstagedPlain,omitempty"`
-	StagedVaults   []string `json:"stagedVaults,omitempty"`
-	GitignoreAdded bool     `json:"gitignoreAdded"`
+	Enabled           bool     `json:"enabled"`
+	Created           []string `json:"created,omitempty"`
+	Updated           []string `json:"updated,omitempty"`
+	Unchanged         []string `json:"unchanged,omitempty"`
+	UnstagedPlain     []string `json:"unstagedPlain,omitempty"`
+	StagedVaults      []string `json:"stagedVaults,omitempty"`
+	GitignoreAdded    bool     `json:"gitignoreAdded"`
+	EmptyAfterUnstage bool     `json:"emptyAfterUnstage,omitempty"`
 }
 
 const vaultPeerRecipientsFile = "vault_peer_recipients.json"
@@ -2240,26 +2279,93 @@ func isShadowCandidateEnvFile(name string) bool {
 	return true
 }
 
-func shadowVaultMatchesPlaintext(vaultPath string, srcRaw []byte, srcEntries []EnvEntry, requiredExtra []string) bool {
+// PlaintextMatchesLocalVault decrypts a local .env*.gitm vault with this machine's keys
+// and compares its secret contents against srcRaw/srcEntries without mutating disk state.
+func PlaintextMatchesLocalVault(vaultPath string, srcRaw []byte, srcEntries []EnvEntry) (matches bool, readable bool) {
 	if !IsVerifiedEncryptedVaultFile(vaultPath) {
-		return false
+		return false, false
 	}
 	decEntries, _, decDEK, fmtMeta, err := decryptVaultEntriesWithFormat(vaultPath, nil)
 	if err != nil {
-		return false
+		return false, false
 	}
 	zeroByteSlice(decDEK)
 
-	contentMatches := false
 	if fmtMeta != nil && fmtMeta.SnapshotSig == computeCanonicalEntriesSig(decEntries) {
 		if exact, bErr := base64.StdEncoding.DecodeString(fmtMeta.ExactBytesB64); bErr == nil {
-			contentMatches = bytes.Equal(exact, srcRaw)
+			if bytes.Equal(exact, srcRaw) {
+				return true, true
+			}
 		}
 	}
-	if !contentMatches {
-		contentMatches = computeCanonicalEntriesSig(decEntries) == computeCanonicalEntriesSig(srcEntries)
+	return computeCanonicalEntriesSig(decEntries) == computeCanonicalEntriesSig(srcEntries), true
+}
+
+// CheckRepoEnvDrift quickly reports any plaintext .env* files whose contents diverge
+// from their encrypted .env*.gitm shadow vault, plus whether any .env*.gitm vault exists.
+func CheckRepoEnvDrift(repoDir string) (driftFiles []string, hasVault bool) {
+	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
+	if !ok {
+		return nil, false
 	}
-	if !contentMatches {
+	dirEntries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, false
+	}
+	existing := make(map[string]bool, len(dirEntries))
+	for _, ent := range dirEntries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		existing[name] = true
+		low := strings.ToLower(name)
+		if (low == ".env.gitm" || (strings.HasPrefix(low, ".env.") && strings.HasSuffix(low, ".gitm"))) && IsVerifiedEncryptedVaultFile(filepath.Join(root, name)) {
+			hasVault = true
+		}
+	}
+	if !hasVault {
+		return nil, false
+	}
+	for _, ent := range dirEntries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !isShadowCandidateEnvFile(name) || !existing[name+".gitm"] {
+			continue
+		}
+		fullPlain := filepath.Join(root, name)
+		if _, fErr := EnsureRegularSafeFile(fullPlain, true); fErr != nil {
+			continue
+		}
+		raw, rErr := os.ReadFile(fullPlain)
+		if rErr != nil {
+			continue
+		}
+		entries, _, pErr := ParseDotEnv(raw)
+		if pErr == nil {
+			varCount := 0
+			for _, e := range entries {
+				if e.Kind == "var" {
+					varCount++
+				}
+			}
+			if varCount > 0 {
+				if matches, readable := PlaintextMatchesLocalVault(filepath.Join(root, name+".gitm"), raw, entries); readable && !matches {
+					driftFiles = append(driftFiles, name)
+				}
+			}
+		}
+		zeroByteSlice(raw)
+	}
+	sort.Strings(driftFiles)
+	return driftFiles, hasVault
+}
+
+func shadowVaultMatchesPlaintext(vaultPath string, srcRaw []byte, srcEntries []EnvEntry, requiredExtra []string) bool {
+	contentMatches, readable := PlaintextMatchesLocalVault(vaultPath, srcRaw, srcEntries)
+	if !readable || !contentMatches {
 		return false
 	}
 	if len(requiredExtra) == 0 {
@@ -2425,6 +2531,15 @@ func AutoShadowRepoEnvFiles(repoDir string, opts AutoShadowOptions) (*AutoShadow
 						res.StagedVaults = append(res.StagedVaults, p)
 					}
 				}
+			}
+		}
+		if len(res.UnstagedPlain) > 0 && len(res.StagedVaults) == 0 {
+			if hasHEAD {
+				if pkgGit.SafeReadOnly(root, "diff", "--cached", "--quiet", "HEAD").Run() == nil {
+					res.EmptyAfterUnstage = true
+				}
+			} else if out, dErr := pkgGit.SafeReadOnly(root, "diff", "--cached", "--name-only").Output(); dErr == nil && strings.TrimSpace(string(out)) == "" {
+				res.EmptyAfterUnstage = true
 			}
 		}
 	}

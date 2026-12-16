@@ -568,11 +568,17 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 	runGitTestCmd(t, "", "init", repoPTT)
 	runGitTestCmd(t, repoPTT, "remote", "add", "origin", "https://github.com/PTTABD/mistimukh.git")
 
-	// 2. Third-party cloned repo with HTTPS & active JahidGittu -> owned by JahidGittu, no fake ExpectedAccount, flagged 403 Risk
+	// 2. Third-party cloned repo with HTTPS & active JahidGittu -> classified External ('ProgrammingHero1'), excluded from JahidGittu OwnerAccount, still flags 403 Risk
 	repoThird := filepath.Join(root, "hero-resources")
 	_ = os.MkdirAll(repoThird, 0755)
 	runGitTestCmd(t, "", "init", repoThird)
 	runGitTestCmd(t, repoThird, "remote", "add", "origin", "https://github.com/ProgrammingHero1/hero-resources.git")
+
+	// 2b. User's own repo cloned with plain git clone (no local binding) -> matched as account-match under JahidGittu
+	repoOwn := filepath.Join(root, "portfolio")
+	_ = os.MkdirAll(repoOwn, 0755)
+	runGitTestCmd(t, "", "init", repoOwn)
+	runGitTestCmd(t, repoOwn, "remote", "add", "origin", "https://github.com/JahidGittu/portfolio.git")
 
 	// 3. Subfolder images/.git inside Responsive/ -> owned by PTTABD, flagged Subfolder
 	respParent := filepath.Join(root, "Responsive")
@@ -598,13 +604,27 @@ func TestScanRepositories_AccountOwnershipAndSync(t *testing.T) {
 	if gotPTT.OwnerAccount != "PTTABD" || gotPTT.Status != "remote-mismatch" || gotPTT.IssueTag != "Wrong Account" || gotPTT.FixID != "bind-account-https" {
 		t.Fatalf("unexpected PTTABD repo scan result: %+v", gotPTT)
 	}
+	if gotPTT.IsExternalOrigin || gotPTT.OriginOwnership != "account-match" {
+		t.Fatalf("expected mistimukh to be account-match, got %+v", gotPTT)
+	}
 
 	gotThird, ok := byBase["hero-resources"]
 	if !ok {
 		t.Fatalf("missing hero-resources in scan results: %+v", results)
 	}
-	if gotThird.OwnerAccount != "JahidGittu" || gotThird.ExpectedAccount != "" || gotThird.Status != "https-403-risk" || gotThird.IssueTag != "Shared Login" {
+	if !gotThird.IsExternalOrigin || gotThird.OriginOwnership != "external" || gotThird.RemoteOwner != "ProgrammingHero1" {
+		t.Fatalf("expected hero-resources external owner ProgrammingHero1, got %+v", gotThird)
+	}
+	if gotThird.OwnerAccount != "" || gotThird.InheritedAccount != "JahidGittu" || gotThird.ExpectedAccount != "" || gotThird.Status != "https-403-risk" || gotThird.IssueTag != "Shared Login" {
 		t.Fatalf("unexpected 3rd-party repo scan result: %+v", gotThird)
+	}
+
+	gotOwn, ok := byBase["portfolio"]
+	if !ok {
+		t.Fatalf("missing portfolio in scan results: %+v", results)
+	}
+	if gotOwn.IsExternalOrigin || gotOwn.OriginOwnership != "account-match" || gotOwn.OwnerAccount != "JahidGittu" {
+		t.Fatalf("expected portfolio owned by JahidGittu via account-match, got %+v", gotOwn)
 	}
 
 	gotSub, ok := byBase["images"]

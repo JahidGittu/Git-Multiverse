@@ -1,29 +1,114 @@
-# Design Note R2 — `.env.gitm` Vault Cryptography Hardening (`v2.5.2`)
+# Environment Vault Cryptography — Current v2.x Behavior and v3 Requirements
 
-> [!NOTE]
-> **Status: DECIDED & IMPLEMENTED in `v2.5.2` (Option a — `GITM-VAULT-VER=2`).**
+**Status:** Current-code design note; future workspace-vault items are planned, not implemented.  
+**Dependency observed in go.mod:** filippo.io/age v1.4.0.
 
-## 1. Vulnerabilities Fixed (Verified in Phase 0 `V04`)
-1. **Silent PQ HNDL Downgrade:** `LockEnvFile` (`env_vault.go:984-988`) automatically appends classical `~/.ssh/*.pub` keys alongside the post-quantum `age1pq1...` key, wrapping the exact same DEK so a future quantum adversary harvesting git history breaks the classical slot.
-2. **No Whole-File Authentication / Plaintext Injection:** `decryptVaultValue` returns any non-`ENC[...]` line unchanged with exit `0`, letting an attacker with repo write access inject `NODE_OPTIONS=--require=...` or `LD_PRELOAD=...`, reorder/delete lines, or downgrade encrypted keys to plaintext.
-3. **Key Commitment & Slot DoS:** Multi-slot raw AES-256-GCM lacks key commitment across recipients, and `unwrapDEKWithAge` loops over unbounded `|`-delimited slots (allowing scrypt CPU DoS).
+## 1. Current recipient behavior
 
-## 2. Option Analysis
+The current implementation supports age hybrid recipients, standard/classical age recipients, SSH recipients through age's SSH compatibility support, and a bounded scrypt slot path.
 
-| Criterion | Option (a): Hardened Diff-Readable Per-Value Format (`GITM-VAULT-VER=2`) | Option (b): Single Whole-File `age` Ciphertext (`age.Encrypt` + plaintext metadata header) |
-| :--- | :--- | :--- |
-| **Git diff readability** | **Preserved** — PR reviewers see exact key names added/removed/changed without decrypting | **Lost** — every 1-key change produces an opaque whole-file binary/armored diff |
-| **Custom crypto surface** | Moderate — adds canonical HMAC-SHA256 whole-file MAC (`# GITM-MAC=`) derived via HKDF from DEK + key-commitment tag | **Minimal** — delegates 100% of AEAD, chunking, and framing to `filippo.io/age` |
-| **Merge conflicts in Git** | Clean per-line merges for separate keys | Every concurrent edit conflicts across the entire file |
-| **Security properties** | Identical when MAC covers `(version, recipients, wrappedDEK, canonical sorted/ordered key=ENC[...])` + strict parser rejecting plaintext values | Strong by construction (single authenticated `age` stream) |
+- The local vault identity is generated as an age hybrid identity.
+- The default local recipient is hybrid. Local SSH public keys are not silently auto-enrolled unless the explicit classical-enrollment option is enabled.
+- Explicit recipient inputs may include a classical SSH key. Therefore, a default PQ local recipient plus an explicitly added SSH teammate creates a mixed recipient set.
+- `partitionAgeRecipients` separates hybrid, standard/classical, and scrypt recipient groups.
+- `wrapDEKWithAge` wraps the same random 32-byte DEK in separate age ciphertext slots for each compatible group. It does not pass hybrid and classical recipients together to a single `age.Encrypt` call.
+- `SealEnvToRecipients` uses the normal age stream for a single compatible recipient group and the `GMSV1` slot envelope for mixed groups.
 
-## 3. Recommendation
-- **Recommended: Option (a) (`GITM-VAULT-VER=2`)** for `.env.gitm`, **and Option (b) (standard `age` armor)** for non-dotenv files (`.tfvars`, `.json`, `.yaml`, binaries — already aligned with `gitm env seal` and `R9`!).
-- **Mandatory invariants for EITHER option:**
-  1. Post-quantum `age1pq1...` ONLY by default; classical SSH recipients require explicit `--allow-classical` + warning.
-  2. Whole-file authentication (HMAC-SHA256 using HKDF-derived `macKey` over header + recipients + every key/ciphertext line, plus key-commitment `KDF(DEK, "commit")` bound into AAD).
-  3. `decryptVaultValue` **strictly rejects** any unencrypted variable line (non-`ENC[...]`).
-  4. Cap DEK slots (`maxSlots = 16`, max `1` scrypt slot, max scrypt work factor `20`).
-  5. `gitm env run` refuses dangerous execution-hijacking variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `PATH`) unless `--allow-dangerous` is passed.
+### Security interpretation
 
-**Awaiting approval:** Confirm **Option (a)** (diff-readable `GITM-VAULT-VER=2` + whole-file MAC) or **Option (b)** (opaque whole-file `age`) to implement `R2`.
+Separate slots solve the age API compatibility problem; they do **not** make a mixed recipient set PQ-only. Every slot can recover the same DEK. If any slot is classical, the vault's effective protection is bounded by that classical recovery path. A hybrid slot does not upgrade a classical slot.
+
+The proposed UI classifier uses these API values:
+
+- `pq-only`: every parsed recipient is a supported hybrid/PQ recipient.
+- `mixed-pq-non-pq`: both hybrid and non-PQ recipient paths exist.
+- `non-pq-only`: parsed recipient paths are all non-PQ.
+- `unknown`: metadata is missing, legacy, malformed, or unrecognized; do not claim PQ-only.
+
+The current repository scan reads public recipient metadata; it does not unlock each vault to verify the V2 integrity MAC. Therefore the UI must describe these values as **unverified recipient metadata**, not as a cryptographic attestation. The V2 MAC is verified during decryption/unlock. A future design may expose an explicit `integrityVerified` result after successful verification. A recipient's display label is not an authorization source.
+
+## 2. Current dotenv V2 integrity design
+
+The diff-readable `GITM-VAULT-VER=2` format currently uses:
+
+1. A random 32-byte DEK.
+2. Per-variable AES-256-GCM encryption.
+3. Per-value AAD containing the variable name and a DEK-derived commitment, preventing a ciphertext from being silently reassigned to a different key name.
+4. A whole-file HMAC-SHA256 over the version header, wrapped DEK, canonical recipient-spec header, encrypted format header, and ordered variable entries.
+5. A dedicated MAC subkey derived with HMAC-SHA256 using a domain-separation label and the wrapped DEK.
+6. Strict rejection of plaintext variable values in a V2 encrypted vault.
+
+Do not call the current MAC-key derivation HKDF unless the implementation is changed to use HKDF. The inspected code uses HMAC-SHA256 with a label and wrapped DEK.
+
+The human-readable `GITM-RECIPIENTS` label header is not part of the current whole-file MAC. The canonical `GITM-RECIPIENT-SPECS` header is MAC-covered and is the correct source for recipient-mode classification. However, `InspectRepoEnvFiles` currently performs a scan without unwrapping the DEK and verifying the V2 MAC. Therefore any scan-time recipient labels or mode badges are **unverified header metadata** until a successful decrypt validates the MAC. Display labels must never control access.
+
+## 3. Current opaque GMSV1 envelope
+
+The `GMSV1` envelope:
+
+- creates one random 32-byte content key;
+- wraps that key into separate compatible age slots;
+- encrypts the payload once with AES-256-GCM; and
+- authenticates the envelope magic plus wrapped-key slot header as GCM AAD.
+
+This is separate from the diff-readable per-value V2 dotenv representation.
+
+## 4. Metadata integrity and future workspace fields
+
+The current V2 dotenv MAC authenticates the metadata fields that exist in that format. It does not yet authenticate future fields such as `workspace_id`, `project_id`, `vault_id`, `classification`, `environment_id`, or `policy_version`, because those fields are not currently part of the format.
+
+When introducing those fields in a future format:
+
+- include them in a versioned authenticated envelope or signed manifest;
+- bind the ciphertext digest and recipient set to the same object/version;
+- reject unknown critical fields and unsupported downgrade paths;
+- define canonical serialization before signing/MACing;
+- provide migration and backward-compatibility rules.
+
+The `age` API does not expose an arbitrary application-defined AAD parameter for its stream format. Use an explicitly designed authenticated outer envelope or a supported AEAD construction; do not describe an unauthenticated sidecar as cryptographically bound.
+
+## 5. Key separation and migration direction
+
+Git SSH keys should authenticate Git transport. GitMultiverse hybrid keys should protect secret data. Future team vault enrollment should create or enroll a GitMultiverse encryption identity per trusted device/user, with:
+
+- device public-key registration and proof of possession;
+- recipient envelopes per device/key epoch;
+- recovery and root-key rotation;
+- explicit classical-compatibility mode where retained;
+- migration away from legacy SSH recipient slots where product policy requires PQ-only protection.
+
+A vault is PQ-only only if all usable recipient paths satisfy the selected PQ/hybrid policy.
+
+## 6. Revocation and process execution limits
+
+Removing a recipient blocks future key-envelope distribution and future versions; it cannot erase a plaintext secret previously decrypted or copied. Rotate upstream credentials according to the exposure history and threat model.
+
+`gitm env run` can avoid writing a plaintext `.env` file to disk by default. The child process still receives the variables and can read them. Do not claim zero exposure or that RAM-only execution prevents process-level access.
+
+## 7. Required tests
+
+- PQ-only recipient classification.
+- Mixed hybrid + SSH recipient classification.
+- Non-PQ-only and unknown/legacy classification.
+- Successful unwrap through each intentionally supported recipient slot.
+- Tampering with canonical recipient-spec and encrypted-format headers must fail whole-file MAC verification.
+- Tampering by deleting, injecting, reordering, or swapping encrypted variable lines must fail.
+- Unknown version and downgrade attempts fail closed.
+- Slot count and scrypt work limits are enforced.
+- UI copy never labels a mixed/classical/unknown vault as PQ-only.
+
+## 8. Claims policy
+
+Allowed wording:
+
+- “Age hybrid recipient encryption is used when all recipients are configured with hybrid recipients.”
+- “Legacy SSH recipient compatibility is supported.”
+- “A vault with any classical recipient path is not PQ-only.”
+- “V2 dotenv files include whole-file integrity authentication.”
+
+Avoid:
+
+- “Every vault is post-quantum” when recipient sets may include classical slots.
+- “Revocation deletes all previous copies.”
+- “RAM-only execution means no process can read secrets.”
+- “Metadata is authenticated” without naming exactly which metadata fields are covered.

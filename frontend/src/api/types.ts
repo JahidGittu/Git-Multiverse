@@ -119,6 +119,11 @@ export interface RepoScanResult {
   accountName: string;
   expectedAccount?: string;
   ownerAccount?: string;
+  originOwnership?: 'bound' | 'account-match' | 'fork' | 'external' | 'local-only' | 'unbound' | string;
+  isExternalOrigin?: boolean;
+  remoteOwner?: string;
+  inheritedAccount?: string;
+  identitySource?: string;
   namespace?: string;
   status: string;
   hasIssue: boolean;
@@ -137,6 +142,9 @@ export interface RepoScanResult {
   stagedSensitiveCount?: number;
   oversizedCount?: number;
   sshSigningEnabled?: boolean;
+  envDriftCount?: number;
+  envDriftFiles?: string[];
+  hasEnvVault?: boolean;
 }
 
 export interface SecretMatch {
@@ -602,8 +610,32 @@ export interface EnvFileSummary {
   varCount: number;
   encryptedCount: number;
   hasVaultMate: boolean;
+  driftFromPlaintext?: boolean;
   recipients?: string[];
+  cryptoMode?: 'pq-only' | 'mixed-pq-non-pq' | 'non-pq-only' | 'unknown';
   keys: EnvKeyPreview[];
+}
+
+export interface RepoTeammateKey {
+  username: string;
+  avatarUrl?: string;
+  role?: string;
+  source: 'github-collab' | 'git-log' | 'vault' | string;
+  sshKeys?: string[];
+  keyTypes?: string[];
+  fingerprints?: string[];
+  ready: boolean;
+  alreadyIn?: boolean;
+  isSelf?: boolean;
+  reason?: string;
+}
+
+export interface RepoTeammatesDiscovery {
+  repoOwner?: string;
+  repoName?: string;
+  provider?: string;
+  sourceNote?: string;
+  teammates: RepoTeammateKey[];
 }
 
 export interface EnvEntry {
@@ -621,6 +653,7 @@ export interface EnvLockResult {
   varCount: number;
   recipientCount: number;
   recipients: string[];
+  cryptoMode?: 'pq-only' | 'mixed-pq-non-pq' | 'non-pq-only' | 'unknown';
   gitignoreAdded: boolean;
 }
 
@@ -657,6 +690,10 @@ export interface SyncConfig {
   githubAccount?: string;
   autoIncludeEnv?: boolean;
   autoOnCommit?: boolean;
+  syncScope?: 'selected' | 'workspace' | '';
+  watchedRepos?: string[];
+  autoWatchNewRepos?: boolean;
+  experimentalLanEnabled?: boolean;
 }
 
 export interface AutoShadowResult {
@@ -667,6 +704,7 @@ export interface AutoShadowResult {
   unstagedPlain?: string[];
   stagedVaults?: string[];
   gitignoreAdded: boolean;
+  emptyAfterUnstage?: boolean;
 }
 
 export interface GitHubVaultSnapshotSummary {
@@ -676,6 +714,8 @@ export interface GitHubVaultSnapshotSummary {
   manifest: ShelfManifest;
   sizeBytes: number;
   fromOtherDevice: boolean;
+  localMatchPath?: string;
+  localMatchBranch?: string;
 }
 
 export interface AutoSyncRunSummary {

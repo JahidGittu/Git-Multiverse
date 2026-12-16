@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JahidGittu/Git-Multiverse/internal/repository"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +43,7 @@ var (
 	envLockAllowRSA          bool
 	envLockYes               bool
 	envLockNoIgnore          bool
+	envLockTeam              bool
 	envUnlockOut             string
 	envUnlockForce           bool
 	envRotateNoLocal         bool
@@ -67,6 +70,19 @@ var (
 	envAutoShadowQuiet       bool
 )
 
+func printEnvVaultRecipientMode(mode string) {
+	switch mode {
+	case "pq-only":
+		fmt.Println("  Recipient set: PQ-hybrid only")
+	case "mixed-pq-non-pq":
+		fmt.Println("  WARNING: Mixed PQ + non-PQ recipients; this vault is not PQ-only.")
+	case "non-pq-only":
+		fmt.Println("  WARNING: Non-PQ recipients only; this vault is not PQ-only.")
+	default:
+		fmt.Println("  WARNING: Recipient protection mode could not be determined.")
+	}
+}
+
 var envLockCmd = &cobra.Command{
 	Use:   "lock [file]",
 	Short: "Encrypt .env values into Git-committable .env.gitm",
@@ -77,7 +93,15 @@ var envLockCmd = &cobra.Command{
 			src = args[0]
 		}
 		repoRoot, _ := resolveCurrentRepoForEnv()
-		extraSpecs, err := resolveRecipientSpecsInteractive(cmd.Context(), envLockRecipients, envLockAllowRSA, envLockYes)
+		rawRecips := append([]string{}, envLockRecipients...)
+		if envLockTeam && repoRoot != "" {
+			teamRecips, tErr := resolveTeammateKeysForEnvCommand(cmd.Context(), repoRoot, envLockAllowRSA, envLockYes)
+			if tErr != nil {
+				return tErr
+			}
+			rawRecips = append(rawRecips, teamRecips...)
+		}
+		extraSpecs, err := resolveRecipientSpecsInteractive(cmd.Context(), rawRecips, envLockAllowRSA, envLockYes)
 		if err != nil {
 			return err
 		}
@@ -94,6 +118,7 @@ var envLockCmd = &cobra.Command{
 		}
 		fmt.Printf("\n  Encrypted %d variable(s) -> %s\n", res.VarCount, res.VaultFile)
 		fmt.Printf("  Recipients (%d): %s\n", res.RecipientCount, strings.Join(res.Recipients, ", "))
+		printEnvVaultRecipientMode(res.CryptoMode)
 		if len(res.RemovedRecipients) > 0 {
 			fmt.Printf("  Removed recipients (%d): %s\n", len(res.RemovedRecipients), strings.Join(res.RemovedRecipients, ", "))
 		}
@@ -133,7 +158,15 @@ var envRotateCmd = &cobra.Command{
 			vault = args[0]
 		}
 		repoRoot, _ := resolveCurrentRepoForEnv()
-		extraSpecs, err := resolveRecipientSpecsInteractive(cmd.Context(), envLockRecipients, envLockAllowRSA, envLockYes)
+		rawRecips := append([]string{}, envLockRecipients...)
+		if envLockTeam && repoRoot != "" {
+			teamRecips, tErr := resolveTeammateKeysForEnvCommand(cmd.Context(), repoRoot, envLockAllowRSA, envLockYes)
+			if tErr != nil {
+				return tErr
+			}
+			rawRecips = append(rawRecips, teamRecips...)
+		}
+		extraSpecs, err := resolveRecipientSpecsInteractive(cmd.Context(), rawRecips, envLockAllowRSA, envLockYes)
 		if err != nil {
 			return err
 		}
@@ -149,6 +182,7 @@ var envRotateCmd = &cobra.Command{
 		}
 		fmt.Printf("\n  Rotated encryption key for %d variable(s) in %s\n", res.VarCount, res.VaultFile)
 		fmt.Printf("  Active recipients (%d): %s\n", res.RecipientCount, strings.Join(res.Recipients, ", "))
+		printEnvVaultRecipientMode(res.CryptoMode)
 		if len(res.RemovedRecipients) > 0 {
 			fmt.Printf("  Removed recipients (%d): %s\n", len(res.RemovedRecipients), strings.Join(res.RemovedRecipients, ", "))
 		}
@@ -396,13 +430,94 @@ func runEnvInspectCommand() error {
 		} else if f.Kind == "vault" || f.Kind == "sealed" || f.Kind == "template" {
 			ig = "safe to commit"
 		}
-		fmt.Printf("  %-20s [%-9s | %d vars | %s]\n", f.Name, f.Kind, f.VarCount, ig)
+		if f.DriftFromPlaintext {
+			fmt.Printf("  %-20s [%-9s | %d vars | %s | DRIFT vs .env.gitm]\n", f.Name, f.Kind, f.VarCount, ig)
+		} else {
+			fmt.Printf("  %-20s [%-9s | %d vars | %s]\n", f.Name, f.Kind, f.VarCount, ig)
+		}
 		for _, k := range f.Keys {
 			fmt.Printf("      %s = %s\n", k.Key, k.MaskedValue)
 		}
 	}
 	fmt.Println()
 	return nil
+}
+
+func resolveTeammateKeysForEnvCommand(ctx context.Context, repoRoot string, allowRSA, autoConfirm bool) ([]string, error) {
+	db, dbErr := initDB()
+	var userID uuid.UUID
+	if dbErr == nil && db != nil {
+		if u, uErr := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User"); uErr == nil && u != nil {
+			userID = u.ID
+		}
+	} else {
+		db = nil
+	}
+	disc, err := services.DiscoverRepoTeammates(ctx, db, userID, repoRoot, allowRSA)
+	if err != nil {
+		return nil, err
+	}
+	if disc.SourceNote != "" {
+		fmt.Printf("  %s\n", disc.SourceNote)
+	}
+	var ready []services.RepoTeammateKey
+	for _, t := range disc.Teammates {
+		if t.IsSelf {
+			continue
+		}
+		if t.Ready {
+			ready = append(ready, t)
+		} else if t.Reason != "" {
+			fmt.Printf("  [skip] @%-16s — %s\n", t.Username, t.Reason)
+		}
+	}
+	if len(ready) == 0 {
+		fmt.Println("  No teammates with usable GitHub SSH keys discovered automatically (use --to github:<user>).")
+		return nil, nil
+	}
+
+	var chosen []services.RepoTeammateKey
+	if autoConfirm || services.IsNonInteractiveEnv() || !IsInteractiveTTY() {
+		chosen = ready
+	} else {
+		modeIdx, sErr := SelectOption(
+			fmt.Sprintf("Share encrypted .env.gitm with discovered teammates (%d ready):", len(ready)),
+			[]string{
+				fmt.Sprintf("All %d ready teammates", len(ready)),
+				"Pick specific teammates...",
+			},
+			0,
+		)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if modeIdx == 0 {
+			chosen = ready
+		} else {
+			opts := make([]string, len(ready))
+			var defaults []int
+			for i, t := range ready {
+				tag := t.Role
+				if t.AlreadyIn {
+					tag += ", currently shared"
+					defaults = append(defaults, i)
+				}
+				opts[i] = fmt.Sprintf("@%s (%s · %s)", t.Username, tag, strings.Join(t.KeyTypes, ","))
+			}
+			indices, mErr := MultiSelectIndices("Select teammates who can decrypt .env.gitm:", opts, defaults)
+			if mErr != nil {
+				return nil, mErr
+			}
+			for _, idx := range indices {
+				chosen = append(chosen, ready[idx])
+			}
+		}
+	}
+	var out []string
+	for _, t := range chosen {
+		out = append(out, t.SSHKeys...)
+	}
+	return out, nil
 }
 
 func resolveRecipientSpecsInteractive(ctx context.Context, rawSpecs []string, allowRSA, autoConfirm bool) ([]string, error) {
@@ -445,10 +560,11 @@ func init() {
 	envLockCmd.Flags().StringArrayVar(&envLockRecipients, "to", nil, "Additional recipient (github:<user>, ssh-..., or age1...)")
 	envLockCmd.Flags().StringArrayVar(&envLockRemoveRecipients, "remove", nil, "Explicitly remove a recipient by key, label, or fingerprint")
 	envLockCmd.Flags().BoolVar(&envLockReplaceRecipients, "replace-recipients", false, "Replace existing vault recipients instead of preserving them")
-	envLockCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also enroll local classical ~/.ssh/*.pub keys alongside post-quantum age1pq1...")
+	envLockCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also add classical SSH recipients; any classical slot makes the vault non-PQ-only")
 	envLockCmd.Flags().BoolVar(&envLockAllowRSA, "allow-rsa", false, "Allow legacy ssh-rsa keys from GitHub")
 	envLockCmd.Flags().BoolVarP(&envLockYes, "yes", "y", false, "Skip interactive GitHub SSH fingerprint confirmation")
 	envLockCmd.Flags().BoolVar(&envLockNoIgnore, "no-gitignore", false, "Do not update .gitignore")
+	envLockCmd.Flags().BoolVar(&envLockTeam, "team", false, "Discover repository teammates & their GitHub SSH keys for shared .env.gitm encryption")
 
 	envUnlockCmd.Flags().StringVarP(&envUnlockOut, "out", "o", "", "Output plaintext file path")
 	envUnlockCmd.Flags().BoolVarP(&envUnlockForce, "force", "f", false, "Overwrite existing plaintext .env file")
@@ -456,10 +572,11 @@ func init() {
 	envRotateCmd.Flags().StringArrayVar(&envLockRecipients, "to", nil, "Additional recipients to include after rotation (repeat per recipient)")
 	envRotateCmd.Flags().StringArrayVar(&envLockRemoveRecipients, "remove", nil, "Explicitly remove a recipient by key, label, or fingerprint")
 	envRotateCmd.Flags().BoolVar(&envLockReplaceRecipients, "replace-recipients", false, "Replace existing vault recipients instead of preserving them")
-	envRotateCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also enroll local classical ~/.ssh/*.pub keys alongside post-quantum age1pq1...")
+	envRotateCmd.Flags().BoolVar(&envLockAllowClassical, "allow-classical", false, "Also add classical SSH recipients; any classical slot makes the vault non-PQ-only")
 	envRotateCmd.Flags().BoolVar(&envRotateNoLocal, "no-local", false, "Exclude this machine's local keys when re-wrapping")
 	envRotateCmd.Flags().BoolVar(&envLockAllowRSA, "allow-rsa", false, "Allow legacy ssh-rsa keys")
 	envRotateCmd.Flags().BoolVarP(&envLockYes, "yes", "y", false, "Skip interactive fingerprint confirmation")
+	envRotateCmd.Flags().BoolVar(&envLockTeam, "team", false, "Discover repository teammates & pick who keeps access after rotation")
 
 	envRunCmd.Flags().StringVar(&envRunFile, "file", "", "Env/vault file to load (defaults to .env.gitm or .env)")
 	envRunCmd.Flags().BoolVar(&envRunEphemeral, "materialize-ephemeral", false, "Temporarily write owner-only .env during command and delete on exit")
@@ -527,10 +644,18 @@ var envAutoShadowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if res.EmptyAfterUnstage {
+			fmt.Println("  🛡️  [GitMultiverse] Blocked plaintext .env from Git history (.env kept safely on disk; .env.gitm is already up to date — nothing left to commit).")
+			return fmt.Errorf("aborted commit to avoid empty commit after blocking plaintext .env")
+		}
 		if !envAutoShadowQuiet && (len(res.Created) > 0 || len(res.Updated) > 0 || len(res.UnstagedPlain) > 0) {
 			changed := append([]string{}, res.Created...)
 			changed = append(changed, res.Updated...)
-			fmt.Printf("  🔐 [GitMultiverse] Auto-encrypted %s (plaintext .env stays gitignored on disk)\n", strings.Join(changed, ", "))
+			if len(changed) > 0 {
+				fmt.Printf("  🔐 [GitMultiverse] Auto-encrypted %s (plaintext .env stays gitignored on disk)\n", strings.Join(changed, ", "))
+			} else if len(res.UnstagedPlain) > 0 {
+				fmt.Printf("  🛡️  [GitMultiverse] Unstaged %s (plaintext .env kept safely gitignored on disk)\n", strings.Join(res.UnstagedPlain, ", "))
+			}
 		}
 		return nil
 	},
