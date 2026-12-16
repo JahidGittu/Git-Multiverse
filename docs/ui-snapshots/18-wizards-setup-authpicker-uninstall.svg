@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1020" width="1440" height="1020" role="img" aria-labelledby="title desc" data-component="frontend/src/views/SetupWizardView.tsx, AuthPickerView.tsx, UninstallWizardView.tsx">
+  <title id="title">GitMultiverse UI - Setup, Auth Picker and Uninstall Wizards</title>
+  <desc id="desc">Standalone Windows/desktop lifecycle windows covering the 4-step Setup Wizard, credential-helper Auth Picker popup, and non-destructive Uninstaller.</desc>
+  <defs>
+    <filter id="modal-shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1440" height="1020" fill="#191f2b"/>
+<rect x="0" y="0" width="1440" height="1020" rx="0" fill="#111622" stroke="none"/>
+<g id="wizard-setup" data-mode="?setup=1">
+<rect x="30" y="30" width="680" height="456" rx="8" fill="#f3f5f8" stroke="#3a4761" stroke-width="1"/>
+<rect x="30" y="30" width="680" height="34" rx="0" fill="#e7ecf2" stroke="#2d374b" stroke-width="1"/>
+<text x="48" y="51" fill="#1e293b" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">Setup - GitMultiverse · Step 1 of 4  (?setup=1)</text>
+<rect x="30" y="64" width="152" height="422" rx="0" fill="#0f172a" stroke="none"/>
+<circle cx="58" cy="96" r="14" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="58" y="101" fill="#f8fafc" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" text-anchor="middle">G</text>
+<text x="48" y="434" fill="#f8fafc" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">GitMultiverse</text>
+<text x="48" y="452" fill="#94a3b8" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">Version 2.6.2</text>
+<text x="204" y="104" fill="#2563eb" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" text-anchor="start">STEP 1 OF 4 · WELCOME &amp; LICENSE</text>
+<text x="204" y="134" fill="#0f172a" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="17" font-weight="700" text-anchor="start">Welcome to the GitMultiverse Setup Wizard</text>
+<text x="204" y="174" fill="#334155" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">• Keep work, freelance, and personal Git logins cleanly separated</text>
+<text x="204" y="198" fill="#334155" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">• Warn before committing with wrong email or nested subfolders</text>
+<text x="204" y="222" fill="#334155" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">• Uninstall cleanly anytime — restores managed git entries</text>
+<text x="204" y="270" fill="#0f172a" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">[ ] I accept the MIT License terms (free, open-source software).</text>
+<rect x="544" y="444" width="70" height="28" rx="6" fill="#cbd5e1" stroke="none"/><text x="579" y="462" fill="#475569" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" text-anchor="middle">Next &gt;</text>
+<rect x="622" y="444" width="70" height="28" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/><text x="657" y="462" fill="#334155" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Cancel</text>
+</g>
+<g id="wizard-authpicker" data-mode="?authpicker=1">
+<rect x="730" y="30" width="680" height="456" rx="8" fill="#191f2b" stroke="#3a4761" stroke-width="1"/>
+<rect x="730" y="30" width="680" height="34" rx="0" fill="#10141c" stroke="#2d374b" stroke-width="1"/>
+<text x="748" y="51" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">GitMultiverse · Authenticate Push / Pull  (?authpicker=1)</text>
+<rect x="752" y="82" width="636" height="56" rx="6" fill="#1e2533" stroke="#2d374b" stroke-width="1"/>
+<text x="770" y="102" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">Git-Multiverse</text>
+<text x="770" y="122" fill="#6e7d96" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">C:\Users\dev\Projects\Git-Multiverse</text>
+<text x="1370" y="114" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="end">github.com</text>
+<text x="752" y="164" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">Select Git Account</text>
+<rect x="752" y="178" width="636" height="48" rx="6" fill="#1f3557" stroke="#2e4f8a" stroke-width="1"/>
+<text x="770" y="198" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">alex-personal</text>
+<text x="770" y="216" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@personal.dev</text>
+<rect x="1272" y="190" width="100" height="22" rx="6" fill="#123225" stroke="#1f6143" stroke-width="1"/><text x="1322" y="205" fill="#4ade80" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Token Ready</text>
+<rect x="752" y="236" width="636" height="48" rx="6" fill="#1e2533" stroke="#2d374b" stroke-width="1"/>
+<text x="770" y="256" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">acme-work</text>
+<text x="770" y="274" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@acme-corp.dev</text>
+<rect x="1272" y="248" width="100" height="22" rx="6" fill="#123225" stroke="#1f6143" stroke-width="1"/><text x="1322" y="263" fill="#4ade80" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Token Ready</text>
+<rect x="752" y="294" width="636" height="48" rx="6" fill="#1e2533" stroke="#2d374b" stroke-width="1"/>
+<text x="770" y="314" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">client-org</text>
+<text x="770" y="332" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@client-org.dev</text>
+<rect x="1272" y="306" width="89" height="22" rx="6" fill="#362610" stroke="#6e4b16" stroke-width="1"/><text x="1316" y="321" fill="#fbbf24" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Needs PAT</text>
+<text x="752" y="372" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="start">Update / paste a different PAT token</text>
+<rect x="1166" y="442" width="70" height="28" rx="6" fill="#252e40" stroke="#3a4761" stroke-width="1"/><text x="1201" y="460" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Cancel</text><rect x="1244" y="442" width="144" height="28" rx="6" fill="#2b6ef2" stroke="#3b82f6" stroke-width="1"/><text x="1316" y="460" fill="#ffffff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Sign In &amp; Continue</text>
+</g>
+<g id="wizard-uninstall" data-mode="?setup=uninstall">
+<rect x="30" y="512" width="1380" height="478" rx="8" fill="#f3f5f8" stroke="#3a4761" stroke-width="1"/>
+<rect x="30" y="512" width="1380" height="34" rx="0" fill="#e7ecf2" stroke="#2d374b" stroke-width="1"/>
+<text x="48" y="533" fill="#1e293b" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">Uninstall - GitMultiverse · Step 1 of 3  (?setup=uninstall)</text>
+<text x="54" y="582" fill="#0f172a" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" text-anchor="start">Uninstall GitMultiverse</text>
+<text x="54" y="604" fill="#475569" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Removes GitMultiverse binaries, Git integrations, and local Vault data.</text>
+<rect x="54" y="624" width="1332" height="102" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="650" fill="#1e293b" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="400" text-anchor="start">Program folder:   C:\Users\dev\AppData\Local\GitMultiverse</text>
+<text x="74" y="676" fill="#1e293b" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="400" text-anchor="start">Vault &amp; config:   C:\Users\dev\.config\gitmultiverse</text>
+<text x="74" y="702" fill="#475569" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Also removes:     Shortcuts, terminal command (PATH), Apps &amp; Features entry, and GitMultiverse integrations</text>
+<rect x="54" y="742" width="1332" height="76" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="74" y="768" fill="#0f172a" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">How ~/.gitconfig is cleaned:</text>
+<text x="74" y="792" fill="#475569" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Removes only GitMultiverse-managed keys (credential.helper = !gitm credential, core.hooksPath, includeIf links). Personal [user] config &amp; repos stay untouched.</text>
+<text x="54" y="850" fill="#0f172a" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="start">[ ] Keep my saved accounts, tokens &amp; rules (Vault &amp; config)</text>
+<rect x="1212" y="938" width="90" height="32" rx="6" fill="#b91c1c" stroke="#dc2626" stroke-width="1"/><text x="1257" y="958" fill="#ffffff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="middle">Uninstall</text><rect x="1312" y="938" width="74" height="32" rx="6" fill="#252e40" stroke="#3a4761" stroke-width="1"/><text x="1349" y="958" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="middle">Cancel</text>
+</g>
+</svg>

@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900" role="img" aria-labelledby="title desc" data-component="frontend/src/components/CommandPalette.tsx, App.tsx">
+  <title id="title">GitMultiverse UI - Command Palette and Account Switch Modal</title>
+  <desc id="desc">Side-by-side layout documenting the Ctrl+K Command Palette and per-repo Switch Account quick selector modal.</desc>
+  <defs>
+    <filter id="modal-shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1440" height="900" fill="#191f2b"/>
+<g opacity="0.28">
+<g id="topbar" data-region="header">
+<rect x="0" y="0" width="1440" height="44" rx="0" fill="#10141c" stroke="#2d374b" stroke-width="1"/>
+<circle cx="24" cy="22" r="10" fill="#1b2a47" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="24" y="26" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" text-anchor="middle">G</text>
+<text x="42" y="27" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" text-anchor="start">GitMultiverse</text>
+<rect x="138" y="8" width="120" height="28" rx="6" fill="#252e40" stroke="#3a4761" stroke-width="1"/><text x="198" y="26" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="middle">Open Project</text>
+<rect x="470" y="8" width="372" height="28" rx="6" fill="#141923" stroke="#3a4761" stroke-width="1"/>
+<text x="486" y="26" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Search projects, switch account, run fix...</text>
+<rect x="780" y="12" width="52" height="20" rx="4" fill="#1e2533" stroke="#3a4761" stroke-width="1"/>
+<text x="806" y="25" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="10" font-weight="400" text-anchor="middle">Ctrl+K</text>
+<rect x="1082" y="8" width="123" height="28" rx="6" fill="#252e40" stroke="#3a4761" stroke-width="1"/><text x="1143" y="26" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="middle">+ Clone / New</text>
+<text x="1208" y="26" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="start">Diagnose</text>
+<text x="1278" y="26" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="start">Devices</text>
+<text x="1342" y="26" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Light</text>
+<rect x="1384" y="15" width="16" height="14" rx="2" fill="none" stroke="#9aa8bf" stroke-width="1"/>
+<line x1="1390" y1="15" x2="1390" y2="29" stroke="#9aa8bf" stroke-width="1"/>
+<text x="1418" y="26" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">?</text>
+</g>
+<g id="sidebar" data-region="navigation">
+<rect x="0" y="44" width="220" height="826" rx="0" fill="#10141c" stroke="#2d374b" stroke-width="1"/>
+<rect x="8" y="62" width="204" height="30" rx="6" fill="#192d52" stroke="#2e4f8a" stroke-width="1"/>
+<text x="32" y="81" fill="#ffffff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="start">Overview</text>
+<text x="202" y="81" fill="#fbbf24" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">1</text>
+<rect x="8" y="96" width="204" height="30" rx="6" fill="transparent" stroke="none" stroke-width="1"/>
+<text x="32" y="115" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Accounts &amp; Rules</text>
+<text x="202" y="115" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">3</text>
+<rect x="8" y="130" width="204" height="30" rx="6" fill="transparent" stroke="none" stroke-width="1"/>
+<text x="32" y="149" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Settings &amp; Health</text>
+<line x1="0" y1="176" x2="220" y2="176" stroke="#2d374b"/>
+<text x="14" y="198" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" text-anchor="start">PROJECTS (2)</text>
+<text x="118" y="198" fill="#fbbf24" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="start">1 Warn</text>
+<circle cx="20" cy="227" r="3.5" fill="#fbbf24"/>
+<text x="32" y="231" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">images</text>
+<text x="204" y="231" fill="#fbbf24" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">↑2</text>
+<circle cx="20" cy="257" r="3.5" fill="#4ade80"/>
+<text x="32" y="261" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Git-Multiverse</text>
+<text x="204" y="261" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">↑1</text>
+</g>
+<g id="statusbar" data-region="status">
+<rect x="0" y="870" width="1440" height="30" rx="0" fill="#10141c" stroke="#2d374b" stroke-width="1"/>
+<rect x="0" y="870" width="186" height="30" rx="0" fill="#2b6ef2" stroke="none"/>
+<text x="14" y="889" fill="#ffffff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="start">alex-personal · Global</text>
+<text x="200" y="889" fill="#fbbf24" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="start">• 1 Issue</text>
+<text x="270" y="889" fill="#4ade80" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="start">Per-Repo Push Auth</text>
+<text x="1204" y="889" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="end">-   100%   +</text>
+<text x="1352" y="889" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">&gt;_ Activity Log (0)</text>
+<text x="1426" y="889" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="end">v2.6.2</text>
+</g>
+</g>
+<rect x="0" y="0" width="1440" height="900" rx="0" fill="#070a10" stroke="none" opacity="0.58"/>
+<g id="modal-command-palette" filter="url(#modal-shadow)">
+<rect x="112" y="148" width="568" height="480" rx="10" fill="#1e2533" stroke="#3a4761" stroke-width="1"/>
+<rect x="128" y="162" width="536" height="36" rx="6" fill="#141923" stroke="#3a4761" stroke-width="1"/><text x="140" y="184" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Switch account, open project, diagnose error...</text>
+<rect x="612" y="170" width="40" height="20" rx="4" fill="#252e40" stroke="#3a4761" stroke-width="1"/>
+<text x="632" y="184" fill="#9aa8bf" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="10" font-weight="400" text-anchor="middle">ESC</text>
+<rect x="128" y="212" width="536" height="36" rx="6" fill="#223e6e" stroke="none"/>
+<text x="146" y="234" fill="#ffffff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="start">&gt;_  Overview (Projects &amp; Pre-Push Digest)</text>
+<text x="648" y="234" fill="#c7dcff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Navigate →</text>
+<rect x="128" y="254" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="276" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">&gt;_  Accounts &amp; Rules (Profiles, Tokens, SSH)</text>
+<text x="648" y="276" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Navigate</text>
+<rect x="128" y="296" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="318" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">&gt;_  Auto-Switch Rules (Folders &amp; Clone URLs)</text>
+<text x="648" y="318" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Navigate</text>
+<rect x="128" y="338" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="360" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">&gt;_  Settings &amp; Health (CLI, Doctor, Backup)</text>
+<text x="648" y="360" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Navigate</text>
+<rect x="128" y="380" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="402" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Clone or New Project...</text>
+<text x="648" y="402" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Action</text>
+<rect x="128" y="422" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="444" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Diagnose &amp; Fix Git Error...</text>
+<text x="648" y="444" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Action</text>
+<rect x="128" y="464" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="486" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Open Project Folder...</text>
+<text x="648" y="486" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Action</text>
+<rect x="128" y="506" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="528" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Fix Ghost Diffs &amp; Windows Long Paths</text>
+<text x="648" y="528" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Action</text>
+<rect x="128" y="548" width="536" height="36" rx="6" fill="transparent" stroke="none"/>
+<text x="146" y="570" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="400" text-anchor="start">Switch to Light Mode</text>
+<text x="648" y="570" fill="#6e7d96" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="end">Appearance</text>
+</g>
+<g id="modal-switch-account" filter="url(#modal-shadow)">
+<rect x="760" y="174" width="552" height="336" rx="10" fill="#1e2533" stroke="#3a4761" stroke-width="1"/>
+<text x="782" y="206" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" text-anchor="start">Switch Account: Git-Multiverse</text><text x="1286" y="206" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="13" font-weight="400" text-anchor="middle">✕</text><line x1="760" y1="224" x2="1312" y2="224" stroke="#2d374b"/>
+<text x="784" y="240" fill="#9aa8bf" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="start">Applies commit email &amp; credential namespace inside Git-Multiverse only.</text>
+<rect x="784" y="264" width="504" height="54" rx="6" fill="#141923" stroke="#2d374b" stroke-width="1"/>
+<text x="800" y="287" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">alex-personal</text>
+<rect x="908" y="272" width="62" height="22" rx="6" fill="#242c3d" stroke="#38445c" stroke-width="1"/><text x="939" y="287" fill="#b8c4d9" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">github</text>
+<rect x="978" y="272" width="64" height="22" rx="6" fill="#123225" stroke="#1f6143" stroke-width="1"/><text x="1010" y="287" fill="#4ade80" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">Active</text>
+<text x="800" y="306" fill="#6e7d96" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@personal.dev</text>
+<text x="1272" y="295" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="end">Apply Repo</text>
+<rect x="784" y="328" width="504" height="54" rx="6" fill="#141923" stroke="#2d374b" stroke-width="1"/>
+<text x="800" y="351" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">acme-work</text>
+<rect x="908" y="336" width="62" height="22" rx="6" fill="#242c3d" stroke="#38445c" stroke-width="1"/><text x="939" y="351" fill="#b8c4d9" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">github</text>
+<text x="800" y="370" fill="#6e7d96" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@acme-corp.dev</text>
+<text x="1272" y="359" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="end">Apply Repo</text>
+<rect x="784" y="392" width="504" height="54" rx="6" fill="#141923" stroke="#2d374b" stroke-width="1"/>
+<text x="800" y="415" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" text-anchor="start">client-org</text>
+<rect x="908" y="400" width="62" height="22" rx="6" fill="#242c3d" stroke="#38445c" stroke-width="1"/><text x="939" y="415" fill="#b8c4d9" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="middle">github</text>
+<text x="800" y="434" fill="#6e7d96" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="400" text-anchor="start">alex@client-org.dev</text>
+<text x="1272" y="423" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" text-anchor="end">Apply Repo</text>
+<text x="784" y="484" fill="#7eb3ff" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="11" font-weight="400" text-anchor="start">Manage All Accounts →</text>
+<rect x="1222" y="466" width="66" height="28" rx="6" fill="#252e40" stroke="#3a4761" stroke-width="1"/><text x="1255" y="484" fill="#e6edf7" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" text-anchor="middle">Close</text>
+</g>
+</svg>

@@ -198,6 +198,7 @@ Features marked `[experimental]` are disabled by default until threat modeling a
 - **Getting Started & Full Guide:** [docs/getting-started.md](docs/getting-started.md) · [docs/GUIDE.md](docs/GUIDE.md)
 - **CLI Reference & Exit Codes (`0`/`1`/`2`/`3`):** [docs/cli-reference.md](docs/cli-reference.md) · [docs/exit-codes.md](docs/exit-codes.md)
 - **Distribution & Package Managers (Scoop, Homebrew, WinGet, Linux):** [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)
+- **Desktop UI & Modal SVG Snapshots (18 Screens):** [docs/ui-snapshots/](docs/ui-snapshots/README.md)
 - **Security Policy & Architecture Notes:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/keystore.md](docs/design/keystore.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
 - **Open-Core Boundary & Changelog:** [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Contributing & Code of Conduct:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
