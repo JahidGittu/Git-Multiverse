@@ -442,6 +442,8 @@ Alternative terminal states: `REJECTED` and `SUPERSEDED`.
 
 A decision is not `IMPLEMENTED` merely because a model or interface exists. It is not `VERIFIED` until the required tests and evidence have been recorded.
 
+Current tracked ADRs and release-readiness checklists live in [`ADR_AND_RELEASE_GATE.md`](./ADR_AND_RELEASE_GATE.md).
+
 ## 16. Open decisions before v3 implementation
 
 1. Exact workspace root trust and recovery policy for small teams versus enterprise teams.

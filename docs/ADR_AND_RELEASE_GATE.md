@@ -1,0 +1,52 @@
+# GitMultiverse ADR Registry & Release Readiness Gate
+
+This document tracks architectural decisions (`PROPOSED -> ACCEPTED -> IMPLEMENTED -> VERIFIED`) and release-readiness verification evidence alongside [`ARCHITECTURE_SPEC_V1.md`](./ARCHITECTURE_SPEC_V1.md).
+
+Rule from Section 15: A decision is **not** marked `IMPLEMENTED` merely because a model or interface exists, and is **not** marked `VERIFIED` until concrete build, test, or inspection evidence is recorded.
+
+---
+
+## 1. Architecture Decision Records (ADRs)
+
+| ID | Title | Target Scope | Status | Evidence / Verification Notes |
+| --- | --- | --- | --- | --- |
+| `ADR-001` | Canonical `Workspace` (Backend) / `Circle` (UI) & Scoped `(User, Workspace, Team, Project)` Role Bindings | v3.0 Stage 2 | `ACCEPTED` (spec only) | Defined in [`ARCHITECTURE_SPEC_V1.md`](./ARCHITECTURE_SPEC_V1.md) Sec. 2, 4, 7. No v3 workspace schema implemented yet; `"workspace"` sync scope remains fail-closed until authorization exists. |
+| `ADR-002` | Default-Deny `SyncScope` (`selected` + Allowlist) & Independent `Paused` Guard | v2.6.3 | `VERIFIED` (`6fabfdf`) | Enforced in [`internal/services/sync_router.go`](../internal/services/sync_router.go) (`IsRepoWatchedForSync`, `AuthorizeSync`, `RouteSmartSync`), [`internal/cmd/shelf.go`](../internal/cmd/shelf.go), [`cmd/GitMultiverse/app.go`](../cmd/GitMultiverse/app.go), [`frontend/src/views/DevicesSyncView.tsx`](../frontend/src/views/DevicesSyncView.tsx). Tested by `TestP0_DefaultDenySyncScopeAndAuthorizeSync`. |
+| `ADR-003` | Device Trust Registry (`pending` -> Explicit Approve -> `trusted` / `revoked` + Remote Key-Swap Quarantine) | v2.6.3 | `VERIFIED` (`6fabfdf`) | Implemented in [`internal/services/device_trust.go`](../internal/services/device_trust.go) and wired into [`github_vault_sync.go`](../internal/services/github_vault_sync.go). Tested by `TestP1_DeviceTrustRegistryLifecycleAndTamperQuarantine` and `TestGitHubVault_TwoLaptopZeroCommandSyncAndSecurity`. |
+| `ADR-004` | Slotted `age` Recipient Encryption (Hybrid PQ vs Classical/SSH) & Whole-File MAC Header Authentication | v2.6.x | `VERIFIED` (`6fabfdf`) | [`internal/services/env_vault.go`](../internal/services/env_vault.go) partitions Hybrid PQ (`pqRecs`), SSH (`stdRecs`), and passphrase (`scryptRecs`) via `partitionAgeRecipients()` into separate DEK slots (`wrapDEKWithAge`) rather than mixing incompatible recipients in one `age.Encrypt()` call. V2 headers bound by HMAC; mode visibility (`pq-only`, `mixed-pq-non-pq`, `non-pq-only`) tested by `TestR2_VaultCryptoModeClassification` & `TestEnvVault_LockUnlockRotateRunAndPushSafety`. |
+| `ADR-005` | Multi-Account Clone Fail-Closed & First-Class `External / Unassigned` (`--external` / `__external__`) Mode | v2.6.3 | `VERIFIED` (`6fabfdf`) | Implemented in [`internal/services/git_interceptor.go`](../internal/services/git_interceptor.go) (`CloneUnassigned`), [`internal/cmd/detect.go`](../internal/cmd/detect.go), [`internal/services/repo_scanner.go`](../internal/services/repo_scanner.go), [`frontend/src/views/RepositoriesView.tsx`](../frontend/src/views/RepositoriesView.tsx). Tested by `TestP0_CloneStrictIdentityRejectsSilentDefaultFallback` & `TestStage0_ExternalUnassignedCloneAndPromoteLifecycle`. |
+| `ADR-006` | Unified Path-Boundary Deterministic `ContextResolver` & `LocalWorkspace` Foundation | v3.0 Stage 1 | `ACCEPTED` (next) | Next implementation milestone after `v2.6.3`: unify CLI, desktop, and sync path resolution (symlink/worktree/multi-remote safe longest-boundary match, fail closed on ambiguity). |
+| `ADR-007` | Multi-Signer Threshold Circle Manifest (`TUF`-inspired version chain, expiry & recovery keys) | v3.0 Stage 2–3 | `PROPOSED` | Prevents single-head device loss from bricking team metadata; requires `ADR-001` & `ADR-006` first. |
+| `ADR-008` | Metadata-Bound Vault Object Tiers, Scoped Team Enrollment & Temporary Break-Glass `Access Lease` | v3.0 Stage 4–5 | `PROPOSED` | Replaces implicit trust with object-level classification (`DEVELOPMENT` / `STAGING` / `PRODUCTION`), verified teammate device keys, and time-limited revocable leases. |
+
+---
+
+## 2. Release Readiness Gate (`v2.6.3`)
+
+Every release must separate **verified automated checks** from **manual multi-device / live-provider verification** without rounding uncertainty into certainty.
+
+### Automated Verification Baseline (Current `main` @ `6fabfdf`, before final `v2.6.3` version bump)
+- [x] `go vet ./...` (`exit code 0`)
+- [x] `npx tsc --noEmit` & production Vite bundle (`exit code 0`)
+- [x] `golangci-lint v2.16.0` clean (`lint` job green on GitHub Actions CI run `49961412371`)
+- [x] Full Windows sequential test suite: `go test -p 1 -count=1 -timeout 900s ./...` (`exit code 0`)
+- [x] Cross-platform `-race` & fuzz smoke suite (`ubuntu-latest` & `macos-15` green on CI run `49961412371`)
+- [x] Windows CLI + Desktop build verified via `.\scripts\build.ps1` (`bin/gitm.exe`, `bin/git-interceptor.exe`, `bin/GitMultiverse.exe`)
+- [x] Clean `go install ./cmd/gitm` verified on CI (`test-cross-platform`)
+
+### Release Candidate `v2.6.3` Final Checks (Run after version bump)
+- [ ] Re-verify exact release commit SHA (`go vet`, `tsc`, `.\scripts\build.ps1`, `go test -p 1 -count=1 ./...`)
+- [ ] Confirm GitHub Release workflow (`.github/workflows/release.yml`) completes `goreleaser`, `desktop-unix`, `windows-installer`, and `publish-checksums` cleanly
+
+### Manual / Live Provider & Multi-Device Checks (Outstanding Human QA)
+- [ ] Multi-account live GitHub/GitLab push verification over both HTTPS (`!gitm credential`) and SSH (`core.sshCommand`) remotes
+- [ ] GitHub Organization repository SSO / token-scope / branch-protection HTTP 403 messaging check
+- [ ] Real two-laptop physical test: `ApproveTrustedDevice` approval banner, `TamperAlert` alert rendering on key swap, and multi-device snapshot resume conflict handling
+- [ ] Live installed desktop session test with signed-in `Saved Accounts` covering `Overview > External / Cloned` account filter & `Bind Account` workflow (`local test profile checked so far had 0 saved accounts`)
+
+---
+
+## 3. Known Security & Product Boundaries (Honest Claims)
+1. **HTTP 403 Boundaries:** Correct local identity selection prevents wrong-account identity leaks, but cannot bypass server-side repository permissions, GitHub Organization SSO enforcement, expired PAT scopes, or branch protection rules.
+2. **Protection Mode Boundaries:** Only vaults whose usable recipients are all Hybrid PQ keys are labeled `pq-only`; mixing SSH (`agessh`) or classical recipients classifies the vault as `mixed-pq-non-pq` or `non-pq-only` (kept in separate DEK slots so Hybrid recipients remain isolated from classical slots).
+3. **Offboarding Reality Check:** Revoking a peer device or removing a teammate recipient blocks *future* snapshots and new `.env.gitm` versions from wrapping to that key; previously decrypted plaintext `.env` copies already downloaded to that machine cannot be remotely erased — upstream API keys/passwords must still be rotated when an employee or contractor leaves.
