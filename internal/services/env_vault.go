@@ -1283,10 +1283,6 @@ func computeVaultV3WholeFileMAC(dek []byte, wrappedDEK, recipSpecsLine, metaHead
 	return base64.StdEncoding.EncodeToString(m.Sum(nil))
 }
 
-func encryptVaultValue(dek []byte, keyName, plaintext string) (string, error) {
-	return encryptVaultValueWithMeta(dek, keyName, plaintext, "")
-}
-
 func encryptVaultValueWithMeta(dek []byte, keyName, plaintext, metaCommit string) (string, error) {
 	block, err := aes.NewCipher(dek)
 	if err != nil {
@@ -1308,11 +1304,6 @@ func encryptVaultValueWithMeta(dek []byte, keyName, plaintext, metaCommit string
 	aad := []byte("gitm-env:v2:" + keyName + ":" + deriveVaultKeyCommitHex(dek))
 	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), aad)
 	return envEncValueV2Prefix + base64.StdEncoding.EncodeToString(sealed), nil
-}
-
-// decryptVaultValue strictly requires encrypted ciphertext (enc:v2: or legacy enc:v1:).
-func decryptVaultValue(dek []byte, keyName, encVal string) (string, error) {
-	return decryptVaultValueWithAAD(dek, keyName, encVal, "")
 }
 
 func decryptVaultValueWithAAD(dek []byte, keyName, encVal, metaCommit string) (string, error) {

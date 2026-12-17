@@ -270,9 +270,6 @@ func LockProjectEnvV3(
 	if err != nil {
 		return nil, nil, err
 	}
-	if actorID == uuid.Nil {
-		actorID = ws.OwnerUserID
-	}
 
 	root, ok := pkgGit.ResolveGitWorktreeRoot(repoDir)
 	if !ok {
