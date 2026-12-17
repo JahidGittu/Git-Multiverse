@@ -273,6 +273,13 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 			&models.Workspace{},
 			&models.WorkspaceMembership{},
 			&models.WorkspaceRepoBinding{},
+			&models.WorkspaceTeam{},
+			&models.WorkspaceTeamMember{},
+			&models.WorkspaceProject{},
+			&models.ProjectGrant{},
+			&models.RoleBinding{},
+			&models.WorkspaceSignerKey{},
+			&models.SignedManifestRecord{},
 		); err != nil {
 			return nil, fmt.Errorf("failed to migrate postgres schema: %w", err)
 		}
@@ -506,7 +513,7 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
 	var userVersion int
-	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 3 {
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 4 {
 		return nil
 	}
 
@@ -604,6 +611,144 @@ CREATE INDEX IF NOT EXISTS idx_workspace_repo_ws ON workspace_repo_bindings(work
 		}
 		if err := db.Exec("PRAGMA user_version = 3").Error; err != nil {
 			return fmt.Errorf("set user_version=3: %w", err)
+		}
+	}
+
+	if userVersion < 4 {
+		v4SQL := `
+CREATE TABLE IF NOT EXISTS workspace_teams (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_by_user_id TEXT NOT NULL,
+    is_active INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_team_slug ON workspace_teams(workspace_id, slug);
+CREATE INDEX IF NOT EXISTS idx_ws_teams_ws ON workspace_teams(workspace_id);
+
+CREATE TABLE IF NOT EXISTS workspace_team_members (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (team_id) REFERENCES workspace_teams(id) ON DELETE CASCADE,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_team_member_pair ON workspace_team_members(team_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_ws_team_members_ws ON workspace_team_members(workspace_id);
+
+CREATE TABLE IF NOT EXISTS workspace_projects (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    environment_tier TEXT NOT NULL DEFAULT 'development',
+    is_active INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_project_slug ON workspace_projects(workspace_id, slug);
+CREATE INDEX IF NOT EXISTS idx_ws_projects_ws ON workspace_projects(workspace_id);
+
+CREATE TABLE IF NOT EXISTS project_grants (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    subject_type TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_label TEXT DEFAULT '',
+    permissions TEXT NOT NULL,
+    granted_by_user_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (project_id) REFERENCES workspace_projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_grants_proj ON project_grants(project_id);
+CREATE INDEX IF NOT EXISTS idx_project_grants_subj ON project_grants(subject_type, subject_id);
+
+CREATE TABLE IF NOT EXISTS role_bindings (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    subject_type TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_label TEXT DEFAULT '',
+    role TEXT NOT NULL,
+    effect TEXT NOT NULL DEFAULT 'allow',
+    scope_type TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    grantor_user_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_role_bindings_ws_subj ON role_bindings(workspace_id, subject_type, subject_id);
+CREATE INDEX IF NOT EXISTS idx_role_bindings_scope ON role_bindings(scope_type, scope_id);
+
+CREATE TABLE IF NOT EXISTS workspace_signer_keys (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'governance',
+    public_key_hex TEXT NOT NULL,
+    is_revoked INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_signer_keyid ON workspace_signer_keys(key_id);
+CREATE INDEX IF NOT EXISTS idx_ws_signers_ws ON workspace_signer_keys(workspace_id);
+
+CREATE TABLE IF NOT EXISTS signed_manifest_versions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    prev_hash TEXT DEFAULT '',
+    payload_hash TEXT NOT NULL,
+    threshold INTEGER NOT NULL DEFAULT 1,
+    issued_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    manifest_json TEXT NOT NULL,
+    is_trusted INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_manifest_seq ON signed_manifest_versions(workspace_id, sequence);
+		`
+		if err := db.Exec(v4SQL).Error; err != nil {
+			return fmt.Errorf("migrate v4 governance tables: %w", err)
+		}
+		var hasProjCol int
+		if err := db.Raw("SELECT COUNT(*) FROM pragma_table_info('workspace_repo_bindings') WHERE name='project_id'").Scan(&hasProjCol).Error; err != nil {
+			return fmt.Errorf("inspect workspace_repo_bindings.project_id: %w", err)
+		}
+		if hasProjCol == 0 {
+			if err := db.Exec("ALTER TABLE workspace_repo_bindings ADD COLUMN project_id TEXT").Error; err != nil {
+				return fmt.Errorf("add workspace_repo_bindings.project_id: %w", err)
+			}
+		}
+		if err := db.Exec("PRAGMA user_version = 4").Error; err != nil {
+			return fmt.Errorf("set user_version=4: %w", err)
 		}
 	}
 	return nil

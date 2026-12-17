@@ -64,6 +64,14 @@ import type {
   AutoSyncRunSummary,
   WorkspaceSummary,
   RepoContextResult,
+  WorkspaceTeam,
+  WorkspaceProject,
+  ProjectGrant,
+  RoleBinding,
+  WorkspaceSignerKey,
+  WorkspaceGovernanceSnapshot,
+  AuthzDecision,
+  SignedWorkspaceManifest,
 } from './types';
 
 declare global {
@@ -1686,6 +1694,41 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         accountEmail: 'jahid@example.com',
         accountSource: 'local-git-config',
       } satisfies RepoContextResult as T;
+    case 'GetWorkspaceGovernance':
+      return {
+        workspace: {
+          id: 'ws-work',
+          name: 'Client Alpha',
+          slug: String(args[0] || 'client-alpha'),
+          kind: 'client',
+          defaultAccountName: 'work',
+          syncPolicyHint: 'isolated',
+          isDefaultPersonal: false,
+          role: 'head',
+          membershipStatus: 'active',
+          boundRepoCount: 1,
+        },
+        teams: [
+          { id: 't-1', workspace_id: 'ws-work', name: 'Backend Engineering', slug: 'backend-eng', is_active: true, created_at: new Date().toISOString() },
+        ],
+        projects: [
+          { id: 'p-1', workspace_id: 'ws-work', name: 'Payments API', slug: 'payments-api', environment_tier: 'production', is_active: true, created_at: new Date().toISOString() },
+        ],
+        projectGrants: [],
+        roleBindings: [],
+        signerKeys: [],
+      } satisfies WorkspaceGovernanceSnapshot as T;
+    case 'EvaluateWorkspaceAuthz':
+      return {
+        allowed: args[1] !== 'vault.secret.decrypt',
+        decision: args[1] !== 'vault.secret.decrypt' ? 'ALLOW' : 'DENY',
+        reasonCode: args[1] !== 'vault.secret.decrypt' ? 'ALLOW_WORKSPACE_MEMBERSHIP' : 'DENY_SEPARATION_OF_DUTIES_VAULT',
+        explanation:
+          args[1] !== 'vault.secret.decrypt'
+            ? 'Authorized by active workspace membership.'
+            : 'Workspace administrative roles do not grant secret decryption automatically. Assign an explicit vault.secret_reader role binding or secret grant.',
+        action: String(args[1] || ''),
+      } satisfies AuthzDecision as T;
     default:
       return undefined as T;
   }
@@ -2041,3 +2084,58 @@ export const assignRepoWorkspace = (
 
 export const resolveRepoContext = (repoPath: string, requireSensitive = false) =>
   callGo<RepoContextResult>('ResolveRepoContext', repoPath, requireSensitive);
+
+export const getWorkspaceGovernance = (workspaceSlug: string) =>
+  callGo<WorkspaceGovernanceSnapshot>('GetWorkspaceGovernance', workspaceSlug);
+
+export const createWorkspaceTeam = (workspaceSlug: string, name: string, description = '') =>
+  callGo<WorkspaceTeam>('CreateWorkspaceTeam', workspaceSlug, name, description);
+
+export const createWorkspaceProject = (
+  workspaceSlug: string,
+  name: string,
+  envTier = 'development',
+  description = '',
+) => callGo<WorkspaceProject>('CreateWorkspaceProject', workspaceSlug, name, envTier, description);
+
+export const grantWorkspaceProjectAccess = (
+  workspaceSlug: string,
+  projectIdent: string,
+  subjectType: string,
+  subjectIdent: string,
+  permissions: string,
+) => callGo<ProjectGrant>('GrantWorkspaceProjectAccess', workspaceSlug, projectIdent, subjectType, subjectIdent, permissions);
+
+export const bindWorkspaceRole = (
+  workspaceSlug: string,
+  subjectType: string,
+  subjectIdent: string,
+  role: string,
+  effect = 'allow',
+  scopeType = 'workspace',
+  scopeID = '',
+) => callGo<RoleBinding>('BindWorkspaceRole', workspaceSlug, subjectType, subjectIdent, role, effect, scopeType, scopeID);
+
+export const evaluateWorkspaceAuthz = (
+  workspaceIDOrSlug: string,
+  action: string,
+  resourceType = 'workspace',
+  resourceID = '',
+  requireFreshManifest = false,
+) => callGo<AuthzDecision>('EvaluateWorkspaceAuthz', workspaceIDOrSlug, action, resourceType, resourceID, requireFreshManifest);
+
+export const createWorkspaceSignerKey = (workspaceSlug: string, label: string, role = 'governance') =>
+  callGo<WorkspaceSignerKey>('CreateWorkspaceSignerKey', workspaceSlug, label, role);
+
+export const revokeWorkspaceSignerKey = (workspaceSlug: string, keyID: string) =>
+  callGo<void>('RevokeWorkspaceSignerKey', workspaceSlug, keyID);
+
+export const issueSignedWorkspaceManifest = (
+  workspaceSlug: string,
+  threshold = 1,
+  ttlHours = 168,
+  exportRepoDir = '',
+) => callGo<SignedWorkspaceManifest>('IssueSignedWorkspaceManifest', workspaceSlug, threshold, ttlHours, exportRepoDir);
+
+export const verifyWorkspaceManifest = (repoOrFilePath: string) =>
+  callGo<SignedWorkspaceManifest>('VerifyWorkspaceManifest', repoOrFilePath);

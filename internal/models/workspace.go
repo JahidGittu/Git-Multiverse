@@ -91,6 +91,7 @@ type WorkspaceRepoBinding struct {
 	GitCommonDir      string     `json:"git_common_dir" gorm:"size:1024;default:''"`
 	AccountID         *uuid.UUID `json:"account_id" gorm:"type:uuid"`
 	AccountName       string     `json:"account_name" gorm:"size:255;default:''"`
+	ProjectID         *uuid.UUID `json:"project_id,omitempty" gorm:"type:uuid"`
 	IsExternal        bool       `json:"is_external" gorm:"default:false"`
 	CreatedAt         time.Time  `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt         time.Time  `json:"updated_at" gorm:"autoUpdateTime"`

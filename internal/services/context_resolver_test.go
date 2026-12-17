@@ -441,9 +441,9 @@ func TestContextResolver_RestrictiveWinsSyncIsolation(t *testing.T) {
 	_ = pkgGit.Safe(clientRepo, "status")
 }
 
-func TestConfigSQLiteV3MigrationIdempotent(t *testing.T) {
+func TestConfigSQLiteV4MigrationIdempotent(t *testing.T) {
 	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "legacy_v2.db")
+	dbPath := filepath.Join(tmp, "legacy_v3.db")
 
 	cfg := &config.Config{
 		Database: config.DatabaseConfig{
@@ -456,7 +456,7 @@ func TestConfigSQLiteV3MigrationIdempotent(t *testing.T) {
 		},
 	}
 
-	// Initialize fresh DB -> should reach user_version 3 and create workspace tables.
+	// Initialize fresh DB -> should reach user_version 4 and create v3+v4 workspace governance tables.
 	db1, err := config.InitializeDB(cfg)
 	if err != nil {
 		t.Fatalf("InitializeDB #1: %v", err)
@@ -465,24 +465,33 @@ func TestConfigSQLiteV3MigrationIdempotent(t *testing.T) {
 	if err := db1.Raw("PRAGMA user_version").Scan(&uv).Error; err != nil {
 		t.Fatalf("PRAGMA user_version: %v", err)
 	}
-	if uv != 3 {
-		t.Fatalf("expected SQLite user_version=3, got %d", uv)
+	if uv != 4 {
+		t.Fatalf("expected SQLite user_version=4, got %d", uv)
 	}
 
-	// Simulate an older v2 DB by dropping v3 tables and downgrading user_version to 2.
-	for _, tbl := range []string{"workspace_repo_bindings", "workspace_memberships", "workspaces"} {
+	// Simulate an older v3 DB by dropping v4 tables and downgrading user_version to 3.
+	v4Tables := []string{
+		"signed_manifest_versions",
+		"workspace_signer_keys",
+		"role_bindings",
+		"project_grants",
+		"workspace_projects",
+		"workspace_team_members",
+		"workspace_teams",
+	}
+	for _, tbl := range v4Tables {
 		if err := db1.Exec("DROP TABLE IF EXISTS " + tbl).Error; err != nil {
 			t.Fatalf("drop %s: %v", tbl, err)
 		}
 	}
-	if err := db1.Exec("PRAGMA user_version = 2").Error; err != nil {
+	if err := db1.Exec("PRAGMA user_version = 3").Error; err != nil {
 		t.Fatalf("downgrade user_version: %v", err)
 	}
 	if sqlDB, err := db1.DB(); err == nil {
 		_ = sqlDB.Close()
 	}
 
-	// Re-open -> InitializeDB must upgrade v2 -> v3 idempotently and restore all 3 tables.
+	// Re-open -> InitializeDB must upgrade v3 -> v4 idempotently and restore all governance tables.
 	db2, err := config.InitializeDB(cfg)
 	if err != nil {
 		t.Fatalf("InitializeDB #2 upgrade: %v", err)
@@ -495,13 +504,14 @@ func TestConfigSQLiteV3MigrationIdempotent(t *testing.T) {
 	if err := db2.Raw("PRAGMA user_version").Scan(&uv).Error; err != nil {
 		t.Fatalf("PRAGMA user_version after upgrade: %v", err)
 	}
-	if uv != 3 {
-		t.Fatalf("expected upgraded SQLite user_version=3, got %d", uv)
+	if uv != 4 {
+		t.Fatalf("expected upgraded SQLite user_version=4, got %d", uv)
 	}
-	for _, tbl := range []string{"workspaces", "workspace_memberships", "workspace_repo_bindings"} {
+	expectedTables := append([]string{"workspaces", "workspace_memberships", "workspace_repo_bindings"}, v4Tables...)
+	for _, tbl := range expectedTables {
 		var name string
 		if err := db2.Raw("SELECT name FROM sqlite_master WHERE type='table' AND name = ?", tbl).Scan(&name).Error; err != nil || name != tbl {
-			t.Fatalf("expected table %s to exist after v3 migration, got name=%q err=%v", tbl, name, err)
+			t.Fatalf("expected table %s to exist after v4 migration, got name=%q err=%v", tbl, name, err)
 		}
 	}
 }

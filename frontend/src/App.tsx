@@ -116,9 +116,10 @@ function normalizePage(tab?: string): NavPage {
 function normalizeAccountsSub(
   tab?: string,
   sub?: string
-): 'profiles' | 'ssh' | 'rules' | 'oauth' {
+): 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth' {
   if (tab === 'rules' || sub === 'rules') return 'rules';
   if (sub === 'ssh') return 'ssh';
+  if (sub === 'workspaces') return 'workspaces';
   return 'profiles';
 }
 
@@ -243,7 +244,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const { toast } = useToast();
 
   const [page, setPage] = useState<NavPage>(() => normalizePage(initialState.activeTab));
-  const [accountsSub, setAccountsSub] = useState<'profiles' | 'ssh' | 'rules' | 'oauth'>(() =>
+  const [accountsSub, setAccountsSub] = useState<'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth'>(() =>
     normalizeAccountsSub(initialState.activeTab, initialState.accountsSub)
   );
   const [systemSub, setSystemSub] = useState<'general' | 'cli' | 'health' | 'backup'>(() =>
@@ -682,7 +683,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     [activeRepoPath]
   );
 
-  const openAccountsTab = useCallback((sub: 'profiles' | 'ssh' | 'rules' = 'profiles') => {
+  const openAccountsTab = useCallback((sub: 'profiles' | 'ssh' | 'rules' | 'workspaces' = 'profiles') => {
     setAccountsSub(sub);
     setPage('accounts');
   }, []);
@@ -700,6 +701,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & Rules (Profiles, Tokens, SSH)', kind: 'view', run: () => openAccountsTab('profiles') },
       { id: 'nav-devices', group: 'Navigate', label: 'Devices & Sync (Projects, Devices, Transfers)', kind: 'view', run: () => setPage('devices') },
       { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (Folders & Clone URLs)', kind: 'repo', run: () => openAccountsTab('rules') },
+      { id: 'nav-workspaces', group: 'Navigate', label: 'Workspaces & Circles (Policies, Teams, Manifests)', kind: 'view', run: () => openAccountsTab('workspaces') },
       { id: 'nav-system', group: 'Navigate', label: 'Settings & Health (CLI, Doctor, Backup)', kind: 'view', run: () => openSystemTab('general') },
       { id: 'act-clone', group: 'Action', label: 'Clone or New Project...', kind: 'repo', run: () => setCloneModalOpen(true) },
       { id: 'act-diagnose', group: 'Action', label: 'Diagnose & Fix Git Error...', kind: 'rescue', run: () => openDiagnoseModal(activeRepoPath) },
@@ -1423,6 +1425,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   rules={rules}
                   patterns={patterns}
                   hasActiveRepo={Boolean(activeRepoPath)}
+                  activeRepoPath={activeRepoPath}
                   subTab={accountsSub}
                   onSubTabChange={setAccountsSub}
                   onRefresh={async () => {

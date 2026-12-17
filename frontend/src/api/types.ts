@@ -486,7 +486,7 @@ export interface WorkbenchUIState {
   outputOpen: boolean;
   activeTab: 'overview' | 'workspace' | 'accounts' | 'devices' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
-  accountsSub: 'profiles' | 'ssh' | 'rules' | 'oauth';
+  accountsSub: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth';
   reposSub: 'clone' | 'rules';
   systemSub: 'general' | 'cli' | 'health' | 'backup';
   scanRoots?: string[];
@@ -855,4 +855,113 @@ export interface RepoContextResult {
   ambiguousReason?: string;
   candidates?: string[];
   hints?: string[];
+}
+
+export interface WorkspaceTeam {
+  id: string;
+  workspace_id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  workspace_id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  environment_tier: 'development' | 'staging' | 'production' | string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ProjectGrant {
+  id: string;
+  project_id: string;
+  workspace_id: string;
+  subject_type: string;
+  subject_id: string;
+  subject_label: string;
+  permissions: string;
+  status: string;
+  created_at: string;
+}
+
+export interface RoleBinding {
+  id: string;
+  workspace_id: string;
+  subject_type: string;
+  subject_id: string;
+  subject_label: string;
+  role: string;
+  effect: 'allow' | 'deny' | string;
+  scope_type: string;
+  scope_id: string;
+  status: string;
+  created_at: string;
+}
+
+export interface WorkspaceSignerKey {
+  id: string;
+  workspace_id: string;
+  key_id: string;
+  label: string;
+  role: 'root' | 'governance' | 'recovery' | string;
+  public_key_hex: string;
+  is_revoked: boolean;
+  created_at: string;
+}
+
+export interface SignedManifestRecord {
+  id: string;
+  workspace_id: string;
+  sequence: number;
+  prev_hash?: string;
+  payload_hash: string;
+  threshold: number;
+  issued_at: string;
+  expires_at: string;
+  manifest_json: string;
+  is_trusted: boolean;
+}
+
+export interface WorkspaceGovernanceSnapshot {
+  workspace: WorkspaceSummary;
+  teams: WorkspaceTeam[];
+  projects: WorkspaceProject[];
+  projectGrants: ProjectGrant[];
+  roleBindings: RoleBinding[];
+  signerKeys: WorkspaceSignerKey[];
+  latestManifest?: SignedManifestRecord;
+}
+
+export interface AuthzDecision {
+  allowed: boolean;
+  decision: 'ALLOW' | 'DENY' | string;
+  reasonCode: string;
+  explanation: string;
+  action: string;
+  source?: string;
+}
+
+export interface SignedWorkspaceManifest {
+  payload: {
+    schemaVersion: string;
+    workspaceId: string;
+    workspaceSlug: string;
+    workspaceKind: string;
+    sequence: number;
+    prevHash?: string;
+    issuedAt: string;
+    expiresAt: string;
+    threshold: number;
+    rootSigners: { keyId: string; label: string; role: string; publicKeyHex: string }[];
+    revokedKeyIds: string[];
+    policyVersion: number;
+  };
+  canonicalDigest: string;
+  signatures: { keyId: string; signerRole: string; sigHex: string; signedAt: string }[];
 }

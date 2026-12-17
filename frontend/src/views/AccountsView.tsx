@@ -19,6 +19,7 @@ import Modal from '../components/Modal';
 import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
 import AutoRulesView from './AutoRulesView';
+import WorkspacesPanel from './WorkspacesPanel';
 import {
   authGitHub,
   authGitLab,
@@ -57,8 +58,9 @@ interface AccountsViewProps {
   rules?: DirectoryRule[];
   patterns?: Pattern[];
   hasActiveRepo?: boolean;
-  subTab?: 'profiles' | 'ssh' | 'rules' | 'oauth';
-  onSubTabChange?: (tab: 'profiles' | 'ssh' | 'rules' | 'oauth') => void;
+  activeRepoPath?: string;
+  subTab?: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth';
+  onSubTabChange?: (tab: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth') => void;
   onRefresh: () => Promise<void>;
   onSwitchAccount: (accountName: string, scope: 'local' | 'global') => Promise<void>;
 }
@@ -76,20 +78,21 @@ export default function AccountsView({
   rules = [],
   patterns = [],
   hasActiveRepo = false,
+  activeRepoPath = '',
   subTab: controlledSubTab,
   onSubTabChange,
   onRefresh,
   onSwitchAccount,
 }: AccountsViewProps) {
   const { toast } = useToast();
-  const [localSubTab, setLocalSubTab] = useState<'profiles' | 'ssh' | 'rules'>('profiles');
-  const effectiveSub: 'profiles' | 'ssh' | 'rules' = controlledSubTab
+  const [localSubTab, setLocalSubTab] = useState<'profiles' | 'ssh' | 'rules' | 'workspaces'>('profiles');
+  const effectiveSub: 'profiles' | 'ssh' | 'rules' | 'workspaces' = controlledSubTab
     ? controlledSubTab === 'oauth'
       ? 'profiles'
       : controlledSubTab
     : localSubTab;
 
-  const setSubTab = (next: 'profiles' | 'ssh' | 'rules') => {
+  const setSubTab = (next: 'profiles' | 'ssh' | 'rules' | 'workspaces') => {
     setLocalSubTab(next);
     onSubTabChange?.(next);
   };
@@ -397,6 +400,7 @@ export default function AccountsView({
             ['profiles', `Saved Accounts (${accounts.length})`],
             ['ssh', `SSH Keys (${sshKeys.length})`],
             ['rules', `Auto-Switch Rules (${rules.length + patterns.length})`],
+            ['workspaces', 'Workspaces'],
           ] as const
         ).map(([id, label], idx, arr) => (
           <button
@@ -758,6 +762,11 @@ export default function AccountsView({
           onRefresh={onRefresh}
           onNavigateAccounts={() => setSubTab('profiles')}
         />
+      )}
+
+      {/* SUB-TAB 4: WORKSPACES (CIRCLES) & STAGE 2 GOVERNANCE */}
+      {effectiveSub === 'workspaces' && (
+        <WorkspacesPanel accounts={accounts} activeRepoPath={activeRepoPath} />
       )}
 
       {/* UNIFIED ADD / EDIT ACCOUNT MODAL */}

@@ -3084,6 +3084,115 @@ func (a *App) ResolveRepoContext(repoPath string, requireSensitive bool) (*servi
 	})
 }
 
+// --- Stage 2: Scoped RBAC, Authorization Engine & Signed Workspace Manifests ---
+
+func (a *App) GetWorkspaceGovernance(workspaceSlug string) (*services.WorkspaceGovernanceSnapshot, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.GetWorkspaceGovernance(ctx, a.db, user.ID, workspaceSlug)
+}
+
+func (a *App) CreateWorkspaceTeam(workspaceSlug, name, description string) (*models.WorkspaceTeam, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.CreateWorkspaceTeam(ctx, a.db, user.ID, workspaceSlug, name, description)
+}
+
+func (a *App) CreateWorkspaceProject(workspaceSlug, name, envTier, description string) (*models.WorkspaceProject, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.CreateWorkspaceProject(ctx, a.db, user.ID, workspaceSlug, name, envTier, description)
+}
+
+func (a *App) GrantWorkspaceProjectAccess(workspaceSlug, projectIdent, subjectType, subjectIdent, permissions string) (*models.ProjectGrant, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.GrantProjectAccess(ctx, a.db, user.ID, workspaceSlug, projectIdent, subjectType, subjectIdent, permissions, nil)
+}
+
+func (a *App) BindWorkspaceRole(workspaceSlug, subjectType, subjectIdent, role, effect, scopeType, scopeID string) (*models.RoleBinding, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.BindRole(ctx, a.db, user.ID, workspaceSlug, subjectType, subjectIdent, role, effect, scopeType, scopeID, nil)
+}
+
+func (a *App) EvaluateWorkspaceAuthz(workspaceIDStr, action, resourceType, resourceID string, requireFreshManifest bool) (*services.AuthzDecision, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	wsID, pErr := uuid.Parse(strings.TrimSpace(workspaceIDStr))
+	if pErr != nil {
+		if list, lErr := services.ListWorkspaces(ctx, a.db, user.ID); lErr == nil {
+			for _, w := range list {
+				if strings.EqualFold(w.Slug, workspaceIDStr) || strings.EqualFold(w.Name, workspaceIDStr) {
+					wsID, _ = uuid.Parse(w.ID)
+					break
+				}
+			}
+		}
+	}
+	return services.EvaluateAuthorization(ctx, a.db, services.AuthzRequest{
+		SubjectUserID:        user.ID,
+		Action:               action,
+		WorkspaceID:          wsID,
+		ResourceType:         resourceType,
+		ResourceID:           resourceID,
+		RequireFreshManifest: requireFreshManifest,
+	})
+}
+
+func (a *App) CreateWorkspaceSignerKey(workspaceSlug, label, role string) (*models.WorkspaceSignerKey, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.CreateWorkspaceSignerKey(ctx, a.db, user.ID, workspaceSlug, label, role)
+}
+
+func (a *App) RevokeWorkspaceSignerKey(workspaceSlug, keyID string) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	return services.RevokeWorkspaceSignerKey(ctx, a.db, user.ID, workspaceSlug, keyID)
+}
+
+func (a *App) IssueSignedWorkspaceManifest(workspaceSlug string, threshold, ttlHours int, exportRepoDir string) (*services.SignedWorkspaceManifest, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.IssueSignedWorkspaceManifest(ctx, a.db, user.ID, workspaceSlug, services.IssueManifestOptions{
+		Threshold:       threshold,
+		TTLHours:        ttlHours,
+		ExportToRepoDir: exportRepoDir,
+	})
+}
+
+func (a *App) VerifyWorkspaceManifest(repoOrFilePath string) (*services.SignedWorkspaceManifest, error) {
+	return services.VerifyRepoManifestFile(a.safeCtx(), a.db, repoOrFilePath)
+}
+
 // --- Helpers ---
 
 func appCliAvailable() bool {

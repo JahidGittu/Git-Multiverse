@@ -51,6 +51,7 @@ func TestWorkspaceCLI_ReadOnlyEmptyHomeZeroDiskWrites(t *testing.T) {
 	for _, args := range [][]string{
 		{"workspace", "list", "--json"},
 		{"workspace", "resolve", "--json", repoDir},
+		{"workspace", "authz", "check", "--workspace", "acme", "--action", "vault.secret.decrypt", "--json"},
 	} {
 		stdout, stderr, code := runCLI(t, bin, workDir, home, nil, args...)
 		if code != 0 {
@@ -192,5 +193,59 @@ func TestWorkspaceCLI_CreateAssignResolveSensitiveEndToEnd(t *testing.T) {
 	}
 	if resBound.Workspace == nil || resBound.Workspace.Slug != "client-acme" || resBound.WorkspaceSource != "repo-binding" || resBound.AccountName != "work-client" || resBound.IsProvisionalHint {
 		t.Fatalf("expected client-acme + work-client via repo-binding (non-provisional), got %+v", resBound)
+	}
+}
+
+func TestWorkspaceCLI_Stage2GovernanceAndManifestEndToEnd(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	wsRoot := filepath.Join(work, "OrgCo")
+	repoDir := filepath.Join(wsRoot, "core-api")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, home, "init")
+
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "create", "Org Co", "--kind", "organization", "--root", wsRoot, "--sync", "isolated"); code != 0 {
+		t.Fatalf("workspace create failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "team", "create", "org-co", "Platform Team"); code != 0 {
+		t.Fatalf("workspace team create failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "project", "create", "org-co", "Billing Service", "--tier", "production"); code != 0 {
+		t.Fatalf("workspace project create failed (%d): %s", code, stderr)
+	}
+
+	// Owner without explicit vault.secret_reader must be DENIED vault.secret.decrypt.
+	outDeny, _, codeDeny := runCLI(t, bin, work, home, nil, "workspace", "authz", "check", "--workspace", "org-co", "--action", "vault.secret.decrypt", "--strict", "--json")
+	if codeDeny == 0 || !strings.Contains(outDeny, "DENY_SEPARATION_OF_DUTIES_VAULT") {
+		t.Fatalf("expected owner decrypt denial with DENY_SEPARATION_OF_DUTIES_VAULT, got code=%d out=%s", codeDeny, outDeny)
+	}
+
+	// Explicitly bind vault.secret_reader -> authz check --strict succeeds!
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "role", "bind", "org-co", "--role", "vault.secret_reader", "--effect", "allow"); code != 0 {
+		t.Fatalf("workspace role bind failed (%d): %s", code, stderr)
+	}
+	outAllow, stderrAllow, codeAllow := runCLI(t, bin, work, home, nil, "workspace", "authz", "check", "--workspace", "org-co", "--action", "vault.secret.decrypt", "--strict", "--json")
+	if codeAllow != 0 || !strings.Contains(outAllow, `"decision": "ALLOW"`) {
+		t.Fatalf("expected ALLOW after vault.secret_reader bind, got code=%d out=%s err=%s", codeAllow, outAllow, stderrAllow)
+	}
+
+	// Init two signers (governance + recovery), sign 2-of-2 manifest to repo, and verify strictly.
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "manifest", "init-signer", "org-co", "--label", "gov", "--role", "governance"); code != 0 {
+		t.Fatalf("init-signer gov failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "manifest", "init-signer", "org-co", "--label", "rec", "--role", "recovery"); code != 0 {
+		t.Fatalf("init-signer rec failed (%d): %s", code, stderr)
+	}
+	if outSign, stderrSign, codeSign := runCLI(t, bin, work, home, nil, "workspace", "manifest", "sign", "org-co", "--threshold", "2", "--export-repo", repoDir, "--json"); codeSign != 0 {
+		t.Fatalf("manifest sign failed (%d): out=%s err=%s", codeSign, outSign, stderrSign)
+	}
+
+	outVerify, errVerify, codeVerify := runCLI(t, bin, work, home, nil, "workspace", "manifest", "verify", repoDir, "--json")
+	if codeVerify != 0 || !strings.Contains(outVerify, `"threshold": 2`) {
+		t.Fatalf("manifest verify failed (%d): out=%s err=%s", codeVerify, outVerify, errVerify)
 	}
 }
