@@ -57,6 +57,9 @@ func TestWorkspaceCLI_ReadOnlyEmptyHomeZeroDiskWrites(t *testing.T) {
 		{"workspace", "lease", "list", "acme", "--json"},
 		{"workspace", "sync-policy", "get", "acme", "--json"},
 		{"workspace", "sync-policy", "transfers", "--json"},
+		{"workspace", "insights", "acme", "--json"},
+		{"workspace", "health", "acme", "--json"},
+		{"workspace", "clean", "acme", "--json"},
 	} {
 		stdout, stderr, code := runCLI(t, bin, workDir, home, nil, args...)
 		if code != 0 {
@@ -446,5 +449,23 @@ func TestWorkspaceCLI_Stage5SyncPolicyRefreshAndConflictKeepBothEndToEnd(t *test
 	bBytes, _ := os.ReadFile(filepath.Join(dstRepo, "app.go"))
 	if !strings.Contains(string(bBytes), "KEEP B LOCAL") {
 		t.Fatalf("CLI keep-both clobbered local file! got %q", string(bBytes))
+	}
+
+	// Stage 7: insights, health, clean dry-run -> clean --apply
+	outIns, errIns, codeIns := runCLI(t, bin, work, home, nil, "workspace", "insights", "stage5-org", "--json")
+	if codeIns != 0 || !strings.Contains(outIns, `"workspaceSlug": "stage5-org"`) {
+		t.Fatalf("workspace insights failed (%d): out=%s err=%s", codeIns, outIns, errIns)
+	}
+	outHealth, errHealth, codeHealth := runCLI(t, bin, work, home, nil, "workspace", "health", "stage5-org", "--repo", dstRepo, "--json")
+	if codeHealth != 0 || !strings.Contains(outHealth, `"averageScore"`) {
+		t.Fatalf("workspace health failed (%d): out=%s err=%s", codeHealth, outHealth, errHealth)
+	}
+	outDryClean, errDryClean, codeDryClean := runCLI(t, bin, work, home, nil, "workspace", "clean", "stage5-org", "--repo", dstRepo, "--json")
+	if codeDryClean != 0 || !strings.Contains(outDryClean, `"artifactCount": 1`) {
+		t.Fatalf("workspace clean dry-run failed (%d): out=%s err=%s", codeDryClean, outDryClean, errDryClean)
+	}
+	outDoClean, errDoClean, codeDoClean := runCLI(t, bin, work, home, nil, "workspace", "clean", "stage5-org", "--repo", dstRepo, "--apply", "--json")
+	if codeDoClean != 0 || !strings.Contains(outDoClean, `"removedCount": 1`) {
+		t.Fatalf("workspace clean --apply failed (%d): out=%s err=%s", codeDoClean, outDoClean, errDoClean)
 	}
 }

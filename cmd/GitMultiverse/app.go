@@ -3349,6 +3349,42 @@ func (a *App) ImportRepoShelfBundleWithStrategy(bundlePath, targetDir, passphras
 	})
 }
 
+func (a *App) GetWorkspaceActivityInsights(workspaceSlug string) (*services.WorkspaceActivitySummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.GetWorkspaceActivityInsights(ctx, a.db, user.ID, workspaceSlug, 25)
+}
+
+func (a *App) InspectWorkspaceProjectHealth(workspaceSlug string, extraRepos []string) (*services.WorkspaceProjectHealthReport, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.InspectWorkspaceProjectHealth(ctx, a.db, user.ID, workspaceSlug, extraRepos)
+}
+
+func (a *App) PreviewWorkspaceCleanup(workspaceSlug string, extraRepos []string, minAgeHours int) (*services.WorkspaceCleanPreview, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.PreviewWorkspaceCleanup(ctx, a.db, user.ID, workspaceSlug, extraRepos, minAgeHours)
+}
+
+func (a *App) ExecuteWorkspaceCleanup(workspaceSlug string, extraRepos, targetPaths []string) (*services.WorkspaceCleanResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ExecuteWorkspaceCleanup(ctx, a.db, user.ID, workspaceSlug, extraRepos, targetPaths)
+}
+
 // --- Helpers ---
 
 func appCliAvailable() bool {

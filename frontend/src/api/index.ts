@@ -79,6 +79,10 @@ import type {
   WorkspaceSyncPolicySummary,
   WorkspaceTrustRefreshResult,
   SyncTransferSession,
+  WorkspaceActivitySummary,
+  WorkspaceCleanPreview,
+  WorkspaceCleanResult,
+  WorkspaceProjectHealthReport,
 } from './types';
 
 declare global {
@@ -941,7 +945,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'SetScanRoots': {
       try {
-        localStorage.setItem('gitm_preview_scan_roots', JSON.stringify(args[0] || []));
+        const rawRoots = Array.isArray(args[0]) ? args[0] : [];
+        const cleanRoots = rawRoots.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
+        localStorage.setItem('gitm_preview_scan_roots', JSON.stringify(cleanRoots));
       } catch {
         // ignore storage restrictions
       }
@@ -1047,7 +1053,23 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'SaveWorkbenchState': {
       try {
-        localStorage.setItem('gitm_workbench_ui_state', JSON.stringify(args[0]));
+        const s = (args[0] || {}) as Partial<WorkbenchUIState>;
+        const uiPrefs: WorkbenchUIState = {
+          windowWidth: Number(s.windowWidth) || 1240,
+          windowHeight: Number(s.windowHeight) || 800,
+          maximized: Boolean(s.maximized),
+          zoomLevel: Number(s.zoomLevel) || 1.0,
+          theme: s.theme === 'light' ? 'light' : 'dark',
+          explorerOpen: s.explorerOpen !== false,
+          outputOpen: Boolean(s.outputOpen),
+          activeTab: s.activeTab || 'overview',
+          activeRepo: typeof s.activeRepo === 'string' ? s.activeRepo : '',
+          accountsSub: s.accountsSub || 'profiles',
+          reposSub: s.reposSub || 'clone',
+          systemSub: s.systemSub || 'general',
+          scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots.filter((r): r is string => typeof r === 'string') : undefined,
+        };
+        localStorage.setItem('gitm_workbench_ui_state', JSON.stringify(uiPrefs));
       } catch {
         // ignore storage restrictions
       }
@@ -1775,6 +1797,64 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } satisfies WorkspaceTrustRefreshResult as T;
     case 'ListSyncTransferSessions':
       return [] satisfies SyncTransferSession[] as T;
+    case 'GetWorkspaceActivityInsights':
+      return {
+        workspaceId: 'ws-work',
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        totalAuditEvents: 2,
+        transferTotal: 1,
+        transferCompleted: 1,
+        transferConflicted: 0,
+        transferBlocked: 0,
+        activeLeases: 0,
+        pendingRequests: 0,
+        trackedVaults: 1,
+        vaultsNeedingRotation: 0,
+        manifestValid: true,
+        manifestSequence: 1,
+        recentEvents: [
+          {
+            id: 'ev-1',
+            category: 'audit',
+            action: 'workspace.sync_route.updated',
+            summary: 'Destination policy verified cleanly',
+            status: 'success',
+            occurredAt: new Date().toISOString(),
+          },
+        ],
+        generatedAt: new Date().toISOString(),
+      } satisfies WorkspaceActivitySummary as T;
+    case 'InspectWorkspaceProjectHealth':
+      return {
+        workspaceId: 'ws-work',
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        averageScore: 95,
+        healthyCount: 1,
+        warningCount: 0,
+        attentionCount: 0,
+        manifestValid: true,
+        projects: [],
+        generatedAt: new Date().toISOString(),
+      } satisfies WorkspaceProjectHealthReport as T;
+    case 'PreviewWorkspaceCleanup':
+      return {
+        workspaceId: 'ws-work',
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        repoCount: 1,
+        totalBytes: 0,
+        artifactCount: 0,
+        minAgeHours: 0,
+        cleanableItems: [],
+        checkpointCount: 0,
+        advisory: 'Dry-run preview only: source files, .git history, and .env secrets are never modified or deleted.',
+      } satisfies WorkspaceCleanPreview as T;
+    case 'ExecuteWorkspaceCleanup':
+      return {
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        removedPaths: [],
+        bytesReclaimed: 0,
+        removedCount: 0,
+      } satisfies WorkspaceCleanResult as T;
     default:
       return undefined as T;
   }
@@ -2297,3 +2377,21 @@ export const refreshWorkspaceTrust = (workspaceSlug: string, repoDir = '') =>
 
 export const listSyncTransferSessions = (workspaceSlug = '', repoDir = '') =>
   asList(callGo<SyncTransferSession[]>('ListSyncTransferSessions', workspaceSlug, repoDir));
+
+export const getWorkspaceActivityInsights = (workspaceSlug: string) =>
+  callGo<WorkspaceActivitySummary>('GetWorkspaceActivityInsights', workspaceSlug);
+
+export const inspectWorkspaceProjectHealth = (workspaceSlug: string, extraRepos: string[] = []) =>
+  callGo<WorkspaceProjectHealthReport>('InspectWorkspaceProjectHealth', workspaceSlug, extraRepos);
+
+export const previewWorkspaceCleanup = (
+  workspaceSlug: string,
+  extraRepos: string[] = [],
+  minAgeHours = 0,
+) => callGo<WorkspaceCleanPreview>('PreviewWorkspaceCleanup', workspaceSlug, extraRepos, minAgeHours);
+
+export const executeWorkspaceCleanup = (
+  workspaceSlug: string,
+  extraRepos: string[],
+  targetPaths: string[],
+) => callGo<WorkspaceCleanResult>('ExecuteWorkspaceCleanup', workspaceSlug, extraRepos, targetPaths);

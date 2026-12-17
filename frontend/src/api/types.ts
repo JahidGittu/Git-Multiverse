@@ -1098,3 +1098,91 @@ export interface SyncTransferSession {
   last_error?: string;
   created_at: string;
 }
+
+export interface ActivityEventItem {
+  id: string;
+  category: 'audit' | 'transfer' | 'lease' | string;
+  action: string;
+  summary: string;
+  status: string;
+  occurredAt: string;
+}
+
+export interface WorkspaceActivitySummary {
+  workspaceId: string;
+  workspaceSlug: string;
+  totalAuditEvents: number;
+  transferTotal: number;
+  transferCompleted: number;
+  transferConflicted: number;
+  transferBlocked: number;
+  activeLeases: number;
+  pendingRequests: number;
+  trackedVaults: number;
+  vaultsNeedingRotation: number;
+  manifestValid: boolean;
+  manifestSequence?: number;
+  recentEvents: ActivityEventItem[];
+  generatedAt: string;
+}
+
+export interface CleanableArtifact {
+  kind: 'conflict-sidecar' | 'shelf-bundle' | string;
+  path: string;
+  repoDir: string;
+  sizeBytes: number;
+  ageHours: number;
+  reason: string;
+  modTime: string;
+}
+
+export interface WorkspaceCleanPreview {
+  workspaceId: string;
+  workspaceSlug: string;
+  repoCount: number;
+  totalBytes: number;
+  artifactCount: number;
+  minAgeHours: number;
+  cleanableItems: CleanableArtifact[];
+  checkpointCount: number;
+  advisory: string;
+}
+
+export interface WorkspaceCleanResult {
+  workspaceSlug: string;
+  removedPaths: string[];
+  bytesReclaimed: number;
+  removedCount: number;
+}
+
+export interface ProjectHealthItem {
+  repoDir: string;
+  repoName: string;
+  accountName?: string;
+  workspaceMatched: boolean;
+  ambiguousContext: boolean;
+  healthScore: number;
+  status: 'healthy' | 'warning' | 'attention' | string;
+  envVaultMode?: string;
+  hasPlaintextEnv: boolean;
+  plaintextIgnored: boolean;
+  rotationNeeded: boolean;
+  conflictSidecars: number;
+  leftoverShelfCount: number;
+  checkpointCount: number;
+  issues: string[];
+  recommendations: string[];
+}
+
+export interface WorkspaceProjectHealthReport {
+  workspaceId: string;
+  workspaceSlug: string;
+  averageScore: number;
+  healthyCount: number;
+  warningCount: number;
+  attentionCount: number;
+  manifestValid: boolean;
+  manifestNotice?: string;
+  projects: ProjectHealthItem[];
+  generatedAt: string;
+}

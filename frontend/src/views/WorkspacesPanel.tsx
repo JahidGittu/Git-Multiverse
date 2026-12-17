@@ -23,14 +23,18 @@ import {
   createWorkspaceTeam,
   enrollLocalDeviceToWorkspace,
   evaluateWorkspaceAuthz,
+  executeWorkspaceCleanup,
   getVaultGovernance,
+  getWorkspaceActivityInsights,
   getWorkspaceGovernance,
   getWorkspaceSyncPolicy,
   grantWorkspaceProjectAccess,
+  inspectWorkspaceProjectHealth,
   issueSignedWorkspaceManifest,
   listSyncTransferSessions,
   listWorkspaces,
   lockProjectEnvVaultV3,
+  previewWorkspaceCleanup,
   refreshWorkspaceTrust,
   requestVaultAccessLease,
   revokeVaultAccessLease,
@@ -46,7 +50,10 @@ import type {
   AuthzDecision,
   SyncTransferSession,
   VaultGovernanceSnapshot,
+  WorkspaceActivitySummary,
+  WorkspaceCleanPreview,
   WorkspaceGovernanceSnapshot,
+  WorkspaceProjectHealthReport,
   WorkspaceSummary,
   WorkspaceSyncPolicySummary,
   WorkspaceTrustRefreshResult,
@@ -126,6 +133,10 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
   const [trustRefreshRes, setTrustRefreshRes] = useState<WorkspaceTrustRefreshResult | null>(null);
   const [syncTransfers, setSyncTransfers] = useState<SyncTransferSession[]>([]);
 
+  const [activitySummary, setActivitySummary] = useState<WorkspaceActivitySummary | null>(null);
+  const [healthReport, setHealthReport] = useState<WorkspaceProjectHealthReport | null>(null);
+  const [cleanPreview, setCleanPreview] = useState<WorkspaceCleanPreview | null>(null);
+
   const toggleAdvanced = (next: boolean) => {
     setAdvancedMode(next);
     try {
@@ -142,16 +153,20 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
         return;
       }
       try {
-        const [snap, vSnap, spSnap, txList] = await Promise.all([
+        const [snap, vSnap, spSnap, txList, actSnap] = await Promise.all([
           getWorkspaceGovernance(slug),
           getVaultGovernance(slug).catch(() => null),
           getWorkspaceSyncPolicy(slug).catch(() => null),
           listSyncTransferSessions(slug, '').catch(() => []),
+          getWorkspaceActivityInsights(slug).catch(() => null),
         ]);
         setGov(snap);
         setVaultGov(vSnap);
         setSyncPolicy(spSnap);
         setSyncTransfers(txList);
+        setActivitySummary(actSnap);
+        setHealthReport(null);
+        setCleanPreview(null);
         if (spSnap) {
           setSyncDests(spSnap.allowedDestinations || []);
           setSyncAcctsCSV((spSnap.allowedGitHubAccounts || []).join(', '));
@@ -1322,6 +1337,142 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                       <span className="text-app-muted truncate">{tx.snapshot_id} · {tx.confirmed_bytes}/{tx.total_bytes} B</span>
                     </div>
                     <span className="text-[11px] text-app-dim shrink-0">{tx.direction}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Stage 7: Activity Insights, Project Health & Safe Artifact Cleaner */}
+          <div className="surface p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-app-ok" />
+                <h3 className="text-sm font-semibold text-app-text">
+                  Activity Insights, Project Health &amp; Safe Cleaner (Stage 7)
+                </h3>
+                {healthReport && (
+                  <StatusPill
+                    tone={healthReport.averageScore >= 85 ? 'ok' : healthReport.averageScore >= 60 ? 'warn' : 'critical'}
+                    withIcon={false}
+                    label={`avg health ${healthReport.averageScore}/100`}
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={busy === 'inspect-health'}
+                  onClick={async () => {
+                    setBusy('inspect-health');
+                    try {
+                      const extra = activeRepoPath ? [activeRepoPath] : [];
+                      const [rep, prev] = await Promise.all([
+                        inspectWorkspaceProjectHealth(activeWs.slug, extra),
+                        previewWorkspaceCleanup(activeWs.slug, extra, 0),
+                      ]);
+                      setHealthReport(rep);
+                      setCleanPreview(prev);
+                      toast(`Audited ${rep.projects.length} repo(s) (avg ${rep.averageScore}/100)`, 'info');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusy('');
+                    }
+                  }}
+                  className="btn-secondary"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Scan Health &amp; Cleaner
+                </button>
+                {cleanPreview && cleanPreview.artifactCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy === 'exec-clean'}
+                    onClick={async () => {
+                      setBusy('exec-clean');
+                      try {
+                        const extra = activeRepoPath ? [activeRepoPath] : [];
+                        const paths = cleanPreview.cleanableItems.map((i) => i.path);
+                        const res = await executeWorkspaceCleanup(activeWs.slug, extra, paths);
+                        toast(`Cleaned ${res.removedCount} artifact(s) (${(res.bytesReclaimed / 1024).toFixed(1)} KB)`, 'success');
+                        const [nextRep, nextPrev, act] = await Promise.all([
+                          inspectWorkspaceProjectHealth(activeWs.slug, extra),
+                          previewWorkspaceCleanup(activeWs.slug, extra, 0),
+                          getWorkspaceActivityInsights(activeWs.slug),
+                        ]);
+                        setHealthReport(nextRep);
+                        setCleanPreview(nextPrev);
+                        setActivitySummary(act);
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setBusy('');
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    Clean {cleanPreview.artifactCount} Temp Artifact(s)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {activitySummary && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-2 rounded bg-app-input border border-app-border">
+                  Audit events: <strong className="text-app-text">{activitySummary.totalAuditEvents}</strong>
+                </div>
+                <div className="p-2 rounded bg-app-input border border-app-border">
+                  Transfers: <strong className="text-app-text">{activitySummary.transferCompleted}/{activitySummary.transferTotal}</strong>
+                </div>
+                <div className="p-2 rounded bg-app-input border border-app-border">
+                  Active leases: <strong className="text-app-text">{activitySummary.activeLeases}</strong>
+                </div>
+                <div className="p-2 rounded bg-app-input border border-app-border">
+                  Rotation due: <strong className="text-app-text">{activitySummary.vaultsNeedingRotation}</strong>
+                </div>
+              </div>
+            )}
+
+            {healthReport && healthReport.projects.length > 0 && (
+              <div className="space-y-1.5">
+                {healthReport.projects.map((p) => (
+                  <div key={p.repoDir} className="px-3 py-2 rounded bg-app-input border border-app-border text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-app-text">{p.repoName}</span>
+                        <StatusPill
+                          tone={p.status === 'healthy' ? 'ok' : p.status === 'warning' ? 'warn' : 'critical'}
+                          withIcon={false}
+                          label={`${p.healthScore}/100`}
+                        />
+                        {p.accountName && <span className="text-app-muted">account: {p.accountName}</span>}
+                      </div>
+                      <span className="text-[11px] font-mono text-app-dim truncate">{p.repoDir}</span>
+                    </div>
+                    {p.issues?.length > 0 && (
+                      <div className="text-[11px] text-app-warn">{p.issues.join(' · ')}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {cleanPreview && (
+              <div className="p-2.5 rounded bg-app-input border border-app-border text-[11px] text-app-muted">
+                Cleaner dry-run across {cleanPreview.repoCount} repo(s): <strong className="text-app-text">{cleanPreview.artifactCount}</strong> removable conflict/.gmshelf artifact(s) ({(cleanPreview.totalBytes / 1024).toFixed(1)} KB). {cleanPreview.advisory}
+              </div>
+            )}
+
+            {(activitySummary?.recentEvents?.length || 0) > 0 && (
+              <div className="space-y-1 pt-2 border-t border-app-border">
+                <div className="text-[11px] font-semibold text-app-muted">Recent Redacted Activity</div>
+                {activitySummary?.recentEvents.slice(0, 6).map((ev) => (
+                  <div key={ev.id} className="px-2.5 py-1 rounded bg-app-input border border-app-border text-[11px] flex items-center justify-between gap-2">
+                    <span className="truncate text-app-text">
+                      <code className="font-mono text-app-muted">[{ev.category}]</code> {ev.summary}
+                    </span>
+                    <StatusPill tone={ev.status === 'success' || ev.status === 'completed' || ev.status === 'active' ? 'ok' : 'warn'} withIcon={false} label={ev.status} />
                   </div>
                 ))}
               </div>
