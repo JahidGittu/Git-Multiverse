@@ -861,6 +861,9 @@ func PullGitHubVaultSnapshot(ctx context.Context, db *gorm.DB, userID uuid.UUID,
 	if cfg.Policy == RoutingPolicyLANOnly {
 		return nil, errors.New("strict NDA policy (lan-only): GitHub Vault pull is disabled")
 	}
+	if err := ValidatePullTargetAgainstWorkspace(ctx, db, userID, targetDir, models.SyncRouteGitHubVault, accountName); err != nil {
+		return nil, err
+	}
 	cr, err := resolveGitHubSyncCredentialForRepo(ctx, db, userID, targetDir, accountName)
 	if err != nil {
 		return nil, err
@@ -870,7 +873,22 @@ func PullGitHubVaultSnapshot(ctx context.Context, db *gorm.DB, userID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	return ApplyEncryptedShelfBytesWithOptions(ctx, db, userID, cipherBytes, targetDir, passphrase, opts)
+	impRes, impErr := ApplyEncryptedShelfBytesWithOptions(ctx, db, userID, cipherBytes, targetDir, passphrase, opts)
+	if db != nil && impRes != nil && opts.ApplyWorktree {
+		status := models.TransferStatusCompleted
+		if impRes.HasConflict {
+			status = models.TransferStatusConflicted
+		}
+		var wsIDPtr *uuid.UUID
+		if ctxRes, rErr := ResolveRepoContext(ctx, db, userID, ContextResolveRequest{RepoDir: targetDir}); rErr == nil && ctxRes != nil && ctxRes.Workspace != nil {
+			id := ctxRes.Workspace.ID
+			wsIDPtr = &id
+		}
+		if tx := StartSyncTransferSession(ctx, db, wsIDPtr, targetDir, impRes.Manifest, models.TransferDirInbound, models.SyncRouteGitHubVault, snapshotPath, cipherBytes); tx != nil {
+			AdvanceSyncTransferSession(ctx, db, tx, int64(len(cipherBytes)), status, impRes.ConflictDetail)
+		}
+	}
+	return impRes, impErr
 }
 
 func computeRepoSyncDigest(repoDir string, includeEnv bool) string {

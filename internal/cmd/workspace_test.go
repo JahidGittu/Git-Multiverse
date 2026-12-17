@@ -55,6 +55,8 @@ func TestWorkspaceCLI_ReadOnlyEmptyHomeZeroDiskWrites(t *testing.T) {
 		{"workspace", "device", "list", "acme", "--json"},
 		{"workspace", "vault", "status", "acme", "--json"},
 		{"workspace", "lease", "list", "acme", "--json"},
+		{"workspace", "sync-policy", "get", "acme", "--json"},
+		{"workspace", "sync-policy", "transfers", "--json"},
 	} {
 		stdout, stderr, code := runCLI(t, bin, workDir, home, nil, args...)
 		if code != 0 {
@@ -373,5 +375,76 @@ func TestWorkspaceCLI_Stage4VaultV3LeaseAndOffboardEndToEnd(t *testing.T) {
 	)
 	if codeRot != 0 || !strings.Contains(outRot, `"secretVersion": 2`) {
 		t.Fatalf("workspace vault rotate failed (%d): out=%s err=%s", codeRot, outRot, errRot)
+	}
+}
+
+func TestWorkspaceCLI_Stage5SyncPolicyRefreshAndConflictKeepBothEndToEnd(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	wsRoot := filepath.Join(work, "Stage5Org")
+	srcRepo := filepath.Join(wsRoot, "app-a")
+	dstRepo := filepath.Join(work, "app-b")
+	syncFolder := filepath.Join(work, "ApprovedSync")
+	_ = os.MkdirAll(srcRepo, 0755)
+	_ = os.MkdirAll(syncFolder, 0755)
+	runGit(t, srcRepo, home, "init")
+	runGit(t, srcRepo, home, "config", "user.name", "Dev A")
+	runGit(t, srcRepo, home, "config", "user.email", "a@example.com")
+	_ = os.WriteFile(filepath.Join(srcRepo, "app.go"), []byte("package main\n// base\n"), 0644)
+	runGit(t, srcRepo, home, "add", "app.go")
+	runGit(t, srcRepo, home, "commit", "-m", "base")
+
+	runGit(t, work, home, "clone", srcRepo, dstRepo)
+	runGit(t, dstRepo, home, "config", "user.name", "Dev B")
+	runGit(t, dstRepo, home, "config", "user.email", "b@example.com")
+
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "create", "Stage5 Org", "--kind", "organization", "--root", wsRoot, "--sync", "isolated"); code != 0 {
+		t.Fatalf("workspace create failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "manifest", "sign", "stage5-org", "--export-repo", srcRepo, "--json"); code != 0 {
+		t.Fatalf("manifest sign failed (%d): %s", code, stderr)
+	}
+	outSet, errSet, codeSet := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "sync-policy", "set", "stage5-org",
+		"--destinations", "github-vault,sync-folder",
+		"--folders", syncFolder,
+		"--require-fresh-manifest",
+		"--json",
+	)
+	if codeSet != 0 || !strings.Contains(outSet, `"requireFreshManifest": true`) {
+		t.Fatalf("sync-policy set failed (%d): out=%s err=%s", codeSet, outSet, errSet)
+	}
+	outRef, errRef, codeRef := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "sync-policy", "refresh", "stage5-org",
+		"--repo", srcRepo,
+		"--json",
+	)
+	if codeRef != 0 || !strings.Contains(outRef, `"manifestValid": true`) {
+		t.Fatalf("sync-policy refresh failed (%d): out=%s err=%s", codeRef, outRef, errRef)
+	}
+
+	// Colliding edits -> dry-run reports conflict -> apply --force --conflict=keep-both preserves local edit!
+	_ = os.WriteFile(filepath.Join(srcRepo, "app.go"), []byte("package main\n// edited A\n"), 0644)
+	bundlePath := filepath.Join(work, "handoff.gmshelf")
+	if _, stderrExp, codeExp := runCLI(t, bin, srcRepo, home, nil, "shelf", "export", "-o", bundlePath, "--passphrase", "Stage5#Pass"); codeExp != 0 {
+		t.Fatalf("shelf export failed (%d): %s", codeExp, stderrExp)
+	}
+	_ = os.WriteFile(filepath.Join(dstRepo, "app.go"), []byte("package main\n// KEEP B LOCAL\n"), 0644)
+
+	outDry, errDry, codeDry := runCLI(t, bin, work, home, nil, "shelf", "import", bundlePath, dstRepo, "--passphrase", "Stage5#Pass")
+	if codeDry != 0 || !strings.Contains(outDry, "Conflicting files (1)") || !strings.Contains(outDry, "app.go") {
+		t.Fatalf("expected dry-run conflict output for app.go, code=%d out=%s err=%s", codeDry, outDry, errDry)
+	}
+	outKeep, errKeep, codeKeep := runCLI(t, bin, work, home, nil, "shelf", "import", bundlePath, dstRepo, "--passphrase", "Stage5#Pass", "--apply", "--force", "--conflict", "keep-both")
+	if codeKeep != 0 || !strings.Contains(outKeep, "Saved incoming colliding files") {
+		t.Fatalf("shelf import keep-both failed (%d): out=%s err=%s", codeKeep, outKeep, errKeep)
+	}
+	bBytes, _ := os.ReadFile(filepath.Join(dstRepo, "app.go"))
+	if !strings.Contains(string(bBytes), "KEEP B LOCAL") {
+		t.Fatalf("CLI keep-both clobbered local file! got %q", string(bBytes))
 	}
 }

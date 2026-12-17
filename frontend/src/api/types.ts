@@ -783,6 +783,7 @@ export interface ShelfManifest {
   accountEmail?: string;
   deviceId: string;
   deviceName: string;
+  baseHeadSha?: string;
   hasBundle: boolean;
   untrackedFiles: number;
   createdAt: string;
@@ -802,6 +803,8 @@ export interface ShelfImportResult {
   previewAdded?: string[];
   previewChanged?: string[];
   previewEnvFiles?: string[];
+  conflictFiles?: string[];
+  savedConflictDir?: string;
   safetyCheckpointId?: string;
   filesRestored: number;
   envRestored: number;
@@ -1046,4 +1049,52 @@ export interface VaultGovernanceSnapshot {
   accessRequests: VaultAccessRequest[];
   accessLeases: VaultAccessLease[];
   offboardingAdvisory: string;
+}
+
+export interface WorkspaceSyncPolicySummary {
+  workspaceId: string;
+  workspaceSlug: string;
+  workspaceKind: string;
+  syncPolicyHint: string;
+  allowedDestinations: string[];
+  allowedGitHubAccounts: string[];
+  allowedSyncFolders: string[];
+  allowProRelay: boolean;
+  allowEnvInHandoff: boolean;
+  requireFreshManifest: boolean;
+  policyVersion: number;
+  isCustomPolicy: boolean;
+  updatedAt?: string;
+}
+
+export interface WorkspaceTrustRefreshResult {
+  workspaceId: string;
+  workspaceSlug: string;
+  membershipActive: boolean;
+  hasManifest: boolean;
+  manifestValid: boolean;
+  manifestSequence?: number;
+  manifestExpiresAt?: string;
+  manifestError?: string;
+  trustedDeviceCount: number;
+  revokedDeviceCount: number;
+  refreshedAt: string;
+}
+
+export interface SyncTransferSession {
+  id: string;
+  transfer_id: string;
+  workspace_id?: string;
+  repo_fingerprint: string;
+  repo_canonical_path: string;
+  snapshot_id: string;
+  direction: 'outbound' | 'inbound' | string;
+  destination_route: string;
+  destination_detail: string;
+  base_head_sha: string;
+  total_bytes: number;
+  confirmed_bytes: number;
+  status: string;
+  last_error?: string;
+  created_at: string;
 }

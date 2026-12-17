@@ -25,24 +25,31 @@ import {
   evaluateWorkspaceAuthz,
   getVaultGovernance,
   getWorkspaceGovernance,
+  getWorkspaceSyncPolicy,
   grantWorkspaceProjectAccess,
   issueSignedWorkspaceManifest,
+  listSyncTransferSessions,
   listWorkspaces,
   lockProjectEnvVaultV3,
+  refreshWorkspaceTrust,
   requestVaultAccessLease,
   revokeVaultAccessLease,
   revokeWorkspaceSignerKey,
   revokeWorkspaceVaultDevice,
   rotateWorkspaceVaultAfterOffboard,
   selectDirectory,
+  upsertWorkspaceSyncPolicy,
   verifyWorkspaceManifest,
 } from '../api';
 import type {
   Account,
   AuthzDecision,
+  SyncTransferSession,
   VaultGovernanceSnapshot,
   WorkspaceGovernanceSnapshot,
   WorkspaceSummary,
+  WorkspaceSyncPolicySummary,
+  WorkspaceTrustRefreshResult,
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
@@ -110,6 +117,15 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
   const [leaseDuration, setLeaseDuration] = useState(60);
   const [leaseReason, setLeaseReason] = useState('');
 
+  const [syncPolicy, setSyncPolicy] = useState<WorkspaceSyncPolicySummary | null>(null);
+  const [syncDests, setSyncDests] = useState<string[]>(['lan-direct', 'github-vault']);
+  const [syncAcctsCSV, setSyncAcctsCSV] = useState('');
+  const [syncFoldersCSV, setSyncFoldersCSV] = useState('');
+  const [syncAllowEnv, setSyncAllowEnv] = useState(false);
+  const [syncFreshManifest, setSyncFreshManifest] = useState(false);
+  const [trustRefreshRes, setTrustRefreshRes] = useState<WorkspaceTrustRefreshResult | null>(null);
+  const [syncTransfers, setSyncTransfers] = useState<SyncTransferSession[]>([]);
+
   const toggleAdvanced = (next: boolean) => {
     setAdvancedMode(next);
     try {
@@ -126,12 +142,23 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
         return;
       }
       try {
-        const [snap, vSnap] = await Promise.all([
+        const [snap, vSnap, spSnap, txList] = await Promise.all([
           getWorkspaceGovernance(slug),
           getVaultGovernance(slug).catch(() => null),
+          getWorkspaceSyncPolicy(slug).catch(() => null),
+          listSyncTransferSessions(slug, '').catch(() => []),
         ]);
         setGov(snap);
         setVaultGov(vSnap);
+        setSyncPolicy(spSnap);
+        setSyncTransfers(txList);
+        if (spSnap) {
+          setSyncDests(spSnap.allowedDestinations || []);
+          setSyncAcctsCSV((spSnap.allowedGitHubAccounts || []).join(', '));
+          setSyncFoldersCSV((spSnap.allowedSyncFolders || []).join(', '));
+          setSyncAllowEnv(Boolean(spSnap.allowEnvInHandoff));
+          setSyncFreshManifest(Boolean(spSnap.requireFreshManifest));
+        }
         if (snap?.projects?.length && !grantProjSlug) {
           setGrantProjSlug(snap.projects[0].slug);
         }
@@ -1150,6 +1177,155 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Stage 5: Per-Workspace Sync Destination Allowlists, Offline Trust Refresh & Transfer Audit */}
+          <div className="surface p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-app-ok" />
+                <h3 className="text-sm font-semibold text-app-text">
+                  Sync Routes, Destination Allowlists &amp; Offline Trust Refresh (Stage 5)
+                </h3>
+                {syncPolicy && (
+                  <StatusPill
+                    tone={syncPolicy.isCustomPolicy ? 'ok' : 'info'}
+                    withIcon={false}
+                    label={`policy v${syncPolicy.policyVersion} · ${syncPolicy.isCustomPolicy ? 'custom' : 'default'}`}
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={busy === 'refresh-trust'}
+                onClick={async () => {
+                  setBusy('refresh-trust');
+                  try {
+                    const tr = await refreshWorkspaceTrust(activeWs.slug, activeRepoPath);
+                    setTrustRefreshRes(tr);
+                    toast(`Trust refreshed (${tr.trustedDeviceCount} trusted device(s))`, 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className="btn-secondary"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh Trust &amp; Manifest
+              </button>
+            </div>
+
+            {trustRefreshRes && (
+              <div className="p-2.5 rounded bg-app-input border border-app-border text-xs flex flex-wrap items-center gap-2">
+                <StatusPill
+                  tone={trustRefreshRes.manifestValid || !trustRefreshRes.hasManifest ? 'ok' : 'critical'}
+                  withIcon={false}
+                  label={
+                    trustRefreshRes.hasManifest
+                      ? trustRefreshRes.manifestValid
+                        ? `MANIFEST #${trustRefreshRes.manifestSequence} VALID`
+                        : 'MANIFEST INVALID'
+                      : 'NO MANIFEST'
+                  }
+                />
+                <span className="text-app-muted">
+                  Trusted devices: {trustRefreshRes.trustedDeviceCount} · Revoked: {trustRefreshRes.revokedDeviceCount}
+                </span>
+                {trustRefreshRes.manifestError && <span className="text-app-err">{trustRefreshRes.manifestError}</span>}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              {(['lan-direct', 'github-vault', 'sync-folder'] as const).map((route) => {
+                const checked = syncDests.includes(route);
+                return (
+                  <label key={route} className="flex items-center gap-1.5 cursor-pointer text-app-text font-mono">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setSyncDests((prev) =>
+                          e.target.checked ? [...prev, route] : prev.filter((item) => item !== route),
+                        );
+                      }}
+                    />
+                    {route}
+                  </label>
+                );
+              })}
+              <label className="flex items-center gap-1.5 cursor-pointer text-app-muted">
+                <input type="checkbox" checked={syncAllowEnv} onChange={(e) => setSyncAllowEnv(e.target.checked)} />
+                Allow .env inside snapshots
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-app-muted">
+                <input type="checkbox" checked={syncFreshManifest} onChange={(e) => setSyncFreshManifest(e.target.checked)} />
+                Require Valid Signed Manifest Before Sync
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                value={syncAcctsCSV}
+                onChange={(e) => setSyncAcctsCSV(e.target.value)}
+                placeholder="Allowed GitHub accounts (CSV)"
+                className="input font-mono text-xs"
+              />
+              <input
+                value={syncFoldersCSV}
+                onChange={(e) => setSyncFoldersCSV(e.target.value)}
+                placeholder="Allowed Sync Folders (CSV paths)"
+                className="input font-mono text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy === 'save-sync-policy'}
+                onClick={async () => {
+                  setBusy('save-sync-policy');
+                  try {
+                    const updated = await upsertWorkspaceSyncPolicy(activeWs.slug, {
+                      allowedDestinations: syncDests,
+                      allowedGitHubAccounts: syncAcctsCSV.split(',').map((s) => s.trim()).filter(Boolean),
+                      allowedSyncFolders: syncFoldersCSV.split(',').map((s) => s.trim()).filter(Boolean),
+                      allowProRelay: Boolean(syncPolicy?.allowProRelay),
+                      allowEnvInHandoff: syncAllowEnv,
+                      requireFreshManifest: syncFreshManifest,
+                    });
+                    setSyncPolicy(updated);
+                    toast(`Saved sync destination policy v${updated.policyVersion}`, 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className="btn-primary"
+              >
+                Save Sync Route Policy
+              </button>
+            </div>
+
+            {syncTransfers.length > 0 && (
+              <div className="space-y-1 pt-2 border-t border-app-border">
+                <div className="text-[11px] font-semibold text-app-muted">
+                  Recent Governed Transfer Sessions ({syncTransfers.length})
+                </div>
+                {syncTransfers.slice(0, 5).map((tx) => (
+                  <div key={tx.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StatusPill
+                        tone={tx.status === 'completed' ? 'ok' : tx.status === 'conflicted' ? 'warn' : 'critical'}
+                        withIcon={false}
+                        label={tx.status.toUpperCase()}
+                      />
+                      <code className="font-mono text-app-text">{tx.destination_route}</code>
+                      <span className="text-app-muted truncate">{tx.snapshot_id} · {tx.confirmed_bytes}/{tx.total_bytes} B</span>
+                    </div>
+                    <span className="text-[11px] text-app-dim shrink-0">{tx.direction}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

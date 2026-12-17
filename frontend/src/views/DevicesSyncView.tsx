@@ -28,11 +28,13 @@ import {
   exportRepoShelfBundle,
   getSyncConfig,
   importRepoShelfBundle,
+  importRepoShelfBundleWithStrategy,
   listDeviceTrustRecords,
   listGitHubVaultSnapshots,
   listSyncFolderSnapshots,
   pairLANDevice,
   pullGitHubVaultSnapshot,
+  pullGitHubVaultSnapshotWithStrategy,
   revokeTrustedDevice,
   saveFileDialog,
   saveSyncConfig,
@@ -939,13 +941,59 @@ export default function DevicesSyncView({
                 </div>
 
                 {pendingPreview.result.conflictDetail && (
-                  <div className="p-2.5 rounded bg-app-warn/10 border border-app-warn/40 text-app-warn flex items-start gap-2">
-                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{pendingPreview.result.conflictDetail}</span>
+                  <div className="p-2.5 rounded bg-app-warn/10 border border-app-warn/40 text-app-warn space-y-1.5">
+                    <div className="flex items-start gap-2">
+                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{pendingPreview.result.conflictDetail}</span>
+                    </div>
+                    {pendingPreview.result.conflictFiles && pendingPreview.result.conflictFiles.length > 0 && (
+                      <div className="pl-6 text-[11px] font-mono">
+                        Colliding edits: {pendingPreview.result.conflictFiles.join(', ')}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
+                  {pendingPreview.result.conflictFiles && pendingPreview.result.conflictFiles.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={async () => {
+                        const { file, githubItem, dest } = pendingPreview;
+                        setBusy('apply-keep-both');
+                        try {
+                          const res = githubItem
+                            ? await pullGitHubVaultSnapshotWithStrategy(
+                                githubItem.accountName,
+                                githubItem.snapshotPath,
+                                dest,
+                                passphrase,
+                                true,
+                                true,
+                                'keep-both',
+                              )
+                            : await importRepoShelfBundleWithStrategy(file || '', dest, passphrase, true, true, 'keep-both');
+                          toast(
+                            res.savedConflictDir
+                              ? `Kept local edits untouched & saved incoming conflicts in ${res.savedConflictDir}`
+                              : `Applied ${res.manifest.repoName} safely`,
+                            'info',
+                          );
+                          setPendingPreview(null);
+                          await onImportedRepo(res.targetRepoDir);
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusy('');
+                        }
+                      }}
+                      className="btn-secondary"
+                    >
+                      {busy === 'apply-keep-both' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Keep Both Safely
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={Boolean(busy) || pendingPreview.result.hasConflict}

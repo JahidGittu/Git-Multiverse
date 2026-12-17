@@ -284,6 +284,8 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 			&models.WorkspaceVaultRecord{},
 			&models.VaultAccessRequest{},
 			&models.VaultAccessLease{},
+			&models.WorkspaceSyncRoute{},
+			&models.SyncTransferSession{},
 		); err != nil {
 			return nil, fmt.Errorf("failed to migrate postgres schema: %w", err)
 		}
@@ -517,7 +519,7 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
 	var userVersion int
-	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 5 {
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 6 {
 		return nil
 	}
 
@@ -848,6 +850,58 @@ CREATE INDEX IF NOT EXISTS idx_vault_leases_exp ON vault_access_leases(expires_a
 		}
 		if err := db.Exec("PRAGMA user_version = 5").Error; err != nil {
 			return fmt.Errorf("set user_version=5: %w", err)
+		}
+	}
+
+	if userVersion < 6 {
+		v6SQL := `
+CREATE TABLE IF NOT EXISTS workspace_sync_routes (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    allowed_destinations TEXT NOT NULL DEFAULT 'lan-direct,github-vault',
+    allowed_github_accounts TEXT DEFAULT '',
+    allowed_sync_folders TEXT DEFAULT '',
+    allow_pro_relay INTEGER DEFAULT 0,
+    allow_env_in_handoff INTEGER DEFAULT 0,
+    require_fresh_manifest INTEGER DEFAULT 0,
+    policy_version INTEGER NOT NULL DEFAULT 1,
+    updated_by_user_id TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_sync_route_ws ON workspace_sync_routes(workspace_id);
+
+CREATE TABLE IF NOT EXISTS sync_transfer_sessions (
+    id TEXT PRIMARY KEY,
+    transfer_id TEXT UNIQUE NOT NULL,
+    workspace_id TEXT,
+    repo_fingerprint TEXT DEFAULT '',
+    repo_canonical_path TEXT DEFAULT '',
+    snapshot_id TEXT DEFAULT '',
+    direction TEXT NOT NULL DEFAULT 'outbound',
+    destination_route TEXT DEFAULT '',
+    destination_detail TEXT DEFAULT '',
+    base_head_sha TEXT DEFAULT '',
+    vector_clock_json TEXT DEFAULT '{}',
+    cipher_sha256 TEXT DEFAULT '',
+    total_bytes INTEGER DEFAULT 0,
+    confirmed_bytes INTEGER DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'prepared',
+    last_error TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sync_tx_ws ON sync_transfer_sessions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_sync_tx_fp ON sync_transfer_sessions(repo_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_sync_tx_snap ON sync_transfer_sessions(snapshot_id);
+		`
+		if err := db.Exec(v6SQL).Error; err != nil {
+			return fmt.Errorf("migrate v6 sync governance tables: %w", err)
+		}
+		if err := db.Exec("PRAGMA user_version = 6").Error; err != nil {
+			return fmt.Errorf("set user_version=6: %w", err)
 		}
 	}
 	return nil

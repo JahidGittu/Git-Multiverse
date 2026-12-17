@@ -49,6 +49,7 @@ var (
 	shelfSyncHookMode     bool
 	shelfSyncAll          bool
 	shelfSyncQuiet        bool
+	shelfConflictStrategy string
 )
 
 func resolveShelfPassphrase(confirmTwice bool) (string, error) {
@@ -150,8 +151,9 @@ var shelfImportCmd = &cobra.Command{
 			return pErr
 		}
 		res, err := services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, pass, services.ShelfImportOptions{
-			ApplyWorktree: shelfApplyWT,
-			Force:         shelfForceApply,
+			ApplyWorktree:    shelfApplyWT,
+			Force:            shelfForceApply,
+			ConflictStrategy: shelfConflictStrategy,
 		})
 		if err != nil && pass == "" && IsInteractiveTTY() && strings.Contains(strings.ToLower(err.Error()), "decrypt") {
 			// Bundle is likely passphrase-encrypted; prompt masked passphrase inline cleanly.
@@ -164,8 +166,9 @@ var shelfImportCmd = &cobra.Command{
 				return askErr
 			}
 			res, err = services.ImportRepoShelfBundleWithOptions(cmd.Context(), db, userID, bundlePath, targetDir, entered, services.ShelfImportOptions{
-				ApplyWorktree: shelfApplyWT,
-				Force:         shelfForceApply,
+				ApplyWorktree:    shelfApplyWT,
+				Force:            shelfForceApply,
+				ConflictStrategy: shelfConflictStrategy,
 			})
 		}
 		if err != nil {
@@ -175,13 +178,16 @@ var shelfImportCmd = &cobra.Command{
 			fmt.Printf("\n  [Dry-Run Preview] %s -> %s (no files modified)\n", res.Manifest.RepoName, res.TargetRepoDir)
 			fmt.Printf("  Files to add (%d):     %s\n", len(res.PreviewAdded), strings.Join(res.PreviewAdded, ", "))
 			fmt.Printf("  Files to overwrite (%d): %s\n", len(res.PreviewChanged), strings.Join(res.PreviewChanged, ", "))
+			if len(res.ConflictFiles) > 0 {
+				fmt.Printf("  Conflicting files (%d):  %s\n", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
+			}
 			if len(res.PreviewEnvFiles) > 0 {
 				fmt.Printf("  Encrypted .env files (%d): %s\n", len(res.PreviewEnvFiles), strings.Join(res.PreviewEnvFiles, ", "))
 			}
 			if res.ConflictDetail != "" {
 				fmt.Printf("  Warning: %s\n", res.ConflictDetail)
 			}
-			fmt.Printf("  Pass --apply to extract into %s (add --force if repo has uncommitted edits).\n", res.TargetRepoDir)
+			fmt.Printf("  Pass --apply to extract into %s (add --force --conflict=keep-both to preserve colliding edits).\n", res.TargetRepoDir)
 			return nil
 		}
 		fmt.Printf("\n  Imported %s -> %s\n", res.Manifest.RepoName, res.TargetRepoDir)
@@ -190,6 +196,9 @@ var shelfImportCmd = &cobra.Command{
 		}
 		if res.ImportedRef != "" {
 			fmt.Printf("  Git ref: %s\n", res.ImportedRef)
+		}
+		if res.SavedConflictDir != "" {
+			fmt.Printf("  Saved incoming colliding files cleanly -> %s\n", res.SavedConflictDir)
 		}
 		if res.HasConflict {
 			fmt.Printf("  Warning: %s\n", res.ConflictDetail)
@@ -472,8 +481,9 @@ var shelfPullCmd = &cobra.Command{
 			targetDir = filepath.Join(".", chosen.Manifest.RepoName)
 		}
 		res, err := services.PullGitHubVaultSnapshot(cmd.Context(), db, user.ID, chosen.AccountName, chosen.SnapshotPath, targetDir, shelfPassphrase, services.ShelfImportOptions{
-			ApplyWorktree: shelfApplyWT,
-			Force:         shelfForceApply,
+			ApplyWorktree:    shelfApplyWT,
+			Force:            shelfForceApply,
+			ConflictStrategy: shelfConflictStrategy,
 		})
 		if err != nil {
 			return err
@@ -481,8 +491,17 @@ var shelfPullCmd = &cobra.Command{
 		if res.DryRun {
 			fmt.Printf("\n  [Preview from %s] %s -> %s\n", chosen.Manifest.DeviceName, res.Manifest.RepoName, res.TargetRepoDir)
 			fmt.Printf("  Files to add (%d) · overwrite (%d) · encrypted .env (%d)\n", len(res.PreviewAdded), len(res.PreviewChanged), len(res.PreviewEnvFiles))
+			if len(res.ConflictFiles) > 0 {
+				fmt.Printf("  Conflicting files (%d): %s\n", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
+			}
+			if res.ConflictDetail != "" {
+				fmt.Printf("  Warning: %s\n", res.ConflictDetail)
+			}
 			fmt.Printf("  Run with --apply to extract into %s\n\n", res.TargetRepoDir)
 			return nil
+		}
+		if res.SavedConflictDir != "" {
+			fmt.Printf("  Saved incoming colliding files cleanly -> %s\n", res.SavedConflictDir)
 		}
 		fmt.Printf("\n  ✓ Resumed %s (from %s) -> %s (%d files, %d env)\n\n", res.Manifest.RepoName, chosen.Manifest.DeviceName, res.TargetRepoDir, res.FilesRestored, res.EnvRestored)
 		return nil
@@ -553,6 +572,7 @@ func init() {
 	shelfImportCmd.Flags().BoolVarP(&shelfAskPassphrase, "ask-passphrase", "p", false, "Prompt for a masked decryption passphrase interactively")
 	shelfImportCmd.Flags().BoolVar(&shelfApplyWT, "apply", false, "Apply snapshot changes to disk (default false = safe dry-run preview)")
 	shelfImportCmd.Flags().BoolVar(&shelfForceApply, "force", false, "Allow applying over uncommitted local edits (creates automatic checkpoint first)")
+	shelfImportCmd.Flags().StringVar(&shelfConflictStrategy, "conflict", "", "Conflict handling: abort-safe | keep-both | overwrite-checkpoint")
 
 	shelfReceiveCmd.Flags().StringVar(&shelfDestRoot, "dest", "", "Destination workspace folder for incoming repositories")
 	shelfReceiveCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Passphrase for incoming encrypted pockets")
@@ -574,6 +594,7 @@ func init() {
 
 	shelfPullCmd.Flags().BoolVar(&shelfApplyWT, "apply", false, "Apply snapshot changes to disk (default false = dry-run preview)")
 	shelfPullCmd.Flags().BoolVar(&shelfForceApply, "force", false, "Overwrite uncommitted edits safely (creates checkpoint first)")
+	shelfPullCmd.Flags().StringVar(&shelfConflictStrategy, "conflict", "", "Conflict handling: abort-safe | keep-both | overwrite-checkpoint")
 	shelfPullCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if set on sender")
 
 	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)

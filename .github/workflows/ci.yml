@@ -44,11 +44,14 @@ jobs:
       - name: Run cross-platform tests with -race
         run: go test -race ./internal/cmd/... ./internal/config/... ./internal/handlers/... ./internal/middleware/... ./internal/models/... ./internal/repository/... ./internal/services/... ./pkg/... -v -count=1
 
-      - name: Run fuzz smoke tests (URL parser, archive paths, log sanitizer)
+      - name: Run fuzz smoke tests (URL parser, archive paths, log sanitizer, vault & manifest)
         run: |
           go test -run=^$ -fuzz=FuzzParseURL -fuzztime=10s ./pkg/git
           go test -run=^$ -fuzz=FuzzValidateUntrustedArchivePath -fuzztime=10s ./internal/services
           go test -run=^$ -fuzz=FuzzSanitizeBundleText -fuzztime=10s ./internal/services
+          go test -run=^$ -fuzz=FuzzInspectVaultMetadataHeader -fuzztime=5s ./internal/services
+          go test -run=^$ -fuzz=FuzzVerifySignedWorkspaceManifestJSON -fuzztime=5s ./internal/services
+          go test -run=^$ -fuzz=FuzzSanitizeAllowedSyncDestinations -fuzztime=5s ./internal/services
 
   build-desktop-unix:
     strategy:

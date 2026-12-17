@@ -53,6 +53,8 @@ type ShelfManifest struct {
 	DeviceName        string            `json:"deviceName"`
 	VectorClock       map[string]uint64 `json:"vectorClock"`
 	ParentSnapshotIDs []string          `json:"parentSnapshotIds,omitempty"`
+	BaseHeadSHA       string            `json:"baseHeadSha,omitempty"`
+	WorktreeDigests   map[string]string `json:"worktreeDigests,omitempty"`
 	HasBundle         bool              `json:"hasBundle"`
 	UntrackedFiles    int               `json:"untrackedFiles"`
 	SkippedFiles      []string          `json:"skippedFiles,omitempty"`
@@ -88,10 +90,12 @@ type ShelfExportResult struct {
 	SizeBytes int64        `json:"sizeBytes"`
 }
 
-// ShelfImportOptions configures safe `.gmshelf` unpacking and dry-run previews.
+// ShelfImportOptions configures safe `.gmshelf` unpacking, dry-run previews, and conflict strategy.
 type ShelfImportOptions struct {
-	ApplyWorktree bool
-	Force         bool
+	ApplyWorktree    bool
+	Force            bool
+	ConflictStrategy string // "" | "abort-safe" | "keep-both" | "overwrite-checkpoint"
+	ResumeTransferID string
 }
 
 // ShelfImportResult summarizes unpacking (or dry-run previewing) a `.gmshelf` snapshot onto a target device.
@@ -103,6 +107,8 @@ type ShelfImportResult struct {
 	PreviewAdded       []string      `json:"previewAdded,omitempty"`
 	PreviewChanged     []string      `json:"previewChanged,omitempty"`
 	PreviewEnvFiles    []string      `json:"previewEnvFiles,omitempty"`
+	ConflictFiles      []string      `json:"conflictFiles,omitempty"`
+	SavedConflictDir   string        `json:"savedConflictDir,omitempty"`
 	SafetyCheckpointID string        `json:"safetyCheckpointId,omitempty"`
 	FilesRestored      int           `json:"filesRestored"`
 	EnvRestored        int           `json:"envRestored"`
@@ -265,6 +271,12 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	}
 	filesToPack = nonLFSFiles
 	sort.Strings(skippedFiles)
+	worktreeDigests := make(map[string]string, len(filesToPack))
+	for _, rel := range filesToPack {
+		if sumHex, ok := computeLocalFileSHA256Hex(filepath.Join(root, filepath.FromSlash(rel))); ok {
+			worktreeDigests[rel] = sumHex
+		}
+	}
 	tarGzBytes, packedCount, err := packRegularFilesTarGz(root, filesToPack)
 	if err != nil {
 		return nil, nil, err
@@ -328,6 +340,9 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 	_, _ = snapSum.Write(randSalt)
 	snapshotID := hex.EncodeToString(snapSum.Sum(nil))[:16]
 
+	headSHAOut, _ := pkgGit.SafeReadOnly(root, "rev-parse", "HEAD").Output()
+	baseHeadSHA := strings.TrimSpace(string(headSHAOut))
+
 	manifest := ShelfManifest{
 		FormatVersion:     shelfFormatVersion,
 		SnapshotID:        snapshotID,
@@ -340,6 +355,8 @@ func BuildEncryptedShelfEnvelope(ctx context.Context, opts ShelfExportOptions) (
 		DeviceName:        dev.DeviceName,
 		VectorClock:       vecClock,
 		ParentSnapshotIDs: parents,
+		BaseHeadSHA:       baseHeadSHA,
+		WorktreeDigests:   worktreeDigests,
 		HasBundle:         hasBundle,
 		UntrackedFiles:    packedCount,
 		SkippedFiles:      skippedFiles,
@@ -480,14 +497,15 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 		DryRun:        !opts.ApplyWorktree,
 	}
 
-	// Preview tar entries and .env pocket keys cleanly (used for dry-run AND validation)
+	// Preview tar entries, detect overlapping uncommitted edits, and inspect .env pocket cleanly
 	if len(env.WorktreeTarGz) > 0 {
-		added, changed, pErr := previewSafeTarGz(safeTarget, env.WorktreeTarGz)
+		added, changed, conflictFiles, pErr := previewTarGzAndDetectConflicts(safeTarget, env.WorktreeTarGz, isNewRepo)
 		if pErr != nil {
 			return nil, pErr
 		}
 		res.PreviewAdded = added
 		res.PreviewChanged = changed
+		res.ConflictFiles = conflictFiles
 	}
 	var decodedEnvPocket map[string]string
 	if env.EnvPocketArmored != "" {
@@ -517,6 +535,24 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 
 	// T2-A: Dry-run mode — never write files to disk until --apply is explicitly requested!
 	if !opts.ApplyWorktree {
+		if len(res.ConflictFiles) > 0 {
+			res.HasConflict = true
+			res.ConflictDetail = fmt.Sprintf("Worktree conflict on %d locally edited file(s) (%s); local changes preserved (use --conflict keep-both or --apply --force).", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
+			return res, nil
+		}
+		if !isNewRepo && env.Manifest.BaseHeadSHA != "" {
+			if headOut, hErr := pkgGit.SafeReadOnly(safeTarget, "rev-parse", "HEAD").Output(); hErr == nil {
+				localHead := strings.TrimSpace(string(headOut))
+				if localHead != "" && localHead != env.Manifest.BaseHeadSHA {
+					isFF := pkgGit.SafeReadOnly(safeTarget, "merge-base", "--is-ancestor", localHead, env.Manifest.BaseHeadSHA).Run() == nil
+					if !isFF {
+						res.HasConflict = true
+						res.ConflictDetail = fmt.Sprintf("Base revision %s is not a fast-forward over local HEAD %s (diverged branch history).", shortSHA(env.Manifest.BaseHeadSHA), shortSHA(localHead))
+						return res, nil
+					}
+				}
+			}
+		}
 		if !isNewRepo && env.Manifest.HasBundle && len(env.BundleBytes) > 0 {
 			if stOut, sErr := pkgGit.SafeReadOnly(safeTarget, "status", "--porcelain").Output(); sErr == nil && strings.TrimSpace(string(stOut)) != "" {
 				res.ConflictDetail = "Target repository has uncommitted local changes (re-run with --apply --force to checkpoint and apply)."
@@ -617,13 +653,40 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 		}
 	}
 
-	// Restore working-tree delta ONLY when no conflict occurred
+	// Restore working-tree delta cleanly without silent Last-Write-Wins clobbering
 	if len(env.WorktreeTarGz) > 0 && !res.HasConflict {
-		count, uErr := unpackSafeTarGz(safeTarget, env.WorktreeTarGz)
-		if uErr != nil {
-			return nil, uErr
+		strategy := strings.ToLower(strings.TrimSpace(opts.ConflictStrategy))
+		if len(res.ConflictFiles) > 0 && strategy == models.ShelfConflictAbortSafe {
+			res.HasConflict = true
+			res.ConflictDetail = fmt.Sprintf("Aborted worktree unpack cleanly: %d locally edited file(s) collide (%s); local edits & .env preserved untouched.", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
+		} else if len(res.ConflictFiles) > 0 && strategy == models.ShelfConflictKeepBoth {
+			snapShort := safeProfileFilenameSlug(env.Manifest.SnapshotID)
+			if len(snapShort) > 8 {
+				snapShort = snapShort[:8]
+			}
+			if snapShort == "" {
+				snapShort = "incoming"
+			}
+			conflictOutRoot := filepath.Join(safeTarget, ".gitmultiverse", "conflicts", snapShort)
+			conflictSet := make(map[string]bool, len(res.ConflictFiles))
+			for _, cf := range res.ConflictFiles {
+				conflictSet[cf] = true
+			}
+			count, uErr := unpackSafeTarGzWithConflictFilter(safeTarget, env.WorktreeTarGz, conflictSet, conflictOutRoot)
+			if uErr != nil {
+				return nil, uErr
+			}
+			res.FilesRestored = count
+			res.HasConflict = true
+			res.SavedConflictDir = conflictOutRoot
+			res.ConflictDetail = fmt.Sprintf("Preserved %d locally edited file(s) and wrote incoming versions cleanly to %s.", len(res.ConflictFiles), conflictOutRoot)
+		} else {
+			count, uErr := unpackSafeTarGz(safeTarget, env.WorktreeTarGz)
+			if uErr != nil {
+				return nil, uErr
+			}
+			res.FilesRestored = count
 		}
-		res.FilesRestored = count
 	}
 
 	// T2-D: NEVER unpack .env pocket when a merge/divergence conflict occurred!
@@ -737,44 +800,102 @@ func packRegularFilesTarGz(rootDir string, relPaths []string) ([]byte, int, erro
 	return buf.Bytes(), packed, nil
 }
 
-func previewSafeTarGz(targetRoot string, tarGz []byte) (added []string, changed []string, err error) {
+func shortSHA(s string) string {
+	t := strings.TrimSpace(s)
+	if len(t) > 8 {
+		return t[:8]
+	}
+	return t
+}
+
+func collectLocalDirtyRelPaths(repoRoot string) map[string]bool {
+	out := make(map[string]bool)
+	stOut, err := pkgGit.SafeReadOnly(repoRoot, "status", "--porcelain", "-z", "--untracked-files=all").Output()
+	if err != nil {
+		return out
+	}
+	for _, rec := range strings.Split(string(stOut), "\x00") {
+		if len(rec) <= 3 {
+			continue
+		}
+		slash := filepath.ToSlash(strings.TrimSpace(rec[3:]))
+		if slash != "" {
+			out[slash] = true
+		}
+	}
+	return out
+}
+
+func previewTarGzAndDetectConflicts(targetRoot string, tarGz []byte, isNewRepo bool) (added []string, changed []string, conflictFiles []string, err error) {
 	gr, err := gzip.NewReader(bytes.NewReader(tarGz))
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid worktree delta gzip: %w", err)
+		return nil, nil, nil, fmt.Errorf("invalid worktree delta gzip: %w", err)
 	}
 	defer func() { _ = gr.Close() }()
+
+	var dirtySet map[string]bool
+	if !isNewRepo {
+		dirtySet = collectLocalDirtyRelPaths(targetRoot)
+	}
+
 	tr := tar.NewReader(gr)
+	var totalInspected int64
 	for {
 		hdr, nErr := tr.Next()
 		if nErr == io.EOF {
 			break
 		}
 		if nErr != nil {
-			return nil, nil, nErr
+			return nil, nil, nil, nErr
 		}
 		safeRel, vErr := ValidateUntrustedArchivePath(hdr.Name)
 		if vErr != nil {
-			return nil, nil, vErr
+			return nil, nil, nil, vErr
 		}
 		if hdr.Typeflag == tar.TypeDir {
 			continue
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			return nil, nil, fmt.Errorf("refusing non-regular tar entry (%v) for %q", hdr.Typeflag, hdr.Name)
+			return nil, nil, nil, fmt.Errorf("refusing non-regular tar entry (%v) for %q", hdr.Typeflag, hdr.Name)
 		}
+		if hdr.Size < 0 || hdr.Size > maxShelfPayloadBytes {
+			return nil, nil, nil, fmt.Errorf("tar entry %q exceeds file limit", safeRel)
+		}
+		totalInspected += hdr.Size
+		if totalInspected > maxCompressedArchiveCap {
+			return nil, nil, nil, errors.New("tar payload exceeds inspection cap")
+		}
+		incData, rErr := io.ReadAll(io.LimitReader(tr, hdr.Size+1))
+		if rErr != nil {
+			return nil, nil, nil, rErr
+		}
+		incSum := sha256.Sum256(incData)
+		incHex := hex.EncodeToString(incSum[:])
+
 		dest := filepath.Join(targetRoot, filepath.FromSlash(safeRel))
 		if _, sErr := os.Lstat(dest); sErr == nil {
 			changed = append(changed, safeRel)
+			if !isNewRepo && dirtySet[safeRel] {
+				locHex, ok := computeLocalFileSHA256Hex(dest)
+				if !ok || locHex != incHex {
+					conflictFiles = append(conflictFiles, safeRel)
+				}
+			}
 		} else {
 			added = append(added, safeRel)
 		}
 	}
 	sort.Strings(added)
 	sort.Strings(changed)
-	return added, changed, nil
+	sort.Strings(conflictFiles)
+	return added, changed, conflictFiles, nil
 }
 
 func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
+	return unpackSafeTarGzWithConflictFilter(targetRoot, tarGz, nil, "")
+}
+
+func unpackSafeTarGzWithConflictFilter(targetRoot string, tarGz []byte, conflictRelSet map[string]bool, conflictOutRoot string) (int, error) {
 	gr, err := gzip.NewReader(bytes.NewReader(tarGz))
 	if err != nil {
 		return 0, fmt.Errorf("invalid worktree delta gzip: %w", err)
@@ -809,8 +930,13 @@ func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
 		if totalWritten > maxCompressedArchiveCap {
 			return restored, errors.New("tar payload exceeds decompression cap")
 		}
-		dest := filepath.Join(targetRoot, filepath.FromSlash(safeRel))
-		if err := ensureSafeAncestorsInsideRoot(targetRoot, dest); err != nil {
+		destRoot := targetRoot
+		isConflictSidecar := conflictRelSet != nil && conflictRelSet[safeRel] && conflictOutRoot != ""
+		if isConflictSidecar {
+			destRoot = conflictOutRoot
+		}
+		dest := filepath.Join(destRoot, filepath.FromSlash(safeRel))
+		if err := ensureSafeAncestorsInsideRoot(destRoot, dest); err != nil {
 			return restored, err
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
@@ -833,7 +959,9 @@ func unpackSafeTarGz(targetRoot string, tarGz []byte) (int, error) {
 		if err := writePrivateFileAtomicWithMode(dest, data, perm); err != nil {
 			return restored, err
 		}
-		restored++
+		if !isConflictSidecar {
+			restored++
+		}
 	}
 	return restored, nil
 }

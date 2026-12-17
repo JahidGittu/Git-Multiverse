@@ -3287,6 +3287,68 @@ func (a *App) RevokeVaultAccessLease(workspaceSlug, leaseID string) error {
 	return services.RevokeVaultAccessLease(ctx, a.db, user.ID, workspaceSlug, lID)
 }
 
+func (a *App) GetWorkspaceSyncPolicy(workspaceSlug string) (*services.WorkspaceSyncPolicySummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.GetWorkspaceSyncPolicy(ctx, a.db, user.ID, workspaceSlug)
+}
+
+func (a *App) UpsertWorkspaceSyncPolicy(workspaceSlug string, input services.UpsertWorkspaceSyncRouteInput) (*services.WorkspaceSyncPolicySummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.UpsertWorkspaceSyncPolicy(ctx, a.db, user.ID, workspaceSlug, input)
+}
+
+func (a *App) RefreshWorkspaceTrust(workspaceSlug, repoDir string) (*services.WorkspaceTrustRefreshResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.RefreshWorkspaceTrustBeforeSync(ctx, a.db, user.ID, workspaceSlug, repoDir)
+}
+
+func (a *App) ListSyncTransferSessions(workspaceSlug, repoDir string) ([]models.SyncTransferSession, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ListSyncTransferSessions(ctx, a.db, user.ID, workspaceSlug, repoDir, 25)
+}
+
+func (a *App) PullGitHubVaultSnapshotWithStrategy(accountName, snapshotPath, targetDir, passphrase string, applyWorktree, force bool, conflictStrategy string) (*services.ShelfImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.PullGitHubVaultSnapshot(ctx, a.db, user.ID, accountName, snapshotPath, targetDir, passphrase, services.ShelfImportOptions{
+		ApplyWorktree:    applyWorktree,
+		Force:            force,
+		ConflictStrategy: conflictStrategy,
+	})
+}
+
+func (a *App) ImportRepoShelfBundleWithStrategy(bundlePath, targetDir, passphrase string, applyWorktree, force bool, conflictStrategy string) (*services.ShelfImportResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ImportRepoShelfBundleWithOptions(ctx, a.db, user.ID, bundlePath, targetDir, passphrase, services.ShelfImportOptions{
+		ApplyWorktree:    applyWorktree,
+		Force:            force,
+		ConflictStrategy: conflictStrategy,
+	})
+}
+
 // --- Helpers ---
 
 func appCliAvailable() bool {

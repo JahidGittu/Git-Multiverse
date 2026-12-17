@@ -654,9 +654,15 @@ func IsExperimentalLANEnabled() bool {
 //   - "auto"     -> P1 Direct LAN (only if GITM_EXPERIMENTAL_LAN=1) -> P2 ProRelay (if configured) -> P3 Sync Folder
 //   - "folder"   -> P3 Sync Folder directly
 func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig, targetPeerAddr string) (*SmartSyncResult, error) {
-	ctxRes, authErr := AuthorizeSyncWithContext(ctx, opts.DB, opts.UserID, cfg, opts.RepoDir, targetPeerAddr, opts.AllowOneOffUnwatched)
+	syncDec, authErr := EvaluateWorkspaceSyncDecision(ctx, opts.DB, opts.UserID, cfg, opts.RepoDir, targetPeerAddr, opts.IncludeEnv, opts.AllowOneOffUnwatched)
 	if authErr != nil {
 		return nil, authErr
+	}
+	ctxRes := syncDec.Context
+	var wsIDPtr *uuid.UUID
+	if ctxRes != nil && ctxRes.Workspace != nil {
+		id := ctxRes.Workspace.ID
+		wsIDPtr = &id
 	}
 	if (cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") && !IsExperimentalLANEnabled() {
 		return nil, errors.New("direct LAN sync is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in, or use GitHub Private Vault / Sync Folder / 'gitm shelf export')")
@@ -665,10 +671,19 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 	var ghCred *githubSyncAccountCreds
 	var ghErr error
 	ghAttempted := false
-	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+	allowGitHubRoute := syncDec.AllowRoute(models.SyncRouteGitHubVault)
+	if (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub) && allowGitHubRoute {
 		ghAttempted = true
 		if c, cErr := resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount); cErr == nil {
-			if ctxRes != nil && ctxRes.Workspace != nil && strings.EqualFold(ctxRes.Workspace.SyncPolicyHint, models.WorkspaceSyncIsolated) {
+			if ctxRes != nil && ctxRes.Workspace != nil && !syncDec.IsGitHubAccountAllowed(c.Account.Name, c.Username) {
+				allowErr := fmt.Errorf("sync refused by workspace %q allowlist: GitHub account %q is not permitted", ctxRes.Workspace.Name, c.Account.Name)
+				if cfg.Policy == RoutingPolicyGitHub {
+					return nil, allowErr
+				}
+				ghErr = allowErr
+				c = nil
+			}
+			if c != nil && ctxRes != nil && ctxRes.Workspace != nil && strings.EqualFold(ctxRes.Workspace.SyncPolicyHint, models.WorkspaceSyncIsolated) {
 				expectedAcct := strings.TrimSpace(ctxRes.AccountName)
 				if expectedAcct == "" {
 					expectedAcct = strings.TrimSpace(ctxRes.Workspace.DefaultAccountName)
@@ -713,7 +728,11 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 	for _, p := range peers {
 		addRecip(p.AgeRecipient)
 	}
-	if cfg.Policy != RoutingPolicyLANOnly {
+	if syncDec.EnforceWorkspaceDevices {
+		for _, k := range syncDec.WorkspaceRecipientSpecs {
+			addRecip(k)
+		}
+	} else if cfg.Policy != RoutingPolicyLANOnly {
 		for _, k := range CollectTrustedDeviceAgeRecipients() {
 			addRecip(k)
 		}
@@ -725,8 +744,23 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		return nil, err
 	}
 
+	recordTransfer := func(route, detail, status, errMsg string) {
+		if opts.DB == nil {
+			return
+		}
+		tx := StartSyncTransferSession(ctx, opts.DB, wsIDPtr, opts.RepoDir, *manifest, models.TransferDirOutbound, route, detail, cipherBytes)
+		if tx != nil {
+			confirmed := int64(len(cipherBytes))
+			if status != models.TransferStatusCompleted {
+				confirmed = 0
+			}
+			AdvanceSyncTransferSession(ctx, opts.DB, tx, confirmed, status, errMsg)
+		}
+	}
+
 	// P1: Try Direct Same-LAN Peer (strict 1.5s dial budget; gated behind GITM_EXPERIMENTAL_LAN=1)
-	if IsExperimentalLANEnabled() && (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") {
+	if IsExperimentalLANEnabled() && syncDec.AllowRoute(models.SyncRouteLANDirect) &&
+		(cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") {
 		addrCandidates := []string{}
 		if strings.TrimSpace(targetPeerAddr) != "" {
 			addrCandidates = append(addrCandidates, strings.TrimSpace(targetPeerAddr))
@@ -739,29 +773,38 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}
 		for _, addr := range addrCandidates {
 			if err := sendShelfOverLAN(ctx, addr, peers, *manifest, cipherBytes); err == nil {
+				detail := fmt.Sprintf("Delivered directly over LAN to %s (%.1f KB)", addr, float64(len(cipherBytes))/1024)
+				recordTransfer(models.SyncRouteLANDirect, addr, models.TransferStatusCompleted, "")
 				return &SmartSyncResult{
 					RouteUsed: "lan-direct",
 					Manifest:  *manifest,
-					Detail:    fmt.Sprintf("Delivered directly over LAN to %s (%.1f KB)", addr, float64(len(cipherBytes))/1024),
+					Detail:    detail,
 				}, nil
 			}
 		}
 		if cfg.Policy == RoutingPolicyLANOnly {
+			recordTransfer(models.SyncRouteLANDirect, targetPeerAddr, models.TransferStatusBlocked, "strict NDA policy (lan-only): no paired LAN peer reachable")
 			return nil, errors.New("strict NDA policy (lan-only): no paired LAN peer reachable; zero cloud/folder fallback allowed")
 		}
 	}
 
 	// P2: Zero-Server Private GitHub Vault (encrypted PQ .gmshelf inside user's private gitmultiverse-sync-vault)
-	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+	if (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub) && allowGitHubRoute {
 		if ghCred == nil && !ghAttempted && opts.DB != nil {
 			ghCred, ghErr = resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount)
+			if ghCred != nil && ctxRes != nil && ctxRes.Workspace != nil && !syncDec.IsGitHubAccountAllowed(ghCred.Account.Name, ghCred.Username) {
+				ghErr = fmt.Errorf("sync refused by workspace %q allowlist: GitHub account %q is not permitted", ctxRes.Workspace.Name, ghCred.Account.Name)
+				ghCred = nil
+			}
 		}
 		if ghCred != nil {
 			if pErr := newGitHubVaultClient().PushEncryptedSnapshot(ctx, ghCred.Username, ghCred.Token, *manifest, cipherBytes); pErr == nil {
+				detail := fmt.Sprintf("Synced encrypted snapshot -> github.com/%s/%s (%.1f KB)", ghCred.Username, GitHubVaultRepoName, float64(len(cipherBytes))/1024)
+				recordTransfer(models.SyncRouteGitHubVault, ghCred.Username+"/"+GitHubVaultRepoName, models.TransferStatusCompleted, "")
 				return &SmartSyncResult{
 					RouteUsed: "github-vault",
 					Manifest:  *manifest,
-					Detail:    fmt.Sprintf("Synced encrypted snapshot -> github.com/%s/%s (%.1f KB)", ghCred.Username, GitHubVaultRepoName, float64(len(cipherBytes))/1024),
+					Detail:    detail,
 				}, nil
 			} else {
 				ghErr = pErr
@@ -769,16 +812,19 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 		}
 		if cfg.Policy == RoutingPolicyGitHub {
 			if ghErr != nil {
+				recordTransfer(models.SyncRouteGitHubVault, "", models.TransferStatusBlocked, ghErr.Error())
 				return nil, ghErr
 			}
 			return nil, errors.New("no authenticated GitHub account token found for private vault sync")
 		}
 	}
 
-	// P3: Optional Pro Cloud Relay (ONLY when registered & non-NDA)
-	if cfg.Policy == RoutingPolicyAuto {
+	// P3: Optional Pro Cloud Relay (ONLY when registered & workspace route allows pro-relay)
+	if cfg.Policy == RoutingPolicyAuto && syncDec.AllowRoute(models.SyncRouteProRelay) &&
+		(syncDec.RouteRecord != nil || ctxRes == nil || ctxRes.Workspace == nil) {
 		if relay := activeProRelay(); relay != nil && relay.IsConfigured() {
 			if err := relay.PushSnapshot(ctx, *manifest, cipherBytes); err == nil {
+				recordTransfer(models.SyncRouteProRelay, "pro-relay", models.TransferStatusCompleted, "")
 				return &SmartSyncResult{
 					RouteUsed: "pro-relay",
 					Manifest:  *manifest,
@@ -790,10 +836,20 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 
 	// P4: Mapped Local Sync Folder (OneDrive / Google Drive / Dropbox / Syncthing)
 	if cfg.SyncFolder != "" && (cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyFolder) {
+		if !syncDec.IsSyncFolderAllowed(cfg.SyncFolder) {
+			folderErr := fmt.Errorf("sync refused by workspace policy: sync-folder %q is outside workspace destination allowlist", cfg.SyncFolder)
+			recordTransfer(models.SyncRouteSyncFolder, cfg.SyncFolder, models.TransferStatusBlocked, folderErr.Error())
+			if ghErr != nil {
+				return nil, fmt.Errorf("%v; %w", ghErr, folderErr)
+			}
+			return nil, folderErr
+		}
 		dest, sErr := SaveSnapshotToSyncFolder(cfg.SyncFolder, *manifest, cipherBytes)
 		if sErr != nil {
+			recordTransfer(models.SyncRouteSyncFolder, cfg.SyncFolder, models.TransferStatusAborted, sErr.Error())
 			return nil, sErr
 		}
+		recordTransfer(models.SyncRouteSyncFolder, dest, models.TransferStatusCompleted, "")
 		return &SmartSyncResult{
 			RouteUsed: "sync-folder",
 			Manifest:  *manifest,

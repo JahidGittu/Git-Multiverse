@@ -76,6 +76,9 @@ import type {
   VaultAccessRequest,
   VaultAccessLease,
   VaultGovernanceSnapshot,
+  WorkspaceSyncPolicySummary,
+  WorkspaceTrustRefreshResult,
+  SyncTransferSession,
 } from './types';
 
 declare global {
@@ -1742,6 +1745,36 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         accessLeases: [],
         offboardingAdvisory: 'Access revoked for future versions. Plaintext copies already downloaded must be rotated upstream.',
       } satisfies VaultGovernanceSnapshot as T;
+    case 'GetWorkspaceSyncPolicy':
+    case 'UpsertWorkspaceSyncPolicy':
+      return {
+        workspaceId: 'ws-work',
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        workspaceKind: 'client',
+        syncPolicyHint: 'isolated',
+        allowedDestinations: ['lan-direct', 'github-vault'],
+        allowedGitHubAccounts: ['work'],
+        allowedSyncFolders: [],
+        allowProRelay: false,
+        allowEnvInHandoff: false,
+        requireFreshManifest: false,
+        policyVersion: 1,
+        isCustomPolicy: false,
+      } satisfies WorkspaceSyncPolicySummary as T;
+    case 'RefreshWorkspaceTrust':
+      return {
+        workspaceId: 'ws-work',
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        membershipActive: true,
+        hasManifest: true,
+        manifestValid: true,
+        manifestSequence: 1,
+        trustedDeviceCount: 2,
+        revokedDeviceCount: 0,
+        refreshedAt: new Date().toISOString(),
+      } satisfies WorkspaceTrustRefreshResult as T;
+    case 'ListSyncTransferSessions':
+      return [] satisfies SyncTransferSession[] as T;
     default:
       return undefined as T;
   }
@@ -2075,6 +2108,23 @@ export const pullGitHubVaultSnapshot = (
   applyWorktree = true,
   force = false
 ) => callGo<ShelfImportResult>('PullGitHubVaultSnapshot', accountName, snapshotPath, targetDir, passphrase, applyWorktree, force);
+export const pullGitHubVaultSnapshotWithStrategy = (
+  accountName: string,
+  snapshotPath: string,
+  targetDir: string,
+  passphrase = '',
+  applyWorktree = true,
+  force = false,
+  conflictStrategy = ''
+) => callGo<ShelfImportResult>('PullGitHubVaultSnapshotWithStrategy', accountName, snapshotPath, targetDir, passphrase, applyWorktree, force, conflictStrategy);
+export const importRepoShelfBundleWithStrategy = (
+  bundlePath: string,
+  targetDir: string,
+  passphrase = '',
+  applyWorktree = true,
+  force = false,
+  conflictStrategy = ''
+) => callGo<ShelfImportResult>('ImportRepoShelfBundleWithStrategy', bundlePath, targetDir, passphrase, applyWorktree, force, conflictStrategy);
 export const autoSyncAllDevices = (force = false) =>
   callGo<AutoSyncRunSummary>('AutoSyncAllDevices', force);
 
@@ -2226,3 +2276,24 @@ export const issueSignedWorkspaceManifest = (
 
 export const verifyWorkspaceManifest = (repoOrFilePath: string) =>
   callGo<SignedWorkspaceManifest>('VerifyWorkspaceManifest', repoOrFilePath);
+
+export const getWorkspaceSyncPolicy = (workspaceSlug: string) =>
+  callGo<WorkspaceSyncPolicySummary>('GetWorkspaceSyncPolicy', workspaceSlug);
+
+export const upsertWorkspaceSyncPolicy = (
+  workspaceSlug: string,
+  input: {
+    allowedDestinations: string[];
+    allowedGitHubAccounts: string[];
+    allowedSyncFolders: string[];
+    allowProRelay: boolean;
+    allowEnvInHandoff: boolean;
+    requireFreshManifest: boolean;
+  },
+) => callGo<WorkspaceSyncPolicySummary>('UpsertWorkspaceSyncPolicy', workspaceSlug, input);
+
+export const refreshWorkspaceTrust = (workspaceSlug: string, repoDir = '') =>
+  callGo<WorkspaceTrustRefreshResult>('RefreshWorkspaceTrust', workspaceSlug, repoDir);
+
+export const listSyncTransferSessions = (workspaceSlug = '', repoDir = '') =>
+  asList(callGo<SyncTransferSession[]>('ListSyncTransferSessions', workspaceSlug, repoDir));
