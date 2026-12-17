@@ -34,7 +34,7 @@ Quick Daily Workflow:
   gitm push                 Pre-checked push with live 403 rescue
   gitm sync                 Safe pull --rebase --autostash
   gitm undo                 Friendly Ctrl+Z for unpushed mistakes
-  gitm env                  Encrypt .env vault, run in RAM, or share safely
+  gitm env                  Encrypt .env vault, inject child env, or share
   gitm checkpoint           Save/restore pre-AI snapshots outside branches
   gitm shelf                Export/import .gmshelf & pair LAN devices
   gitm rescue               Diagnose & auto-fix 403 push errors

@@ -12,7 +12,9 @@ import (
 	"github.com/JahidGittu/Git-Multiverse/internal/repository"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"gorm.io/gorm"
 )
 
 const agentGuideSnippet = `# GitMultiverse Agent Safety Rules
@@ -78,23 +80,28 @@ var agentInitCmd = &cobra.Command{
 
 var agentSignalCmd = &cobra.Command{
 	Use:   "signal",
-	Short: "Emit structured repository identity, pre-commit safety, and masked .env signals",
+	Short: "Emit read-only JSON identity, pre-commit safety, checkpoint, and masked .env signals",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, ok := pkgGit.ResolveGitWorktreeRoot(".")
 		if !ok {
 			return fmt.Errorf("not inside a valid Git repository (.git required)")
 		}
 		cfg := config.NewConfig()
-		db, err := config.InitializeDB(cfg)
-		if err != nil {
-			return err
-		}
 		ctx := context.Background()
-		user, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
-		if err != nil {
-			return err
+		var (
+			db     *gorm.DB
+			userID uuid.UUID
+		)
+		if openedDB, dbErr := config.OpenDBReadOnlyIfExists(cfg); dbErr == nil && openedDB != nil {
+			if sqlDB, sErr := openedDB.DB(); sErr == nil && sqlDB != nil {
+				defer func() { _ = sqlDB.Close() }()
+			}
+			if user, uErr := repository.NewUserRepository(openedDB).FindGuest(ctx); uErr == nil && user != nil {
+				db = openedDB
+				userID = user.ID
+			}
 		}
-		insp, err := services.InspectRepoConfig(db, ctx, user.ID, root)
+		insp, err := services.InspectRepoConfig(db, ctx, userID, root)
 		if err != nil {
 			return err
 		}

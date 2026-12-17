@@ -1,10 +1,12 @@
 # GitMultiverse Architecture Specification v1.0
 
-**Status:** Review Draft — proposed baseline for the v3.0 architecture  
-**Product principle:** Powerful under the hood. Simple on the surface.  
+**Status:** v3.0.0 Local-First Baseline (Stages 0–5 & 7 Verified locally; **Stage 6 Hosted Control Plane remains PLANNED**)
+
+**Product principle:** Powerful under the hood. Simple on the surface.
+
 **Scope:** Local-first developer identity, independent workspaces, collaboration, repository routing, secret protection, and secure work handoff.
 
-> This document defines intended architecture and invariants. It does not claim that the v3.0 workspace, authorization, manifest, or hosted-control-plane features are already implemented. Existing v2.x code is described separately from target architecture.
+> **Implementation boundary:** Local-first foundations defined in Stages 0–5 & Stage 7 (`ContextResolver`, local/organization workspaces, role bindings, metadata-bound Vault v3 & temporary leases, allowlisted multi-device sync governance, and productivity additions) are implemented and verified in `v3.0.0` alongside [`ADR_AND_RELEASE_GATE.md`](./ADR_AND_RELEASE_GATE.md). **Stage 6 (`Hosted Control Plane`)**—hosted dashboard, server-side authorization, realtime approvals/revocation relay, SSO/SAML, billing, and enterprise controls—remains **PLANNED** and is **not** implemented in `v3.0.0`.
 
 ---
 
@@ -398,37 +400,37 @@ Do not mark manual/provider/device tests as complete unless evidence exists.
 
 ## 14. Delivery roadmap
 
-### Stage 0 — v2.x release hardening
+### Stage 0 — v2.x release hardening `[VERIFIED in v2.6.x / v3.0.0]`
 
 Verify current features against the exact release commit. Correct public claims, make vault protection mode visible, extend metadata-tamper regression coverage, and complete live tests that cannot be simulated locally.
 
-### Stage 1 — local workspace foundation
+### Stage 1 — local workspace foundation `[VERIFIED in v3.0.0 Local-First · ADR-006]`
 
 Personal workspace, device-local repository bindings, multi-account identity routing, deterministic context resolution, fail-closed sensitive actions, and per-repository sync settings.
 
-### Stage 2 — multi-workspace collaboration
+### Stage 2 — multi-workspace collaboration `[VERIFIED in v3.0.0 Local-First · ADR-001]`
 
-Organization workspaces, workspace membership lifecycle, teams, role bindings, project grants, invitations, and guest collaboration. Begin with a Git-native signed manifest MVP.
+Organization workspaces, workspace membership lifecycle, teams, role bindings, project grants, invitations, and guest collaboration using the Git-native signed manifest MVP.
 
-### Stage 3 — authorization and governance
+### Stage 3 — authorization and governance `[VERIFIED in v3.0.0 Local-First · ADR-007]`
 
 Central policy evaluation, multi-signer/recovery design, device enrollment/revocation, signed manifest freshness, audit events, and cross-tenant security testing.
 
-### Stage 4 — team vault and controlled access
+### Stage 4 — team vault and controlled access `[VERIFIED in v3.0.0 Local-First · ADR-008]`
 
-Vault metadata, device recipient enrollment, temporary access leases, approval, rotation workflows, and explicit offboarding limitations.
+Vault metadata (`GITM-VAULT-VER=3`), device recipient enrollment, temporary access leases, approval, rotation workflows, and explicit offboarding limitations.
 
-### Stage 5 — safe multi-device handoff
+### Stage 5 — safe multi-device handoff `[VERIFIED in v3.0.0 Local-First · ADR-009]`
 
-Per-workspace sync routes, destination allowlists, conflict-safe snapshots, resumable transfer, LAN/approved relay, and policy refresh.
+Per-workspace sync routes, destination allowlists, conflict-safe snapshots, resumable transfer, opt-in LAN/GitHub private relay, and offline trust refresh.
 
-### Stage 6 — hosted control plane
+### Stage 6 — hosted control plane `[PLANNED — Not in v3.0.0]`
 
 Only when validated demand justifies it: hosted workspace dashboard, realtime approvals, server-side authorization, encrypted relay, billing, and enterprise controls.
 
-### Stage 7 — productivity additions
+### Stage 7 — productivity additions `[VERIFIED in v3.0.0 Local-First · ADR-010]`
 
-Activity insights, workspace cleaner, project health, integrations, and automation. These remain supporting capabilities, not the product's security core.
+Redacted activity insights, workspace cleaner, project health, integrations, and automation. These remain supporting capabilities, not the product's security core.
 
 ## 15. ADR governance
 

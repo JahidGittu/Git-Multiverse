@@ -36,7 +36,7 @@ gitm env run -- npm run dev
 gitm checkpoint save "before agent refactor"
 gitm checkpoint restore
 
-# 5. Zero-command multi-device sync (LAN P2P first -> your private gitmultiverse-sync-vault on GitHub)
+# 5. Explicitly allowed multi-device sync (Sync Folder / private GitHub vault; LAN P2P opt-in via GITM_EXPERIMENTAL_LAN=1)
 gitm shelf policy auto --include-env --auto-commit
 gitm shelf sync
 gitm shelf pull fintech-api --apply
@@ -49,12 +49,25 @@ gitm shelf pull fintech-api --apply
 | Capability | GitMultiverse (`gitm`) | Manual `includeIf` | `dotenvx` | `gh` CLI | `git stash` |
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | **Wrong-account / identity-collision prevention** | Native browser sign-in, per-folder `user.name/email`, `!gitm credential` isolation, `IdentitiesOnly` SSH, diagnostics and recovery for authentication failures | Manual `.gitconfig` + `~/.ssh/config` edits | No | GitHub-only auth | No |
-| **`.env` vault + disk-free file execution** | Age hybrid recipient slots when every recipient is hybrid; whole-file HMAC (`GITM-VAULT-VER=2`); explicit legacy SSH compatibility, which makes a mixed vault non-PQ-only | No | Yes (`secp256k1`) | No | No |
+| **`.env` vault + child-env execution** | Age hybrid recipient slots when every recipient is hybrid; whole-file MAC (`GITM-VAULT-VER=2`, plus local workspace-bound `V3`); explicit legacy SSH compatibility (mixed vaults are non-PQ-only); `env run` avoids writing plaintext `.env` to disk | No | Yes (`secp256k1`) | No | No |
 | **Pre-AI non-destructive checkpoints** | Per-worktree hidden `refs/gitm-checkpoints/<wt>/`, selective path restore, auto undo backup, never indexes `.env` | No | No | No | Pollutes stash stack / drops untracked |
 | **Fail-closed commit & push guards** | Blocks `.env`, PEM keys, API tokens, `>95 MB` blobs across push range, and merge conflict markers (`exit 3`) | Manual hooks | Pre-commit only | Server-side GH013 | No |
 | **Encrypted offline laptop handoff** | `.gmshelf` bundle (unpushed commits + untracked files + optional `.env` pocket), masked `-p` prompt, dry-run default | No | No | Requires push | Local only |
 
-**Security claim boundaries:** GitMultiverse helps prevent wrong-account and identity collisions, but cannot guarantee that every HTTP `403` is eliminated; provider permissions, SSO, token scopes, branch protection, and provider policy remain authoritative. A vault is PQ-only only when every usable recipient path is hybrid/PQ. Any non-hybrid recipient path (for example, classical SSH or standard age) makes the vault non-PQ-only: mixed when combined with hybrid recipients, otherwise non-PQ-only.
+### Feature Status (`v3.0.0`)
+
+| Status | Capabilities | Notes / Source |
+| :--- | :--- | :--- |
+| **IMPLEMENTED (`v3.0.0` Local-First)** | Multi-account identity routing (`use`, `init`, `auth login`, `rescue`), `.env.gitm` (`V2` & workspace-bound `V3`), `env run` (child-env injection without disk `.env`), `gitm checkpoint`, `gitm agent init/signal`, local isolated Workspaces, team/project role bindings, Git-native signed manifests, allowlisted `.gmshelf` / private GitHub vault sync (`Stages 1–5`), redacted insights & cleaner (`Stage 7`) | Verified via [docs/ADR_AND_RELEASE_GATE.md](docs/ADR_AND_RELEASE_GATE.md) |
+| **EXPERIMENTAL (Opt-In)** | Direct LAN P2P sync (`GITM_EXPERIMENTAL_LAN=1`), `PATH` wrapper (`git-interceptor` via `gitm install`) | Disabled by default until broader field testing finishes |
+| **PLANNED (`Not in v3.0.0`)** | **Stage 6 (`Hosted Control Plane`)** & Commercial Extensions: centralized server-side policy enforcement, realtime approvals/revocation relay, org compliance dashboards, SSO/SAML/OIDC, plus future optional MCP bridge | See [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md) & [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) |
+
+### Security Claim Boundaries
+
+- **Identity & HTTP `403` routing:** Helps prevent wrong-account and identity collisions locally, but cannot guarantee every HTTP `403` is eliminated; provider permissions, SSO, token scopes, branch protection, and provider policy remain authoritative.
+- **Local guardrails vs. OS owner boundary:** Local Git config, client hooks, and Desktop UI controls are strong safety belts, not an unbypassable security boundary against an unsandboxed process running as the same local machine owner.
+- **`.env` execution & recipients:** `gitm env run` avoids writing a plaintext `.env` file to disk by default, while the launched child process receives and can read injected variables. A vault is PQ-only only when every usable recipient path is hybrid/PQ; any classical SSH or standard age path makes it non-PQ-only.
+- **Cryptographic revocation limit:** Removing or revoking a recipient blocks future envelope wrapping and new versions; it cannot remotely erase plaintext secrets previously decrypted or copied onto an unmanaged device. Rotate upstream credentials after offboarding.
 
 ---
 
@@ -137,7 +150,7 @@ gitm fix --apply                                     # Fix wrong-email unpushed 
 # Encrypted .env vault & sharing (age-hybrid by default)
 gitm env lock .env --to github:teammate              # Diff-readable .env.gitm (preserves existing teammates)
 gitm env unlock .env.gitm                            # Byte-identical local .env restore
-gitm env run -- npm run dev                          # Run app without storing plaintext .env files on disk
+gitm env run -- npm run dev                          # Inject secrets into child env (avoids plaintext .env on disk)
 gitm env seal secrets.tfvars --to github:teammate    # Opaque whole-file encryption for non-dotenv files
 gitm env share .env --loopback                       # Bot-proof 1-time secret link (#fragment key)
 gitm env fetch "<url>" --pin "<sha256/...>"          # Decrypt a share link directly in the CLI

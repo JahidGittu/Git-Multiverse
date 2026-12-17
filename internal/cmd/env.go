@@ -19,13 +19,13 @@ import (
 
 var envCmd = &cobra.Command{
 	Use:   "env",
-	Short: "Encrypt, run in RAM, and share .env files safely",
-	Long: `Manage project .env secrets without plaintext leaks:
+	Short: "Encrypt .env files, inject child process env, and share secrets",
+	Long: `Manage project .env secrets without plaintext disk leaks:
   gitm env                 Inspect .env and .env.gitm files (values masked)
   gitm env lock [.env]     Encrypt values into Git-safe .env.gitm + update .gitignore
   gitm env unlock          Decrypt .env.gitm back to local .env
   gitm env rotate          Rotate DEK and re-wrap active recipients
-  gitm env run -- <cmd>    Inject decrypted secrets in RAM (no disk .env needed)
+  gitm env run -- <cmd>    Inject decrypted secrets into child env (avoids disk .env)
   gitm env seal --to ...   Encrypt .env directly to teammate GitHub SSH key
   gitm env open [file]     Decrypt a .env.sealed message using your SSH/vault key
   gitm env share [.env]    Serve a bot-proof 1-time LAN link (key in #fragment)`,
@@ -125,7 +125,7 @@ var envLockCmd = &cobra.Command{
 		if res.GitignoreAdded {
 			fmt.Println("  Updated .gitignore to block plaintext .env while keeping .env.gitm committable.")
 		}
-		fmt.Println("  Run safely in RAM anytime with: gitm env run -- <your command>")
+		fmt.Println("  Run without leaving a plaintext .env file on disk: gitm env run -- <your command>")
 		return nil
 	},
 }
@@ -193,7 +193,7 @@ var envRotateCmd = &cobra.Command{
 
 var envRunCmd = &cobra.Command{
 	Use:   "run -- <command...>",
-	Short: "Inject .env.gitm secrets in child RAM without writing plaintext .env",
+	Short: "Inject .env.gitm secrets into child process env without writing plaintext .env",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		envFile := strings.TrimSpace(envRunFile)

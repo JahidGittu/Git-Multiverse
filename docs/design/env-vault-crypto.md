@@ -1,6 +1,7 @@
-# Environment Vault Cryptography — Current v2.x Behavior and v3 Requirements
+# Environment Vault Cryptography — V2 / Stage 4 V3 Behavior & Boundaries
 
-**Status:** Current-code design note; future workspace-vault items are planned, not implemented.  
+**Status:** Reflects `v3.0.0` local vault formats (`GITM-VAULT-VER=2` default + Stage 4 opt-in `GITM-VAULT-VER=3` workspace-bound vault); **hosted Stage 6 server escrow/revocation relay remains PLANNED, not implemented**.
+
 **Dependency observed in go.mod:** filippo.io/age v1.4.0.
 
 ## 1. Current recipient behavior
@@ -53,11 +54,11 @@ The `GMSV1` envelope:
 
 This is separate from the diff-readable per-value V2 dotenv representation.
 
-## 4. Metadata integrity and future workspace fields
+## 4. Metadata integrity (`V2` vs. Stage 4 `V3`)
 
-The current V2 dotenv MAC authenticates the metadata fields that exist in that format. It does not yet authenticate future fields such as `workspace_id`, `project_id`, `vault_id`, `classification`, `environment_id`, or `policy_version`, because those fields are not currently part of the format.
+The standalone `GITM-VAULT-VER=2` dotenv MAC authenticates the core V2 metadata fields (`version`, wrapped DEK, canonical recipient specs, format header, and encrypted entries). Stage 4 (`LockProjectEnvV3` in `internal/services/vault_governance.go`) adds opt-in workspace-bound **`GITM-VAULT-VER=3`** vaults (`# GITM-META=...`) that cryptographically bind `VaultID`, `WorkspaceID`, `ProjectID`, `Classification`, `SecretVersion`, and `KeyEpoch` alongside enrolled device keys, rejecting version-header downgrades (`V3 -> V2`) fail-closed.
 
-When introducing those fields in a future format:
+When introducing future hosted or outer-envelope fields:
 
 - include them in a versioned authenticated envelope or signed manifest;
 - bind the ciphertext digest and recipient set to the same object/version;

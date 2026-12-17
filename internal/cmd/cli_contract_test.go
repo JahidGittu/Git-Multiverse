@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -492,5 +493,58 @@ func TestModernCLI_AuthStatusLoginAndPushRecoveryDetection(t *testing.T) {
 	}
 	if strings.Contains(outPop, "\x1b[") {
 		t.Fatalf("non-TTY auth status leaked ANSI escapes: %q", outPop)
+	}
+}
+
+func TestCLI_AgentSignalReadOnlyNoSideEffects(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	repo := filepath.Join(home, "agent-repo")
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit(t, repo, home, "init")
+	runGit(t, repo, home, "config", "user.name", "Agent Tester")
+	runGit(t, repo, home, "config", "user.email", "agent@example.dev")
+
+	// Fresh HOME with no DB yet: agent signal must succeed and create zero SQLite files/dirs.
+	out, errOut, code := runCLI(t, bin, repo, home, []string{"NO_COLOR=1"}, "agent", "signal", "--json")
+	if code != 0 {
+		t.Fatalf("expected agent signal exit 0, got %d stderr=%q stdout=%q", code, errOut, out)
+	}
+	var payload struct {
+		RepoPath       string `json:"repoPath"`
+		ActiveAccount  string `json:"activeAccount"`
+		MatchedAccount string `json:"matchedAccount"`
+		Author         string `json:"author"`
+	}
+	if jErr := json.Unmarshal([]byte(out), &payload); jErr != nil {
+		t.Fatalf("invalid agent signal JSON: %v\nraw=%q", jErr, out)
+	}
+	if payload.Author != "Agent Tester <agent@example.dev>" || payload.RepoPath == "" {
+		t.Fatalf("unexpected agent signal payload: %+v", payload)
+	}
+	dbPath := filepath.Join(home, ".config", "gitmultiverse", "gitmultiverse.db")
+	if _, statErr := os.Stat(dbPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected read-only agent signal not to create %s (err=%v)", dbPath, statErr)
+	}
+	if _, dirErr := os.Stat(filepath.Dir(dbPath)); !os.IsNotExist(dirErr) {
+		t.Fatalf("expected read-only agent signal not to create config dir %s (err=%v)", filepath.Dir(dbPath), dirErr)
+	}
+
+	// Populated DB: add account via explicit write command, then verify agent signal reads it via read-only mode.
+	_, addErr, addCode := runCLI(t, bin, repo, home, nil, "account", "add", "--name", "client-a", "--email", "agent@example.dev", "--username", "clienta", "--provider", "github")
+	if addCode != 0 {
+		t.Fatalf("account add failed (%d): %s", addCode, addErr)
+	}
+	outPop, errPop, codePop := runCLI(t, bin, repo, home, []string{"NO_COLOR=1"}, "agent", "signal", "--json")
+	if codePop != 0 {
+		t.Fatalf("expected populated agent signal exit 0, got %d stderr=%q", codePop, errPop)
+	}
+	if jErr := json.Unmarshal([]byte(outPop), &payload); jErr != nil {
+		t.Fatalf("invalid populated agent signal JSON: %v\nraw=%q", jErr, outPop)
+	}
+	if payload.ActiveAccount != "client-a" && payload.MatchedAccount != "client-a" {
+		t.Fatalf("expected read-only agent signal to match account from existing DB, got: %+v", payload)
 	}
 }

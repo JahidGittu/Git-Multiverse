@@ -85,7 +85,7 @@ Examples:
 			fmt.Printf("  Tokens:   %d\n", len(verified.Credentials))
 			fmt.Printf("  SSH Keys: %d\n", len(verified.SSHKeys))
 			if verified.EnvVaultIdentity != "" {
-				fmt.Println("  Env Vault Identity: included (post-quantum)")
+				fmt.Println("  Env Vault Identity: included (age hybrid)")
 			}
 		}
 		if password != "" {
