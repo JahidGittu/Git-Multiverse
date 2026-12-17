@@ -79,7 +79,7 @@ func canonicalizeContextPathWithCase(rawPath string, caseInsensitive bool) (stri
 
 	// Normalize Windows drive letter & preserve UNC //server/share prefix without trailing slash noise
 	isUNC := strings.HasPrefix(slashed, "//")
-	if slashed != "/" && !(len(slashed) == 3 && slashed[1] == ':' && slashed[2] == '/') {
+	if slashed != "/" && (len(slashed) != 3 || slashed[1] != ':' || slashed[2] != '/') {
 		slashed = strings.TrimRight(slashed, "/")
 	}
 	if isUNC && !strings.HasPrefix(slashed, "//") {
