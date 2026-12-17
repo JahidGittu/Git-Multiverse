@@ -327,12 +327,16 @@ func performVerifiedUpdate(ctx context.Context, currentVersion, destBinaryPath s
 }
 
 func verifyStagedCLIBinary(ctx context.Context, stagedPath string) error {
-	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Allow headroom on Windows where Defender/SmartScreen inspects newly extracted PE binaries.
+	vCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(vCtx, stagedPath, "--version")
 	cmd.Env = append(os.Environ(), "GITM_NONINTERACTIVE=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if vCtx.Err() != nil {
+			return fmt.Errorf("pre-flight check failed: timed out waiting for '--version' (%w)", vCtx.Err())
+		}
 		return fmt.Errorf("pre-flight check failed: downloaded binary rejected '--version' (%v): %s", err, strings.TrimSpace(string(out)))
 	}
 	low := strings.ToLower(strings.TrimSpace(string(out)))

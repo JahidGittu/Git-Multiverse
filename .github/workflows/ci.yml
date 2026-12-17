@@ -120,7 +120,7 @@ jobs:
         shell: pwsh
 
       - name: Run all tests
-        run: go test ./... -v -count=1
+        run: go test -p 1 ./... -v -count=1
 
   lint:
     runs-on: ubuntu-latest
