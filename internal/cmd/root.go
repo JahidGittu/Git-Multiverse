@@ -40,8 +40,8 @@ Quick Daily Workflow:
   gitm rescue               Diagnose & auto-fix 403 push errors
   gitm gui                  Open the Desktop Workbench
 
-Power & plumbing subcommands (account, rule, clone, scan, ssh-key, hook,
-backup, restore, pattern, detect, doctor) remain available by name.`,
+Power & plumbing subcommands (workspace, account, rule, clone, scan, ssh-key,
+hook, backup, restore, pattern, detect, doctor) remain available by name.`,
 	Version: Version,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := rejectUnknownGroupArgs(cmd, args); err != nil {

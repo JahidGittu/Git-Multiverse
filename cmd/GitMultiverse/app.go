@@ -3035,6 +3035,55 @@ func (a *App) AutoSyncAllDevices(force bool) (*services.AutoSyncRunSummary, erro
 	return services.AutoSyncWatchedRepos(ctx, a.db, user.ID, repoPaths, force)
 }
 
+// --- Stage 1: Workspaces (Circles) & Unified Context Resolution Engine ---
+
+func (a *App) ListWorkspaces() ([]models.WorkspaceSummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ListWorkspaces(ctx, a.db, user.ID)
+}
+
+func (a *App) CreateWorkspace(input services.CreateWorkspaceInput) (*models.WorkspaceSummary, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.CreateWorkspace(ctx, a.db, user.ID, input)
+}
+
+func (a *App) AssignRepoWorkspace(repoPath, workspaceSlug, accountName string, markExternal bool) (*models.WorkspaceRepoBinding, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	binding, err := services.AssignRepoToWorkspace(ctx, a.db, user.ID, repoPath, workspaceSlug, accountName, markExternal)
+	if err != nil {
+		return nil, err
+	}
+	if !markExternal && strings.TrimSpace(accountName) != "" {
+		_, _ = services.SwitchProfile(a.db, ctx, user.ID, accountName, services.ScopeLocal, repoPath)
+	}
+	return binding, nil
+}
+
+func (a *App) ResolveRepoContext(repoPath string, requireSensitive bool) (*services.RepoContextResult, error) {
+	ctx := a.safeCtx()
+	user, _ := a.getGuestUser()
+	var userID uuid.UUID
+	if user != nil {
+		userID = user.ID
+	}
+	return services.ResolveRepoContext(ctx, a.db, userID, services.ContextResolveRequest{
+		RepoDir:              repoPath,
+		RequireSensitiveAuth: requireSensitive,
+	})
+}
+
 // --- Helpers ---
 
 func appCliAvailable() bool {

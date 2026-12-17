@@ -37,6 +37,7 @@ import EnvPanel from './EnvPanel';
 import {
   addFileToGitignore,
   applyRescueFix,
+  assignRepoWorkspace,
   bulkReauthor,
   clearRepoIndexLock,
   createCheckpoint,
@@ -51,6 +52,7 @@ import {
   listCheckpoints,
   listCommits,
   listRepoBranches,
+  listWorkspaces,
   openInEditor,
   openInFileExplorer,
   openInTerminal,
@@ -59,6 +61,7 @@ import {
   reauthorCommit,
   restoreCheckpoint,
   rewordCommit,
+  resolveRepoContext,
   safeCommitRepo,
   safePushRepo,
   safeSyncRepo,
@@ -82,10 +85,12 @@ import type {
   RepoAuthTestResult,
   RepoBranchInfo,
   RepoConfigInspection,
+  RepoContextResult,
   RepoSafetyReport,
   SafePushResult,
   WorkingTreeFile,
   WorkingTreeStatus,
+  WorkspaceSummary,
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
@@ -145,6 +150,10 @@ export default function WorkspaceView({
   const userPickedTabRef = useRef(false);
   const wtSeqRef = useRef(0);
   const commitsSeqRef = useRef(0);
+  const ctxSeqRef = useRef(0);
+  const [repoContext, setRepoContext] = useState<RepoContextResult | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [wsAssigning, setWsAssigning] = useState(false);
   const selectSubTab = (next: 'changes' | 'env' | 'identity' | 'history') => {
     userPickedTabRef.current = true;
     setSubTab(next);
@@ -258,6 +267,47 @@ export default function WorkspaceView({
     }
   };
 
+  const loadRepoContext = async (target = effectiveRepo) => {
+    const seq = ++ctxSeqRef.current;
+    if (!target.trim()) {
+      setRepoContext(null);
+      return;
+    }
+    const [ctxRes, wsList] = await Promise.all([
+      resolveRepoContext(target, false).catch(() => null),
+      listWorkspaces().catch(() => []),
+    ]);
+    if (seq !== ctxSeqRef.current) return;
+    setRepoContext(ctxRes);
+    setWorkspaces(wsList);
+  };
+
+  const handleAssignWorkspace = async (value: string) => {
+    if (!effectiveRepo || !value || wsAssigning) return;
+    setWsAssigning(true);
+    try {
+      const isExternal = value === '__external__';
+      const targetWs = isExternal
+        ? workspaces.find((w) => w.isDefaultPersonal)?.slug || 'personal'
+        : value;
+      await assignRepoWorkspace(
+        effectiveRepo,
+        targetWs,
+        isExternal ? '' : repoContext?.accountName || '',
+        isExternal
+      );
+      await loadRepoContext(effectiveRepo);
+      toast(
+        isExternal ? 'Marked repository as External / Unassigned' : 'Workspace boundary updated',
+        'success'
+      );
+    } catch (e) {
+      toast(String(e), 'error');
+    } finally {
+      setWsAssigning(false);
+    }
+  };
+
   useEffect(() => {
     userPickedTabRef.current = false;
     setSelectedAcct('');
@@ -274,7 +324,9 @@ export default function WorkspaceView({
     setDiffText('');
     setNewBranchOpen(false);
     setNewBranchName('');
+    setRepoContext(null);
     void loadWorkingTree(effectiveRepo, true);
+    void loadRepoContext(effectiveRepo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveRepo]);
 
@@ -535,6 +587,55 @@ export default function WorkspaceView({
                   label={`Folder Rule: ${matchedDirRule.accountName}`}
                   title={matchedDirRule.directory}
                 />
+              )}
+              {repoContext?.ambiguous && (
+                <StatusPill
+                  tone="critical"
+                  label="Ambiguous Context"
+                  title={repoContext.ambiguousReason || 'Conflicting workspace or remote hints detected'}
+                />
+              )}
+              {!repoContext?.ambiguous && repoContext?.isExternal && (
+                <StatusPill
+                  tone="muted"
+                  withIcon={false}
+                  label="External Repo"
+                  title="Unassigned external checkout; sync & sensitive pushes are restricted until assigned"
+                />
+              )}
+              {!repoContext?.ambiguous && !repoContext?.isExternal && repoContext?.workspace && (
+                <StatusPill
+                  tone={repoContext.workspace.kind === 'personal' ? 'muted' : 'info'}
+                  withIcon={false}
+                  label={`Workspace: ${repoContext.workspace.name}`}
+                  title={`Kind: ${repoContext.workspace.kind} · Sync: ${repoContext.workspace.syncPolicyHint} · Source: ${repoContext.workspaceSource || 'auto'}${repoContext.isLinkedWorktree ? ' · Linked Worktree' : ''}`}
+                />
+              )}
+              {(workspaces.length > 1 || Boolean(repoContext?.isExternal) || Boolean(repoContext?.ambiguous)) && (
+                <select
+                  aria-label="Assign repository workspace"
+                  title="Switch workspace isolation boundary for this repo"
+                  disabled={wsAssigning}
+                  value={
+                    repoContext?.isExternal
+                      ? '__external__'
+                      : repoContext?.workspace?.slug || ''
+                  }
+                  onChange={(e) => {
+                    void handleAssignWorkspace(e.target.value);
+                  }}
+                  className="input py-0.5 px-2 text-[11px] w-auto max-w-[165px]"
+                >
+                  {!repoContext?.workspace && !repoContext?.isExternal && (
+                    <option value="">Workspace...</option>
+                  )}
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.slug}>
+                      {ws.name} ({ws.kind})
+                    </option>
+                  ))}
+                  <option value="__external__">External / Unassigned</option>
+                </select>
               )}
             </div>
             <div className="flex items-center gap-2 text-xs font-mono text-app-muted">

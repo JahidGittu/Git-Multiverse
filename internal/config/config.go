@@ -270,6 +270,9 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 			&models.AuditLog{},
 			&models.CloneHistory{},
 			&models.SystemMetric{},
+			&models.Workspace{},
+			&models.WorkspaceMembership{},
+			&models.WorkspaceRepoBinding{},
 		); err != nil {
 			return nil, fmt.Errorf("failed to migrate postgres schema: %w", err)
 		}
@@ -503,40 +506,105 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
 	var userVersion int
-	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 2 {
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 3 {
 		return nil
 	}
 
-	if err := db.Exec(sql).Error; err != nil {
-		return err
-	}
-	// Add columns to pre-existing tables idempotently and return any unexpected ALTER errors.
-	alterColumns := []struct {
-		table string
-		col   string
-		ddl   string
-	}{
-		{"accounts", "gpg_key_id", "ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''"},
-		{"accounts", "display_name", "ALTER TABLE accounts ADD COLUMN display_name TEXT DEFAULT ''"},
-		{"ssh_keys", "passphrase_encrypted", "ALTER TABLE ssh_keys ADD COLUMN passphrase_encrypted INTEGER DEFAULT 0"},
-		{"organization_members", "expires_at", "ALTER TABLE organization_members ADD COLUMN expires_at DATETIME"},
-		{"organization_members", "is_revoked", "ALTER TABLE organization_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
-		{"team_members", "expires_at", "ALTER TABLE team_members ADD COLUMN expires_at DATETIME"},
-		{"team_members", "is_revoked", "ALTER TABLE team_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
-	}
-	for _, m := range alterColumns {
-		var exists int
-		if err := db.Raw(fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name=?", m.table), m.col).Scan(&exists).Error; err != nil {
-			return fmt.Errorf("inspect %s.%s: %w", m.table, m.col, err)
+	if userVersion < 2 {
+		if err := db.Exec(sql).Error; err != nil {
+			return err
 		}
-		if exists == 0 {
-			if err := db.Exec(m.ddl).Error; err != nil {
-				return fmt.Errorf("migrate %s.%s: %w", m.table, m.col, err)
+		// Add columns to pre-existing tables idempotently and return any unexpected ALTER errors.
+		alterColumns := []struct {
+			table string
+			col   string
+			ddl   string
+		}{
+			{"accounts", "gpg_key_id", "ALTER TABLE accounts ADD COLUMN gpg_key_id TEXT DEFAULT ''"},
+			{"accounts", "display_name", "ALTER TABLE accounts ADD COLUMN display_name TEXT DEFAULT ''"},
+			{"ssh_keys", "passphrase_encrypted", "ALTER TABLE ssh_keys ADD COLUMN passphrase_encrypted INTEGER DEFAULT 0"},
+			{"organization_members", "expires_at", "ALTER TABLE organization_members ADD COLUMN expires_at DATETIME"},
+			{"organization_members", "is_revoked", "ALTER TABLE organization_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
+			{"team_members", "expires_at", "ALTER TABLE team_members ADD COLUMN expires_at DATETIME"},
+			{"team_members", "is_revoked", "ALTER TABLE team_members ADD COLUMN is_revoked INTEGER DEFAULT 0"},
+		}
+		for _, m := range alterColumns {
+			var exists int
+			if err := db.Raw(fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name=?", m.table), m.col).Scan(&exists).Error; err != nil {
+				return fmt.Errorf("inspect %s.%s: %w", m.table, m.col, err)
+			}
+			if exists == 0 {
+				if err := db.Exec(m.ddl).Error; err != nil {
+					return fmt.Errorf("migrate %s.%s: %w", m.table, m.col, err)
+				}
 			}
 		}
+		if err := db.Exec("PRAGMA user_version = 2").Error; err != nil {
+			return fmt.Errorf("set user_version: %w", err)
+		}
 	}
-	if err := db.Exec("PRAGMA user_version = 2").Error; err != nil {
-		return fmt.Errorf("set user_version: %w", err)
+
+	if userVersion < 3 {
+		v3SQL := `
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'personal',
+    root_path TEXT NOT NULL DEFAULT '',
+    default_account_id TEXT,
+    default_account_name TEXT NOT NULL DEFAULT '',
+    sync_policy_hint TEXT NOT NULL DEFAULT 'paused',
+    is_default_personal INTEGER DEFAULT 0,
+    is_active INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (owner_user_id) REFERENCES users(id),
+    FOREIGN KEY (default_account_id) REFERENCES accounts(id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_user_slug ON workspaces(owner_user_id, slug);
+CREATE INDEX IF NOT EXISTS idx_workspaces_owner ON workspaces(owner_user_id);
+
+CREATE TABLE IF NOT EXISTS workspace_memberships (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_membership_pair ON workspace_memberships(workspace_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_workspace_memberships_user ON workspace_memberships(user_id);
+
+CREATE TABLE IF NOT EXISTS workspace_repo_bindings (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    repo_canonical_path TEXT NOT NULL,
+    git_common_dir TEXT NOT NULL DEFAULT '',
+    account_id TEXT,
+    account_name TEXT NOT NULL DEFAULT '',
+    is_external INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_repo_user_path ON workspace_repo_bindings(user_id, repo_canonical_path);
+CREATE INDEX IF NOT EXISTS idx_workspace_repo_ws ON workspace_repo_bindings(workspace_id);
+		`
+		if err := db.Exec(v3SQL).Error; err != nil {
+			return fmt.Errorf("migrate v3 workspace tables: %w", err)
+		}
+		if err := db.Exec("PRAGMA user_version = 3").Error; err != nil {
+			return fmt.Errorf("set user_version=3: %w", err)
+		}
 	}
 	return nil
 }

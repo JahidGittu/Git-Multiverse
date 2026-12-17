@@ -815,3 +815,44 @@ export interface LANReceiveStatus {
   expiresAt?: string;
   received?: ShelfManifest[];
 }
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  kind: 'personal' | 'organization' | 'client' | string;
+  rootPath?: string;
+  defaultAccountName?: string;
+  syncPolicyHint: 'paused' | 'isolated' | 'inherit' | string;
+  isDefaultPersonal: boolean;
+  role: string;
+  membershipStatus: string;
+  boundRepoCount: number;
+}
+
+export interface RepoContextResult {
+  canonicalRoot: string;
+  canonicalKey: string;
+  gitCommonDir?: string;
+  isGitRepo: boolean;
+  isLinkedWorktree: boolean;
+  worktreeId?: string;
+  workspace?: {
+    id: string;
+    name: string;
+    slug: string;
+    kind: string;
+    syncPolicyHint: string;
+  };
+  workspaceRole?: string;
+  workspaceSource?: string;
+  accountName?: string;
+  accountEmail?: string;
+  accountSource: string;
+  isExternal?: boolean;
+  isProvisionalHint?: boolean;
+  ambiguous?: boolean;
+  ambiguousReason?: string;
+  candidates?: string[];
+  hints?: string[];
+}

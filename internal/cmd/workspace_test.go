@@ -1,0 +1,196 @@
+package cmd
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type cliWorkspaceSummaryJSON struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Slug               string `json:"slug"`
+	Kind               string `json:"kind"`
+	RootPath           string `json:"rootPath"`
+	DefaultAccountName string `json:"defaultAccountName"`
+	SyncPolicyHint     string `json:"syncPolicyHint"`
+	IsDefaultPersonal  bool   `json:"isDefaultPersonal"`
+	Role               string `json:"role"`
+	MembershipStatus   string `json:"membershipStatus"`
+}
+
+type cliRepoContextJSON struct {
+	CanonicalRoot     string `json:"canonicalRoot"`
+	IsGitRepo         bool   `json:"isGitRepo"`
+	IsLinkedWorktree  bool   `json:"isLinkedWorktree"`
+	WorkspaceSource   string `json:"workspaceSource"`
+	AccountName       string `json:"accountName"`
+	AccountSource     string `json:"accountSource"`
+	IsExternal        bool   `json:"isExternal"`
+	IsProvisionalHint bool   `json:"isProvisionalHint"`
+	Ambiguous         bool   `json:"ambiguous"`
+	Workspace         *struct {
+		Slug           string `json:"slug"`
+		Kind           string `json:"kind"`
+		SyncPolicyHint string `json:"syncPolicyHint"`
+	} `json:"workspace"`
+}
+
+func TestWorkspaceCLI_ReadOnlyEmptyHomeZeroDiskWrites(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	workDir := t.TempDir()
+	repoDir := filepath.Join(workDir, "sample-repo")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, home, "init")
+
+	for _, args := range [][]string{
+		{"workspace", "list", "--json"},
+		{"workspace", "resolve", "--json", repoDir},
+	} {
+		stdout, stderr, code := runCLI(t, bin, workDir, home, nil, args...)
+		if code != 0 {
+			t.Fatalf("%v exited %d: stderr=%s stdout=%s", args, code, stderr, stdout)
+		}
+		if strings.TrimSpace(stdout) == "" {
+			t.Fatalf("%v produced empty JSON stdout", args)
+		}
+	}
+
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatalf("ReadDir(home): %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("read-only workspace commands created disk files on empty HOME: %v", names)
+	}
+}
+
+func TestWorkspaceCLI_UnknownSubcommandExits2(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+
+	_, _, code := runCLI(t, bin, home, home, nil, "workspace", "unknown-action")
+	if code != 2 {
+		t.Fatalf("expected exit 2 for unknown 'gitm workspace' subcommand, got %d", code)
+	}
+}
+
+func TestWorkspaceCLI_CreateAssignResolveSensitiveEndToEnd(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	// 1. Add account profile cleanly
+	_, stderrAdd, codeAdd := runCLI(
+		t, bin, work, home, nil,
+		"account", "add",
+		"--name", "work-client",
+		"--email", "dev@client-acme.example",
+		"--username", "clientdev",
+		"--provider", "github",
+	)
+	if codeAdd != 0 {
+		t.Fatalf("account add failed (%d): %s", codeAdd, stderrAdd)
+	}
+
+	// 2. Create workspace with folder boundary + isolated sync hint
+	wsRoot := filepath.Join(work, "ClientAcme")
+	if err := os.MkdirAll(wsRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outCreate, errCreate, codeCreate := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "create", "Client Acme",
+		"--kind", "client",
+		"--root", wsRoot,
+		"--account", "work-client",
+		"--sync", "isolated",
+		"--json",
+	)
+	if codeCreate != 0 {
+		t.Fatalf("workspace create failed (%d): stdout=%s stderr=%s", codeCreate, outCreate, errCreate)
+	}
+	var created cliWorkspaceSummaryJSON
+	if err := json.Unmarshal([]byte(outCreate), &created); err != nil {
+		t.Fatalf("unmarshal workspace create JSON: %v\nraw: %s", err, outCreate)
+	}
+	if created.Slug != "client-acme" || created.Kind != "client" || created.SyncPolicyHint != "isolated" {
+		t.Fatalf("unexpected workspace created JSON: %+v", created)
+	}
+
+	// 3. List workspaces includes personal (auto-created) + client-acme
+	outList, errList, codeList := runCLI(t, bin, work, home, nil, "workspace", "list", "--json")
+	if codeList != 0 {
+		t.Fatalf("workspace list failed (%d): %s", codeList, errList)
+	}
+	var list []cliWorkspaceSummaryJSON
+	if err := json.Unmarshal([]byte(outList), &list); err != nil {
+		t.Fatalf("unmarshal workspace list JSON: %v\nraw: %s", err, outList)
+	}
+	if len(list) < 2 {
+		t.Fatalf("expected >= 2 workspaces, got %d: %+v", len(list), list)
+	}
+
+	// 4. Inside workspace root resolves deterministically even with --sensitive
+	insideRepo := filepath.Join(wsRoot, "backend-api")
+	if err := os.MkdirAll(insideRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, insideRepo, home, "init")
+	outInside, errInside, codeInside := runCLI(t, bin, work, home, nil, "workspace", "resolve", "--sensitive", "--json", insideRepo)
+	if codeInside != 0 {
+		t.Fatalf("workspace resolve --sensitive inside root failed (%d): out=%s err=%s", codeInside, outInside, errInside)
+	}
+	var resInside cliRepoContextJSON
+	if err := json.Unmarshal([]byte(outInside), &resInside); err != nil {
+		t.Fatalf("unmarshal resolve inside JSON: %v", err)
+	}
+	if resInside.Workspace == nil || resInside.Workspace.Slug != "client-acme" || resInside.WorkspaceSource != "workspace-root" || resInside.AccountName != "work-client" {
+		t.Fatalf("expected client-acme + work-client via workspace-root, got %+v", resInside)
+	}
+
+	// 5. Repo outside workspace root with remote owner hint only fails closed on --sensitive until assigned
+	outsideRepo := filepath.Join(work, "unassigned-clone")
+	if err := os.MkdirAll(outsideRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, outsideRepo, home, "init")
+	runGit(t, outsideRepo, home, "remote", "add", "origin", "https://github.com/clientdev/unassigned-clone.git")
+
+	outUnbound, _, codeUnbound := runCLI(t, bin, work, home, nil, "workspace", "resolve", "--sensitive", "--json", outsideRepo)
+	if codeUnbound == 0 {
+		t.Fatalf("expected --sensitive to fail closed for unbound remote-hint repo, stdout=%s", outUnbound)
+	}
+
+	// 6. Explicit `gitm workspace assign` makes it resolve cleanly with --sensitive
+	_, errAssign, codeAssign := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "assign", outsideRepo,
+		"--workspace", "client-acme",
+		"--account", "work-client",
+	)
+	if codeAssign != 0 {
+		t.Fatalf("workspace assign failed (%d): %s", codeAssign, errAssign)
+	}
+
+	outBound, errBound, codeBound := runCLI(t, bin, work, home, nil, "workspace", "resolve", "--sensitive", "--json", outsideRepo)
+	if codeBound != 0 {
+		t.Fatalf("workspace resolve --sensitive after assign failed (%d): out=%s err=%s", codeBound, outBound, errBound)
+	}
+	var resBound cliRepoContextJSON
+	if err := json.Unmarshal([]byte(outBound), &resBound); err != nil {
+		t.Fatalf("unmarshal resolve bound JSON: %v", err)
+	}
+	if resBound.Workspace == nil || resBound.Workspace.Slug != "client-acme" || resBound.WorkspaceSource != "repo-binding" || resBound.AccountName != "work-client" || resBound.IsProvisionalHint {
+		t.Fatalf("expected client-acme + work-client via repo-binding (non-provisional), got %+v", resBound)
+	}
+}

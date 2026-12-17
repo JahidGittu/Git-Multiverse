@@ -31,6 +31,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	pkgGit "github.com/JahidGittu/Git-Multiverse/pkg/git"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -155,6 +156,48 @@ func AuthorizeSync(cfg SyncConfig, repoDir, targetPeerAddr string, allowOneOffUn
 		return errors.New("sync refused: repository is not in your approved projects allowlist")
 	}
 	return nil
+}
+
+// AuthorizeSyncWithContext enforces base sync permissions plus workspace isolation (Restrictive-Wins):
+// blocks transfers when workspace membership is inactive, workspace sync policy is paused,
+// context is ambiguous, or an isolated client/org workspace targets a mismatched GitHub vault account.
+func AuthorizeSyncWithContext(ctx context.Context, db *gorm.DB, userID uuid.UUID, cfg SyncConfig, repoDir, targetPeerAddr string, allowOneOffUnwatched bool) (*RepoContextResult, error) {
+	if err := AuthorizeSync(cfg, repoDir, targetPeerAddr, allowOneOffUnwatched); err != nil {
+		return nil, err
+	}
+	if db == nil || userID == uuid.Nil {
+		return nil, nil
+	}
+	ctxRes, err := ResolveRepoContext(ctx, db, userID, ContextResolveRequest{RepoDir: repoDir})
+	if errors.Is(err, ErrContextAccessDenied) {
+		return ctxRes, err
+	}
+	if ctxRes == nil {
+		return nil, nil
+	}
+	if ctxRes.Ambiguous && !allowOneOffUnwatched {
+		return ctxRes, fmt.Errorf("%w: %s", ErrAmbiguousContext, ctxRes.AmbiguousReason)
+	}
+	if ctxRes.Workspace != nil {
+		if strings.EqualFold(ctxRes.Workspace.SyncPolicyHint, models.WorkspaceSyncPaused) {
+			return ctxRes, fmt.Errorf("sync blocked by workspace %q policy ('paused' prevents outbound snapshots)", ctxRes.Workspace.Name)
+		}
+		if strings.EqualFold(ctxRes.Workspace.SyncPolicyHint, models.WorkspaceSyncIsolated) &&
+			(cfg.Policy == RoutingPolicyGitHub || cfg.Policy == RoutingPolicyAuto) {
+			expectedAcct := strings.TrimSpace(ctxRes.AccountName)
+			if expectedAcct == "" {
+				expectedAcct = strings.TrimSpace(ctxRes.Workspace.DefaultAccountName)
+			}
+			isClientOrOrg := ctxRes.Workspace.Kind == models.WorkspaceKindClient || ctxRes.Workspace.Kind == models.WorkspaceKindOrganization
+			if expectedAcct == "" && isClientOrOrg && (cfg.Policy == RoutingPolicyGitHub || strings.TrimSpace(cfg.GitHubAccount) != "") {
+				return ctxRes, fmt.Errorf("sync refused by isolated workspace %q: assign a repository/workspace account before syncing to GitHub Vault", ctxRes.Workspace.Name)
+			}
+			if cfg.GitHubAccount != "" && expectedAcct != "" && !strings.EqualFold(cfg.GitHubAccount, expectedAcct) {
+				return ctxRes, fmt.Errorf("sync refused by isolated workspace %q: GitHub destination %q does not match bound workspace account %q", ctxRes.Workspace.Name, cfg.GitHubAccount, expectedAcct)
+			}
+		}
+	}
+	return ctxRes, nil
 }
 
 // AddWatchedRepoToSyncConfig adds repoDir to cfg.WatchedRepos if absent and persists sync_config.json.
@@ -611,7 +654,8 @@ func IsExperimentalLANEnabled() bool {
 //   - "auto"     -> P1 Direct LAN (only if GITM_EXPERIMENTAL_LAN=1) -> P2 ProRelay (if configured) -> P3 Sync Folder
 //   - "folder"   -> P3 Sync Folder directly
 func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig, targetPeerAddr string) (*SmartSyncResult, error) {
-	if authErr := AuthorizeSync(cfg, opts.RepoDir, targetPeerAddr, opts.AllowOneOffUnwatched); authErr != nil {
+	ctxRes, authErr := AuthorizeSyncWithContext(ctx, opts.DB, opts.UserID, cfg, opts.RepoDir, targetPeerAddr, opts.AllowOneOffUnwatched)
+	if authErr != nil {
 		return nil, authErr
 	}
 	if (cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") && !IsExperimentalLANEnabled() {
@@ -619,12 +663,37 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 	}
 
 	var ghCred *githubSyncAccountCreds
+	var ghErr error
+	ghAttempted := false
 	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
+		ghAttempted = true
 		if c, cErr := resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount); cErr == nil {
-			ghCred = c
-			_, _ = newGitHubVaultClient().SyncDevicePublicKeyRing(ctx, ghCred.Username, ghCred.Token)
-		} else if cfg.Policy == RoutingPolicyGitHub {
-			return nil, cErr
+			if ctxRes != nil && ctxRes.Workspace != nil && strings.EqualFold(ctxRes.Workspace.SyncPolicyHint, models.WorkspaceSyncIsolated) {
+				expectedAcct := strings.TrimSpace(ctxRes.AccountName)
+				if expectedAcct == "" {
+					expectedAcct = strings.TrimSpace(ctxRes.Workspace.DefaultAccountName)
+				}
+				mismatchAcct := expectedAcct != "" && !strings.EqualFold(c.Account.Name, expectedAcct)
+				unboundClientOrgRisk := expectedAcct == "" &&
+					(ctxRes.Workspace.Kind == models.WorkspaceKindClient || ctxRes.Workspace.Kind == models.WorkspaceKindOrganization)
+				if mismatchAcct || unboundClientOrgRisk {
+					isoErr := fmt.Errorf("sync refused by isolated workspace %q: cannot upload to unverified GitHub vault account %q", ctxRes.Workspace.Name, c.Account.Name)
+					if cfg.Policy == RoutingPolicyGitHub {
+						return nil, isoErr
+					}
+					ghErr = isoErr
+					c = nil
+				}
+			}
+			if c != nil {
+				ghCred = c
+				_, _ = newGitHubVaultClient().SyncDevicePublicKeyRing(ctx, ghCred.Username, ghCred.Token)
+			}
+		} else {
+			ghErr = cErr
+			if cfg.Policy == RoutingPolicyGitHub {
+				return nil, cErr
+			}
 		}
 	}
 
@@ -683,9 +752,8 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 	}
 
 	// P2: Zero-Server Private GitHub Vault (encrypted PQ .gmshelf inside user's private gitmultiverse-sync-vault)
-	var ghErr error
 	if cfg.Policy == RoutingPolicyAuto || cfg.Policy == RoutingPolicyGitHub {
-		if ghCred == nil && opts.DB != nil {
+		if ghCred == nil && !ghAttempted && opts.DB != nil {
 			ghCred, ghErr = resolveGitHubSyncCredentialForRepo(ctx, opts.DB, opts.UserID, opts.RepoDir, cfg.GitHubAccount)
 		}
 		if ghCred != nil {

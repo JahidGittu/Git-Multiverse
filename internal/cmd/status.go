@@ -69,6 +69,9 @@ var statusCmd = &cobra.Command{
 				} else {
 					fmt.Printf("  Accounts:    (error: %v)\n", aErr)
 				}
+				if resCtx, rErr := services.ResolveRepoContext(context.Background(), db, user.ID, services.ContextResolveRequest{RepoDir: "."}); rErr == nil && resCtx != nil && resCtx.Workspace != nil {
+					fmt.Printf("  Workspace:   %s [%s] (via %s)\n", resCtx.Workspace.Name, resCtx.Workspace.Kind, resCtx.WorkspaceSource)
+				}
 			} else {
 				fmt.Println("  Accounts:    0 configured")
 			}

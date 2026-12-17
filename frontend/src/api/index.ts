@@ -62,6 +62,8 @@ import type {
   AutoShadowResult,
   GitHubVaultSnapshotSummary,
   AutoSyncRunSummary,
+  WorkspaceSummary,
+  RepoContextResult,
 } from './types';
 
 declare global {
@@ -1638,6 +1640,52 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         lastAddr: String(args[0] || ''),
         pairedAt: new Date().toISOString(),
       } satisfies PairedDevice as T;
+    case 'ListWorkspaces':
+      return [
+        {
+          id: 'ws-personal',
+          name: 'Personal',
+          slug: 'personal',
+          kind: 'personal',
+          defaultAccountName: 'JahidGittu',
+          syncPolicyHint: 'inherit',
+          isDefaultPersonal: true,
+          role: 'head',
+          membershipStatus: 'active',
+          boundRepoCount: 3,
+        },
+        {
+          id: 'ws-work',
+          name: 'Client Alpha',
+          slug: 'client-alpha',
+          kind: 'client',
+          defaultAccountName: 'work',
+          syncPolicyHint: 'isolated',
+          isDefaultPersonal: false,
+          role: 'member',
+          membershipStatus: 'active',
+          boundRepoCount: 1,
+        },
+      ] satisfies WorkspaceSummary[] as T;
+    case 'ResolveRepoContext':
+      return {
+        canonicalRoot: String(args[0] || ''),
+        canonicalKey: String(args[0] || ''),
+        isGitRepo: true,
+        isLinkedWorktree: false,
+        workspace: {
+          id: 'ws-personal',
+          name: 'Personal',
+          slug: 'personal',
+          kind: 'personal',
+          syncPolicyHint: 'inherit',
+        },
+        workspaceRole: 'head',
+        workspaceSource: 'personal-fallback',
+        accountName: 'JahidGittu',
+        accountEmail: 'jahid@example.com',
+        accountSource: 'local-git-config',
+      } satisfies RepoContextResult as T;
     default:
       return undefined as T;
   }
@@ -1973,3 +2021,23 @@ export const pullGitHubVaultSnapshot = (
 ) => callGo<ShelfImportResult>('PullGitHubVaultSnapshot', accountName, snapshotPath, targetDir, passphrase, applyWorktree, force);
 export const autoSyncAllDevices = (force = false) =>
   callGo<AutoSyncRunSummary>('AutoSyncAllDevices', force);
+
+export const listWorkspaces = () => asList(callGo<WorkspaceSummary[]>('ListWorkspaces'));
+
+export const createWorkspace = (input: {
+  name: string;
+  kind: string;
+  rootPath?: string;
+  defaultAccountName?: string;
+  syncPolicyHint?: string;
+}) => callGo<WorkspaceSummary>('CreateWorkspace', input);
+
+export const assignRepoWorkspace = (
+  repoPath: string,
+  workspaceSlug: string,
+  accountName = '',
+  markExternal = false,
+) => callGo<unknown>('AssignRepoWorkspace', repoPath, workspaceSlug, accountName, markExternal);
+
+export const resolveRepoContext = (repoPath: string, requireSensitive = false) =>
+  callGo<RepoContextResult>('ResolveRepoContext', repoPath, requireSensitive);
