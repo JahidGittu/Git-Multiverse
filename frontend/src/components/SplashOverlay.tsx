@@ -11,7 +11,7 @@ export default function SplashOverlay({
   visible,
   stageText,
   progress,
-  version = '2.6.3',
+  version = '2.6.4',
 }: SplashOverlayProps) {
   const clamped = Math.max(8, Math.min(100, progress));
 

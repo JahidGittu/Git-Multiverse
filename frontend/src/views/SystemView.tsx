@@ -379,7 +379,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '2.6.3'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '2.6.4'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">

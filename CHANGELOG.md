@@ -2,6 +2,21 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [2.6.4] - 2026-12-17
+
+### Added & Improved
+- **Unified Deterministic `ContextResolver` Engine & `LocalWorkspace` Foundation (`ADR-006` / Stage 1):**
+  - Added `workspaces`, `workspace_memberships`, and `workspace_repo_bindings` schema (`PRAGMA user_version = 3`) in [`internal/models/workspace.go`](internal/models/workspace.go) and [`internal/config/config.go`](internal/config/config.go) with idempotent upgrade from SQLite v2 databases.
+  - Added segment-boundary deterministic path resolver ([`internal/services/context_resolver.go`](internal/services/context_resolver.go)) handling Windows case folding, symlinks/junctions, linked worktrees (`git worktree`), conflicting bindings, multi-remote hints, inactive/expired memberships, and fail-closed `RequireSensitiveAuth`.
+  - Added `Restrictive-Wins` outbound sync isolation in [`internal/services/sync_router.go`](internal/services/sync_router.go): blocks transfers on paused workspaces, prevents isolated Client/Organization workspaces from falling back to unverified or Personal GitHub Vault accounts, and exposes `gitm workspace` (`list`, `create`, `assign`, `resolve`) + `gitm status` readout + Desktop header workspace pill & switcher ([`WorkspaceView.tsx`](frontend/src/views/WorkspaceView.tsx)).
+- **Release Gate & ADR Registry ([`docs/ADR_AND_RELEASE_GATE.md`](docs/ADR_AND_RELEASE_GATE.md)):** Tracks verified capabilities and exact release checks cleanly.
+
+## [2.6.3] - 2026-12-17
+
+### Added & Improved
+- **First-Class `External / Unassigned` Clone Mode (`ADR-005`):** Added `CloneUnassigned`, `gitm clone --external`, and `__external__` account mode in the Clone Modal so third-party repositories can be cloned cleanly without inventing synthetic Git author identities or polluting owned account lists.
+- **Safety & Reliability Hardening (`ADR-002`–`ADR-004`):** Preserved default-deny allowlist sync (`selected` scope + explicit `WatchedRepos`), device trust approval/tamper quarantine, slotted hybrid PQ/classical DEK wrapping, and zero disk writes on read-only CLI commands.
+
 ## [2.6.2] - 2026-12-16
 
 ### Added & Improved
