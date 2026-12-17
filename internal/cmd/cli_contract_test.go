@@ -547,4 +547,38 @@ func TestCLI_AgentSignalReadOnlyNoSideEffects(t *testing.T) {
 	if payload.ActiveAccount != "client-a" && payload.MatchedAccount != "client-a" {
 		t.Fatalf("expected read-only agent signal to match account from existing DB, got: %+v", payload)
 	}
+
+	// In-memory SQLite and non-SQLite drivers must never trigger database initialization
+	// from this read-only command. Each case starts with an empty config directory.
+	for _, tc := range []struct {
+		name string
+		env  []string
+	}{
+		{name: "sqlite-memory", env: []string{"DB_DRIVER=sqlite", "DB_DSN=:memory:"}},
+		{name: "postgres", env: []string{"DB_DRIVER=postgres", "DB_DSN=postgres://invalid:invalid@127.0.0.1:1/gitmultiverse?sslmode=disable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseHome := t.TempDir()
+			caseRepo := filepath.Join(caseHome, "repo")
+			if err := os.MkdirAll(caseRepo, 0755); err != nil {
+				t.Fatalf("mkdir repo: %v", err)
+			}
+			runGit(t, caseRepo, caseHome, "init")
+			runGit(t, caseRepo, caseHome, "config", "user.name", "Read Only")
+			runGit(t, caseRepo, caseHome, "config", "user.email", "readonly@example.dev")
+
+			env := append([]string{"NO_COLOR=1"}, tc.env...)
+			out, stderr, exitCode := runCLI(t, bin, caseRepo, caseHome, env, "agent", "signal", "--json")
+			if exitCode != 0 {
+				t.Fatalf("agent signal failed for %s: exit=%d stderr=%q stdout=%q", tc.name, exitCode, stderr, out)
+			}
+			if !strings.Contains(out, "readonly@example.dev") {
+				t.Fatalf("expected Git author in signal output, got %q", out)
+			}
+			configDir := filepath.Join(caseHome, ".config", "gitmultiverse")
+			if _, statErr := os.Stat(configDir); !os.IsNotExist(statErr) {
+				t.Fatalf("read-only signal created config directory for %s (err=%v)", tc.name, statErr)
+			}
+		})
+	}
 }
