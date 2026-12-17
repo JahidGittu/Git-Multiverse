@@ -155,32 +155,38 @@ func getJWTSecretReadOnly() string {
 	return hex.EncodeToString(rawBytes)
 }
 
-// OpenDBReadOnlyIfExists opens an existing SQLite database in read-only mode without creating
-// directories, DB files, or WAL sidecar files. Returns (nil, os.ErrNotExist) when no DB exists yet (P1-3).
+// OpenDBReadOnlyIfExists opens only an existing on-disk SQLite database in read-only mode.
+// It never initializes a database, creates directories/files, or falls back to another driver.
+// A missing, in-memory, or non-SQLite database is reported as os.ErrNotExist so read-only
+// callers can continue without persisted user state.
 func OpenDBReadOnlyIfExists(cfg *Config) (*gorm.DB, error) {
 	if cfg == nil {
 		cfg = NewConfig()
 	}
-	if cfg.Database.Driver == "sqlite" {
-		dsn := cfg.Database.DSN
-		if !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "mode=memory") {
-			info, err := os.Stat(dsn)
-			if err != nil {
-				return nil, err
-			}
-			if info.IsDir() || info.Size() == 0 {
-				return nil, os.ErrNotExist
-			}
-			roDSN := dsn + "?_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
-			if strings.Contains(dsn, "?") {
-				roDSN = dsn + "&_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
-			}
-			return gorm.Open(sqlite.Open(roDSN), &gorm.Config{
-				Logger: logger.Discard,
-			})
-		}
+	if cfg.Database.Driver != "sqlite" {
+		return nil, os.ErrNotExist
 	}
-	return InitializeDB(cfg)
+
+	dsn := strings.TrimSpace(cfg.Database.DSN)
+	if dsn == "" || strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
+		return nil, os.ErrNotExist
+	}
+
+	info, err := os.Stat(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() || info.Size() == 0 {
+		return nil, os.ErrNotExist
+	}
+
+	roDSN := dsn + "?_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
+	if strings.Contains(dsn, "?") {
+		roDSN = dsn + "&_pragma=busy_timeout(5000)&_pragma=query_only(1)&mode=ro"
+	}
+	return gorm.Open(sqlite.Open(roDSN), &gorm.Config{
+		Logger: logger.Discard,
+	})
 }
 
 func buildSQLiteDSN(rawDSN string) string {
