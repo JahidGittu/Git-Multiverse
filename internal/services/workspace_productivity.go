@@ -585,29 +585,36 @@ func validateSafeCleanupTarget(repoDirs []string, rawTarget string) (string, boo
 	if err != nil {
 		return "", false, err
 	}
-	if pkgGit.IsSymlinkOrJunction(absTarget) {
+	targetInfo, lErr := os.Lstat(absTarget)
+	if lErr != nil {
+		return "", false, lErr
+	}
+	if targetInfo.Mode()&os.ModeSymlink != 0 || pkgGit.IsSymlinkOrJunction(absTarget) {
 		return "", false, fmt.Errorf("refusing symlink/junction cleanup target %q", absTarget)
 	}
 
+	parentDisplay, parentKey := CanonicalizeContextPath(filepath.Dir(absTarget))
+	baseName := filepath.Base(absTarget)
+	if parentKey == "" || baseName == "" || baseName == "." || baseName == ".." {
+		return "", false, fmt.Errorf("invalid cleanup target %q", rawTarget)
+	}
+	resolvedTarget := filepath.Join(parentDisplay, baseName)
+
 	for _, repo := range repoDirs {
-		absRepo, rErr := filepath.Abs(filepath.Clean(repo))
-		if rErr != nil {
+		repoDisplay, repoKey := CanonicalizeContextPath(repo)
+		if repoKey == "" {
 			continue
 		}
 		// Rule A: Direct child of <repo>/.gitmultiverse/conflicts/<sidecar-dir>
-		conflictsBase := filepath.Join(absRepo, ".gitmultiverse", "conflicts")
-		if filepath.Clean(filepath.Dir(absTarget)) == filepath.Clean(conflictsBase) &&
-			filepath.Base(absTarget) != "." && filepath.Base(absTarget) != ".." {
-			info, sErr := os.Lstat(absTarget)
-			if sErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !pkgGit.IsSymlinkOrJunction(conflictsBase) {
-				return absTarget, true, nil
-			}
+		conflictsBase := filepath.Join(repoDisplay, ".gitmultiverse", "conflicts")
+		_, conflictsBaseKey := CanonicalizeContextPath(conflictsBase)
+		if parentKey == conflictsBaseKey && targetInfo.IsDir() && !pkgGit.IsSymlinkOrJunction(conflictsBase) {
+			return resolvedTarget, true, nil
 		}
 		// Rule B: Regular .gmshelf file directly inside <repo> root
-		if filepath.Clean(filepath.Dir(absTarget)) == filepath.Clean(absRepo) &&
-			strings.HasSuffix(strings.ToLower(filepath.Base(absTarget)), ".gmshelf") {
-			if fi, sErr := EnsureRegularSafeFile(absTarget, true); sErr == nil && fi != nil {
-				return absTarget, false, nil
+		if parentKey == repoKey && strings.HasSuffix(strings.ToLower(baseName), ".gmshelf") {
+			if fi, sErr := EnsureRegularSafeFile(resolvedTarget, true); sErr == nil && fi != nil {
+				return resolvedTarget, false, nil
 			}
 		}
 	}

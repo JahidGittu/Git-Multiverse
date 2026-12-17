@@ -457,6 +457,21 @@ async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
 
 let previewInstallStep = 0;
 let previewUninstallStep = 0;
+let previewScanRootsCache: string[] = ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'];
+let previewWorkbenchStateCache: WorkbenchUIState = {
+  windowWidth: 1240,
+  windowHeight: 800,
+  maximized: false,
+  zoomLevel: 1.0,
+  theme: 'dark',
+  explorerOpen: true,
+  outputOpen: false,
+  activeTab: 'overview',
+  activeRepo: '',
+  accountsSub: 'profiles',
+  reposSub: 'clone',
+  systemSub: 'general',
+};
 
 async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
   const defaultPath = 'C:\\Users\\dev\\Projects\\ClientSite\\images';
@@ -934,23 +949,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
       } as T;
-    case 'GetScanRoots': {
-      try {
-        const raw = localStorage.getItem('gitm_preview_scan_roots');
-        if (raw) return JSON.parse(raw) as T;
-      } catch {
-        // ignore storage restrictions
-      }
-      return ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'] as T;
-    }
+    case 'GetScanRoots':
+      return [...previewScanRootsCache] as T;
     case 'SetScanRoots': {
-      try {
-        const rawRoots = Array.isArray(args[0]) ? args[0] : [];
-        const cleanRoots = rawRoots.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
-        localStorage.setItem('gitm_preview_scan_roots', JSON.stringify(cleanRoots));
-      } catch {
-        // ignore storage restrictions
-      }
+      const rawRoots = Array.isArray(args[0]) ? args[0] : [];
+      previewScanRootsCache = rawRoots.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
       return undefined as T;
     }
     case 'GetCommitFullMessage': {
@@ -1029,50 +1032,25 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
         autoDetect: true,
       } as T;
-    case 'GetWorkbenchState': {
-      try {
-        const raw = localStorage.getItem('gitm_workbench_ui_state');
-        if (raw) return JSON.parse(raw) as T;
-      } catch {
-        // ignore storage restrictions
-      }
-      return {
-        windowWidth: 1240,
-        windowHeight: 800,
-        maximized: false,
-        zoomLevel: 1.0,
-        theme: 'dark',
-        explorerOpen: true,
-        outputOpen: false,
-        activeTab: 'overview',
-        activeRepo: '',
-        accountsSub: 'profiles',
-        reposSub: 'clone',
-        systemSub: 'general',
-      } satisfies WorkbenchUIState as T;
-    }
+    case 'GetWorkbenchState':
+      return { ...previewWorkbenchStateCache } satisfies WorkbenchUIState as T;
     case 'SaveWorkbenchState': {
-      try {
-        const s = (args[0] || {}) as Partial<WorkbenchUIState>;
-        const uiPrefs: WorkbenchUIState = {
-          windowWidth: Number(s.windowWidth) || 1240,
-          windowHeight: Number(s.windowHeight) || 800,
-          maximized: Boolean(s.maximized),
-          zoomLevel: Number(s.zoomLevel) || 1.0,
-          theme: s.theme === 'light' ? 'light' : 'dark',
-          explorerOpen: s.explorerOpen !== false,
-          outputOpen: Boolean(s.outputOpen),
-          activeTab: s.activeTab || 'overview',
-          activeRepo: typeof s.activeRepo === 'string' ? s.activeRepo : '',
-          accountsSub: s.accountsSub || 'profiles',
-          reposSub: s.reposSub || 'clone',
-          systemSub: s.systemSub || 'general',
-          scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots.filter((r): r is string => typeof r === 'string') : undefined,
-        };
-        localStorage.setItem('gitm_workbench_ui_state', JSON.stringify(uiPrefs));
-      } catch {
-        // ignore storage restrictions
-      }
+      const s = (args[0] || {}) as Partial<WorkbenchUIState>;
+      previewWorkbenchStateCache = {
+        windowWidth: Number(s.windowWidth) || 1240,
+        windowHeight: Number(s.windowHeight) || 800,
+        maximized: Boolean(s.maximized),
+        zoomLevel: Number(s.zoomLevel) || 1.0,
+        theme: s.theme === 'light' ? 'light' : 'dark',
+        explorerOpen: s.explorerOpen !== false,
+        outputOpen: Boolean(s.outputOpen),
+        activeTab: s.activeTab || 'overview',
+        activeRepo: typeof s.activeRepo === 'string' ? s.activeRepo : '',
+        accountsSub: s.accountsSub || 'profiles',
+        reposSub: s.reposSub || 'clone',
+        systemSub: s.systemSub || 'general',
+        scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots.filter((r): r is string => typeof r === 'string') : undefined,
+      };
       return undefined as T;
     }
     case 'OpenInTerminal':
