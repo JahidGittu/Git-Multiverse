@@ -365,25 +365,16 @@ var shelfSyncCmd = &cobra.Command{
 			db = nil
 		}
 		if cfg.Policy == services.RoutingPolicyPaused {
-			cfg.Policy = services.RoutingPolicyAuto
+			return fmt.Errorf("sync policy is paused — choose approved projects and run 'gitm shelf policy auto' first, or use 'gitm shelf export'")
 		}
 		if cmd.Flags().Changed("include-env") {
 			cfg.AutoIncludeEnv = shelfIncludeEnv
 		}
 		if shelfSyncAll {
-			var repoPaths []string
-			if strings.EqualFold(cfg.SyncScope, "selected") && len(cfg.WatchedRepos) > 0 {
-				repoPaths = append(repoPaths, cfg.WatchedRepos...)
-			} else {
-				roots := services.ResolveDefaultWorkspaceRoots()
-				for _, wr := range roots {
-					if scanned, sErr := services.ScanRepositories(db, cmd.Context(), wr); sErr == nil {
-						for _, sr := range scanned {
-							repoPaths = append(repoPaths, sr.Path)
-						}
-					}
-				}
+			if !strings.EqualFold(cfg.SyncScope, "selected") || len(cfg.WatchedRepos) == 0 {
+				return fmt.Errorf("no approved projects configured for sync — approve projects in Devices & Sync or run 'gitm shelf watch'")
 			}
+			repoPaths := append([]string{}, cfg.WatchedRepos...)
 			sum, sErr := services.AutoSyncWatchedRepos(cmd.Context(), db, userID, repoPaths, false)
 			if sErr != nil {
 				return sErr

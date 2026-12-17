@@ -99,7 +99,7 @@
     background: rgb(var(--app-chrome));
     color: rgb(var(--app-text));
     overflow: hidden;
-    font-size: 13px;
+    font-size: 14px;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -128,19 +128,19 @@
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-app-accent hover:bg-app-accent-hover text-white rounded-md
-           font-medium text-xs transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] bg-app-accent hover:bg-app-accent-hover text-white rounded-md
+           font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/60 focus-visible:ring-offset-1 focus-visible:ring-offset-app-bg;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-app-surface hover:bg-app-hover text-app-text rounded-md
-           font-medium text-xs border border-app-border-strong transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] bg-app-surface hover:bg-app-hover text-app-text rounded-md
+           font-medium text-[13px] border border-app-border-strong transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md font-medium text-xs transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] rounded-md font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-err/60;
     background: var(--pill-err-bg);
     color: var(--pill-err-text);
@@ -148,8 +148,8 @@
   }
 
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 hover:bg-app-hover text-app-muted hover:text-app-text
-           rounded-md font-medium text-xs transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-h-[32px] hover:bg-app-hover text-app-muted hover:text-app-text
+           rounded-md font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50;
   }
 
@@ -158,8 +158,8 @@
   }
 
   .input {
-    @apply w-full px-3 py-1.5 bg-app-input border border-app-border-strong rounded-md
-           text-app-text text-xs placeholder:text-app-dim
+    @apply w-full px-3 py-1.5 min-h-[36px] bg-app-input border border-app-border-strong rounded-md
+           text-app-text text-[13px] placeholder:text-app-dim
            focus:outline-none focus:border-app-accent focus:ring-2 focus:ring-app-accent/20
            transition-colors duration-150;
   }
@@ -212,7 +212,7 @@
   }
 
   .banner-warn {
-    @apply rounded-md px-3 py-2 text-[11px] flex items-start gap-2;
+    @apply rounded-md px-3.5 py-2.5 text-xs flex items-start gap-2;
     background: var(--banner-warn-bg);
     color: var(--banner-warn-text);
     border: 1px solid var(--banner-warn-border);

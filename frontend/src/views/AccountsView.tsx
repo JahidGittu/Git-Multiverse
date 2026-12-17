@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -83,8 +83,11 @@ export default function AccountsView({
 }: AccountsViewProps) {
   const { toast } = useToast();
   const [localSubTab, setLocalSubTab] = useState<'profiles' | 'ssh' | 'rules'>('profiles');
-  const effectiveSub: 'profiles' | 'ssh' | 'rules' =
-    controlledSubTab === 'ssh' || controlledSubTab === 'rules' ? controlledSubTab : controlledSubTab === 'oauth' ? 'profiles' : localSubTab;
+  const effectiveSub: 'profiles' | 'ssh' | 'rules' = controlledSubTab
+    ? controlledSubTab === 'oauth'
+      ? 'profiles'
+      : controlledSubTab
+    : localSubTab;
 
   const setSubTab = (next: 'profiles' | 'ssh' | 'rules') => {
     setLocalSubTab(next);
@@ -93,6 +96,12 @@ export default function AccountsView({
 
   // Unified Add/Edit Modal
   const [acctModalOpen, setAcctModalOpen] = useState(controlledSubTab === 'oauth');
+  useEffect(() => {
+    if (controlledSubTab === 'oauth') {
+      setAcctModalOpen(true);
+      setAddMode('pat');
+    }
+  }, [controlledSubTab]);
   const [addMode, setAddMode] = useState<'pat' | 'import' | 'manual'>('pat');
   const [editing, setEditing] = useState<Account | null>(null);
   const [advancedOAuthOpen, setAdvancedOAuthOpen] = useState(false);
@@ -378,17 +387,32 @@ export default function AccountsView({
       </div>
 
       {/* Clean 3 Sub-Tabs */}
-      <div className="inline-flex p-1 rounded-lg bg-app-surface border border-app-border">
+      <div
+        role="tablist"
+        aria-label="Accounts and rules sections"
+        className="inline-flex p-1 rounded-lg bg-app-surface border border-app-border"
+      >
         {(
           [
             ['profiles', `Saved Accounts (${accounts.length})`],
             ['ssh', `SSH Keys (${sshKeys.length})`],
             ['rules', `Auto-Switch Rules (${rules.length + patterns.length})`],
           ] as const
-        ).map(([id, label]) => (
+        ).map(([id, label], idx, arr) => (
           <button
             key={id}
+            role="tab"
+            aria-selected={effectiveSub === id}
             type="button"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setSubTab(arr[(idx + 1) % arr.length][0]);
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setSubTab(arr[(idx - 1 + arr.length) % arr.length][0]);
+              }
+            }}
             onClick={() => setSubTab(id)}
             className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
               effectiveSub === id

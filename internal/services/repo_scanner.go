@@ -104,6 +104,8 @@ type RepoScanResult struct {
 	IsExternalOrigin      bool     `json:"isExternalOrigin,omitempty"`
 	RemoteOwner           string   `json:"remoteOwner,omitempty"`
 	InheritedAccount      string   `json:"inheritedAccount,omitempty"`
+	RepoAuthorName        string   `json:"repoAuthorName,omitempty"`
+	RepoAuthorEmail       string   `json:"repoAuthorEmail,omitempty"`
 	IdentitySource        string   `json:"identitySource,omitempty"` // local | includeIf | global | none
 	Namespace             string   `json:"namespace,omitempty"`
 	Status                string   `json:"status"`
@@ -693,6 +695,39 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	return result
 }
 
+func readExternalRepoAuthor(ctx context.Context, repoPath string) (string, string) {
+	out, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "log", "-n", "10", "--no-merges", "--format=%an%x00%ae").Output()
+	if err != nil {
+		return "", ""
+	}
+	var fallbackName, fallbackEmail string
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x00", 2)
+		name := strings.TrimSpace(parts[0])
+		email := ""
+		if len(parts) > 1 {
+			email = strings.TrimSpace(parts[1])
+		}
+		if name == "" && email == "" {
+			continue
+		}
+		if fallbackName == "" && fallbackEmail == "" {
+			fallbackName = name
+			fallbackEmail = email
+		}
+		lowerName := strings.ToLower(name)
+		lowerEmail := strings.ToLower(email)
+		if !strings.Contains(lowerName, "[bot]") && !strings.Contains(lowerEmail, "[bot]@") {
+			return name, email
+		}
+	}
+	return fallbackName, fallbackEmail
+}
+
 func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, result *RepoScanResult) {
 	if result == nil || repoPath == "" {
 		return
@@ -714,6 +749,10 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 		if b != "" && b != "HEAD" {
 			result.Branch = b
 		}
+	}
+
+	if result.IsExternalOrigin {
+		result.RepoAuthorName, result.RepoAuthorEmail = readExternalRepoAuthor(ctx, repoPath)
 	}
 
 	if stOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no").Output(); err == nil {

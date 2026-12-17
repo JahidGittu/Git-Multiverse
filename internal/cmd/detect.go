@@ -284,13 +284,18 @@ Example:
 				selectedAccount.Name, selectedAccount.Email)
 			showAccountInfo = false
 		} else if skipSelect {
-			// Skip selection flag used
-			if err != nil || detectedAccount == nil {
-				selectedAccount = &accounts[0]
-				fmt.Printf("\n⚠️  No auto-detection match. Using first account: %s\n", selectedAccount.Name)
-			} else {
-				selectedAccount = detectedAccount
-				fmt.Printf("\n✅ Using auto-detected account: %s\n", selectedAccount.Name)
+			urlUsername := extractUsernameFromURL(url)
+			exactMatchAccount := findExactUsernameMatch(accounts, urlUsername)
+			strictAcc, _, strictConf, _ := interceptor.DetectAccountStrict(url)
+			switch {
+			case exactMatchAccount != nil:
+				selectedAccount = exactMatchAccount
+				fmt.Printf("\n✅ Matched owner account: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
+			case strictAcc != nil && strictConf >= 0.80:
+				selectedAccount = strictAcc
+				fmt.Printf("\n✅ Matched auto-switch rule: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
+			default:
+				return fmt.Errorf("no account rule matched %s across %d accounts — specify --account <name> or add an auto-switch rule", url, len(accounts))
 			}
 		} else {
 			// Extract username from URL for exact matching

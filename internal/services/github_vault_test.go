@@ -271,9 +271,29 @@ func TestGitHubVault_TwoLaptopZeroCommandSyncAndSecurity(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(repoA, "billing.ts"), []byte("export const charge = 42;\n"), 0644)
 	_ = os.WriteFile(filepath.Join(repoA, ".env"), []byte("STRIPE_KEY=sk_live_vault_sync_2026\n"), 0600)
 
-	cfgA := SyncConfig{Policy: RoutingPolicyAuto, AutoIncludeEnv: true}
+	cfgA := SyncConfig{Policy: RoutingPolicyAuto, AutoIncludeEnv: true, SyncScope: "selected", WatchedRepos: []string{repoA}}
 	if err := SaveSyncConfig(cfgA); err != nil {
 		t.Fatalf("SaveSyncConfig A: %v", err)
+	}
+	// First sweep while Laptop B is still pending approval: must succeed cleanly (without trusting unapproved device B yet)
+	devBRecs, _ := ListDeviceTrustRecords()
+	_ = devBRecs
+	// Approve Laptop B explicitly after discovering it via SyncGitHubDeviceRing
+	if _, rErr := SyncGitHubDeviceRing(ctx, dbA, userA, "work"); rErr != nil {
+		t.Fatalf("Laptop A SyncGitHubDeviceRing failed: %v", rErr)
+	}
+	allDevsA, _ := ListDeviceTrustRecords()
+	approvedB := false
+	for _, d := range allDevsA {
+		if !d.IsSelf && d.TrustStatus == DeviceTrustStatusPending {
+			if aErr := ApproveTrustedDevice(d.DeviceID); aErr != nil {
+				t.Fatalf("ApproveTrustedDevice failed: %v", aErr)
+			}
+			approvedB = true
+		}
+	}
+	if !approvedB {
+		t.Fatalf("expected Laptop B to appear as pending device before approval, got %+v", allDevsA)
 	}
 	sweep1, err := AutoSyncWatchedRepos(ctx, dbA, userA, []string{repoA}, false)
 	if err != nil {
@@ -348,7 +368,7 @@ func TestGitHubVault_TwoLaptopZeroCommandSyncAndSecurity(t *testing.T) {
 	fake.mu.Lock()
 	hitsBefore := fake.hitCount
 	fake.mu.Unlock()
-	if _, ndaErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoA, DB: dbA, UserID: userA}, SyncConfig{Policy: RoutingPolicyLANOnly}, ""); ndaErr == nil || !strings.Contains(ndaErr.Error(), "NDA") {
+	if _, ndaErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoA, DB: dbA, UserID: userA}, SyncConfig{Policy: RoutingPolicyLANOnly, SyncScope: "selected", WatchedRepos: []string{repoA}}, ""); ndaErr == nil || !strings.Contains(ndaErr.Error(), "NDA") {
 		t.Fatalf("expected NDA lan-only error, got %v", ndaErr)
 	}
 	fake.mu.Lock()
@@ -362,7 +382,7 @@ func TestGitHubVault_TwoLaptopZeroCommandSyncAndSecurity(t *testing.T) {
 	fake.mu.Lock()
 	fake.repoPublic = true
 	fake.mu.Unlock()
-	if _, pubErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoA, DB: dbA, UserID: userA}, SyncConfig{Policy: RoutingPolicyGitHub}, ""); pubErr == nil || !strings.Contains(pubErr.Error(), "PUBLIC") {
+	if _, pubErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoA, DB: dbA, UserID: userA}, SyncConfig{Policy: RoutingPolicyGitHub, SyncScope: "selected", WatchedRepos: []string{repoA}}, ""); pubErr == nil || !strings.Contains(pubErr.Error(), "PUBLIC") {
 		t.Fatalf("expected strict fail-closed PUBLIC repo error, got %v", pubErr)
 	}
 

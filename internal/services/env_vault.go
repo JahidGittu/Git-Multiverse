@@ -428,9 +428,10 @@ func formatDotEnvValue(val string) string {
 	return b.String()
 }
 
-// IsVerifiedEncryptedVaultContent returns true ONLY when bytes are an authenticated
-// armored age payload OR a valid .env.gitm vault (VER=2 with MAC and enc:v2:, or legacy VER=1 with enc:v1:).
-func IsVerifiedEncryptedVaultContent(data []byte) bool {
+// HasEncryptedVaultStructure returns true ONLY when bytes match structural encrypted vault headers
+// (armored age payload OR `.env.gitm` VER=2/VER=1 markers with enc:v2:/enc:v1: values).
+// Note: structural scan does NOT validate V2 HMAC integrity; call DecryptVaultEntries to verify authenticity.
+func HasEncryptedVaultStructure(data []byte) bool {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {
 		return false
@@ -480,8 +481,8 @@ func IsVerifiedEncryptedVaultContent(data []byte) bool {
 	return vaultVer == 1 && hasDEK && varCount > 0
 }
 
-// IsVerifiedEncryptedVaultFile checks a disk regular file (no symlinks) safely.
-func IsVerifiedEncryptedVaultFile(absPath string) bool {
+// HasEncryptedVaultStructureFile checks a regular file safely for encrypted vault structure headers.
+func HasEncryptedVaultStructureFile(absPath string) bool {
 	if _, err := EnsureRegularSafeFile(absPath, true); err != nil {
 		return false
 	}
@@ -489,7 +490,17 @@ func IsVerifiedEncryptedVaultFile(absPath string) bool {
 	if err != nil {
 		return false
 	}
-	return IsVerifiedEncryptedVaultContent(data)
+	return HasEncryptedVaultStructure(data)
+}
+
+// Deprecated: use HasEncryptedVaultStructure (retained for internal/test callers).
+func IsVerifiedEncryptedVaultContent(data []byte) bool {
+	return HasEncryptedVaultStructure(data)
+}
+
+// Deprecated: use HasEncryptedVaultStructureFile (retained for internal/test callers).
+func IsVerifiedEncryptedVaultFile(absPath string) bool {
+	return HasEncryptedVaultStructureFile(absPath)
 }
 
 func envIdentityFilePath() (string, error) {
@@ -2011,7 +2022,7 @@ func InspectRepoEnvFiles(repoDir string) ([]EnvFileSummary, error) {
 		kind := "plaintext"
 		if strings.HasSuffix(low, ".example") || strings.HasSuffix(low, ".sample") || strings.HasSuffix(low, ".template") {
 			kind = "template"
-		} else if strings.HasSuffix(low, ".gitm") && IsVerifiedEncryptedVaultContent(raw) {
+		} else if strings.HasSuffix(low, ".gitm") && HasEncryptedVaultStructure(raw) {
 			kind = "vault"
 		} else if strings.HasSuffix(low, ".sealed") && strings.Contains(string(raw), armor.Header) {
 			kind = "sealed"
@@ -2202,8 +2213,8 @@ func CacheGitHubVaultPeerRecipients(specs []string) {
 	_ = writePrivateFileAtomic(path, b)
 }
 
-// CollectTrustedDeviceAgeRecipients returns valid public age recipients from paired LAN peers
-// and cached GitHub Vault peer devices (strictly public keys; never private keys).
+// CollectTrustedDeviceAgeRecipients returns valid public age recipients from trusted paired LAN peers
+// and explicitly approved GitHub Vault peer devices (never revoked or unapproved entries).
 func CollectTrustedDeviceAgeRecipients() []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -2217,8 +2228,18 @@ func CollectTrustedDeviceAgeRecipients() []string {
 			out = append(out, t)
 		}
 	}
+	deviceTrustMu.Lock()
+	reg := loadDeviceTrustRegistryLocked()
+	deviceTrustMu.Unlock()
+
 	if devs, err := ListPairedDevices(); err == nil {
 		for _, d := range devs {
+			if strings.EqualFold(d.TrustStatus, DeviceTrustStatusRevoked) {
+				continue
+			}
+			if rec, ok := reg[d.DeviceID]; ok && rec.TrustStatus == DeviceTrustStatusRevoked {
+				continue
+			}
 			addValid(d.AgeRecipient)
 		}
 	}
@@ -2227,8 +2248,17 @@ func CollectTrustedDeviceAgeRecipients() []string {
 		if raw, rErr := os.ReadFile(peerCachePath); rErr == nil {
 			var cached []string
 			if json.Unmarshal(raw, &cached) == nil {
+				revokedKeys := make(map[string]bool)
+				for _, rec := range reg {
+					if rec.TrustStatus == DeviceTrustStatusRevoked {
+						revokedKeys[strings.TrimSpace(rec.AgeRecipient)] = true
+						revokedKeys[strings.TrimSpace(rec.EnvAgeRecipient)] = true
+					}
+				}
 				for _, r := range cached {
-					addValid(r)
+					if !revokedKeys[strings.TrimSpace(r)] {
+						addValid(r)
+					}
 				}
 			}
 		}

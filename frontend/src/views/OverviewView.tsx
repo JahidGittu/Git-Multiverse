@@ -62,7 +62,7 @@ interface OverviewViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-function repoBelongsToAccount(repo: RepoScanResult, acctName: string): boolean {
+export function repoBelongsToAccount(repo: RepoScanResult, acctName: string): boolean {
   if (!acctName || acctName === 'all') return true;
   if (acctName === '__external__') return Boolean(repo.isExternalOrigin);
   if (repo.isExternalOrigin) return false;
@@ -762,13 +762,56 @@ export default function OverviewView({
                       )}
                     </div>
 
-                    <div className="text-xs text-app-muted truncate">
-                      {repo.hasIssue
-                        ? repo.issueReason
-                        : repo.isExternalOrigin
-                          ? `3rd-party remote (${repo.remoteOwner || 'external'}) · inherits ${repo.inheritedAccount || repo.accountName || 'global config'} unless bound`
-                          : `${repo.accountName || 'Configured'} · ${repo.userEmail || ''}`}
-                    </div>
+                    {repo.isExternalOrigin ? (
+                      <div className="space-y-0.5 text-xs">
+                        {repo.hasIssue && (
+                          <div className="text-app-warn">{repo.issueReason}</div>
+                        )}
+                        {(repo.repoAuthorName || repo.repoAuthorEmail) && (
+                          <div className="text-app-muted flex items-center gap-1.5 flex-wrap">
+                            <span className="text-app-dim">Repo Author:</span>
+                            <span className="text-app-text font-medium">
+                              {repo.repoAuthorName || repo.remoteOwner || 'Unknown'}
+                            </span>
+                            {repo.repoAuthorEmail && (
+                              <span className="font-mono text-[11px] text-app-muted">
+                                &lt;{repo.repoAuthorEmail}&gt;
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="text-app-muted flex items-center gap-1.5 flex-wrap">
+                          <span className="text-app-dim">Local Author:</span>
+                          <span className="text-app-text">
+                            {repo.userName || repo.inheritedAccount || repo.accountName || 'Unset'}
+                          </span>
+                          {repo.userEmail && (
+                            <span className="font-mono text-[11px] text-app-muted">
+                              &lt;{repo.userEmail}&gt;
+                            </span>
+                          )}
+                          <span className="text-[11px] text-app-dim">
+                            (
+                            {repo.identitySource === 'global' || !repo.identitySource
+                              ? `inherited${repo.inheritedAccount ? `: ${repo.inheritedAccount}` : ' global'}`
+                              : repo.identitySource}
+                            )
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-app-muted truncate">
+                        {repo.hasIssue
+                          ? repo.issueReason
+                          : `${
+                              repo.userName &&
+                              repo.accountName &&
+                              repo.userName.toLowerCase() !== repo.accountName.toLowerCase()
+                                ? `${repo.accountName} (${repo.userName})`
+                                : repo.accountName || repo.userName || 'Configured'
+                            } · ${repo.userEmail || ''}`}
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2 text-[11px] font-mono text-app-dim">
                       <span className="truncate">{repo.path}</span>

@@ -31,7 +31,7 @@ import ActivityDrawer from './components/ActivityDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import Modal from './components/Modal';
 import DiagnoseErrorModal from './components/DiagnoseErrorModal';
-import OverviewView from './views/OverviewView';
+import OverviewView, { repoBelongsToAccount } from './views/OverviewView';
 import WorkspaceView, { type NavPage } from './views/WorkspaceView';
 import AccountsView from './views/AccountsView';
 import { CloneAndNewModal } from './views/RepositoriesView';
@@ -39,7 +39,7 @@ import SystemView from './views/SystemView';
 import SetupWizardView from './views/SetupWizardView';
 import UninstallWizardView from './views/UninstallWizardView';
 import AuthPickerView from './views/AuthPickerView';
-import DeviceShelfDrawer from './views/DeviceShelfDrawer';
+import DevicesSyncView from './views/DevicesSyncView';
 
 import {
   analyzeError,
@@ -101,19 +101,13 @@ const DEFAULT_UI_STATE: WorkbenchUIState = {
   systemSub: 'general',
 };
 
-function repoMatchesAccount(repo: RepoScanResult, accountName: string): boolean {
-  if (!accountName || accountName === 'all') return true;
-  const owner = (repo.ownerAccount || repo.expectedAccount || repo.accountName || '').trim().toLowerCase();
-  return owner === accountName.trim().toLowerCase();
-}
-
 function clampZoom(z: number): number {
   const rounded = Math.round(z * 10) / 10;
   return Math.min(1.5, Math.max(0.7, rounded));
 }
 
 function normalizePage(tab?: string): NavPage {
-  if (tab === 'workspace' || tab === 'accounts' || tab === 'system') return tab;
+  if (tab === 'workspace' || tab === 'accounts' || tab === 'devices' || tab === 'system') return tab;
   if (tab === 'rules') return 'accounts';
   if (tab === 'guard') return 'system';
   return 'overview';
@@ -238,9 +232,10 @@ export default function App() {
   );
 }
 
-const NAV_ITEMS: { id: 'overview' | 'accounts' | 'system'; label: string; icon: typeof LayoutDashboard }[] = [
+const NAV_ITEMS: { id: 'overview' | 'accounts' | 'devices' | 'system'; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'accounts', label: 'Accounts & Rules', icon: KeyRound },
+  { id: 'devices', label: 'Devices & Sync', icon: Laptop },
   { id: 'system', label: 'Settings & Health', icon: Settings2 },
 ];
 
@@ -263,7 +258,6 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [diagnoseInitialErr, setDiagnoseInitialErr] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
   const [quickAccountOpen, setQuickAccountOpen] = useState(false);
-  const [shelfDrawerOpen, setShelfDrawerOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(Boolean(initialState.outputOpen));
   const [explorerOpen, setExplorerOpen] = useState(
     initialState.explorerOpen !== undefined ? Boolean(initialState.explorerOpen) : true
@@ -334,14 +328,20 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   }, [zoomLevel]);
 
   useEffect(() => {
+    if (accountFilter === 'all') return;
+    if (accountFilter === '__external__') {
+      if (repos.length > 0 && !repos.some((r) => Boolean(r.isExternalOrigin))) {
+        setAccountFilter('all');
+      }
+      return;
+    }
     if (
-      accountFilter !== 'all' &&
       accounts.length > 0 &&
       !accounts.some((a) => a.name.toLowerCase() === accountFilter.toLowerCase())
     ) {
       setAccountFilter('all');
     }
-  }, [accounts, accountFilter]);
+  }, [accounts, repos, accountFilter]);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -437,11 +437,20 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     async (targetPath: string, openWorkspace = false): Promise<boolean> => {
       if (!targetPath) return false;
       const seq = ++inspectSeqRef.current;
+      const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
       setInspecting(true);
+      if (openWorkspace) {
+        setInspection((prev) => (prev && norm(prev.repoPath) === norm(targetPath) ? prev : null));
+        setActiveRepoPath(targetPath);
+        setPage('workspace');
+      }
       try {
         const res = await inspectRepoConfig(targetPath);
         if (seq !== inspectSeqRef.current) return false;
         if (!res || !res.isGitRepo || !res.repoPath) {
+          if (openWorkspace) {
+            setActiveRepoPath((cur) => (norm(cur) === norm(targetPath) ? '' : cur));
+          }
           toast('Selected folder is not a valid Git repository (.git required).', 'warning');
           addLog('inspect', `Ignored non-Git folder: ${targetPath}`, 'err');
           return false;
@@ -689,6 +698,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     const base: CommandItem[] = [
       { id: 'nav-overview', group: 'Navigate', label: 'Overview (Projects & Pre-Push Digest)', kind: 'view', run: () => setPage('overview') },
       { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & Rules (Profiles, Tokens, SSH)', kind: 'view', run: () => openAccountsTab('profiles') },
+      { id: 'nav-devices', group: 'Navigate', label: 'Devices & Sync (Projects, Devices, Transfers)', kind: 'view', run: () => setPage('devices') },
       { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (Folders & Clone URLs)', kind: 'repo', run: () => openAccountsTab('rules') },
       { id: 'nav-system', group: 'Navigate', label: 'Settings & Health (CLI, Doctor, Backup)', kind: 'view', run: () => openSystemTab('general') },
       { id: 'act-clone', group: 'Action', label: 'Clone or New Project...', kind: 'repo', run: () => setCloneModalOpen(true) },
@@ -766,19 +776,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, repos, activeRepoPath, theme, zoomIn, zoomOut, zoomReset]);
 
-  useEffect(() => {
-    if (
-      accountFilter !== 'all' &&
-      accounts.length > 0 &&
-      !accounts.some((a) => a.name.toLowerCase() === accountFilter.toLowerCase())
-    ) {
-      setAccountFilter('all');
-    }
-  }, [accounts, accountFilter]);
-
   const allWarnCount = repos.filter((r) => r.hasIssue).length;
   const scopedRepos = useMemo(
-    () => (accountFilter === 'all' ? repos : repos.filter((r) => repoMatchesAccount(r, accountFilter))),
+    () => (accountFilter === 'all' ? repos : repos.filter((r) => repoBelongsToAccount(r, accountFilter))),
     [repos, accountFilter]
   );
   const warnRepoCount = scopedRepos.filter((r) => r.hasIssue).length;
@@ -786,7 +786,16 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     let list = repoFilter === 'warn' && warnRepoCount > 0 ? scopedRepos.filter((r) => r.hasIssue) : scopedRepos;
     const q = repoSearch.trim().toLowerCase();
     if (q) {
-      list = list.filter((r) => r.path.toLowerCase().includes(q) || (r.accountName || '').toLowerCase().includes(q));
+      list = list.filter(
+        (r) =>
+          r.path.toLowerCase().includes(q) ||
+          (r.accountName || '').toLowerCase().includes(q) ||
+          (r.userName || '').toLowerCase().includes(q) ||
+          (r.userEmail || '').toLowerCase().includes(q) ||
+          (r.repoAuthorName || '').toLowerCase().includes(q) ||
+          (r.repoAuthorEmail || '').toLowerCase().includes(q) ||
+          (r.remoteOwner || '').toLowerCase().includes(q)
+      );
     }
     return list;
   }, [scopedRepos, repoFilter, warnRepoCount, repoSearch]);
@@ -925,6 +934,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
   return (
     <div className="h-full w-full flex flex-col bg-app-chrome text-app-text overflow-hidden">
+      <div id="app-shell" className="h-full w-full flex flex-col min-h-0 overflow-hidden">
       {/* Top Workbench Header */}
       <header
         onDoubleClick={(e) => {
@@ -1022,9 +1032,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           </button>
           <button
             type="button"
-            onClick={() => setShelfDrawerOpen(true)}
-            className="btn-ghost h-7 px-2 hidden sm:inline-flex text-app-muted hover:text-app-text"
-            title="Device Shelf, Export/Import & Office LAN Sync"
+            onClick={() => setPage('devices')}
+            className={`btn-ghost h-7 px-2 hidden sm:inline-flex ${
+              page === 'devices' ? 'bg-app-hover text-app-text' : 'text-app-muted hover:text-app-text'
+            }`}
+            title="Devices & Sync (Projects, Trusted Devices & Transfers)"
           >
             <Laptop className="w-3.5 h-3.5 text-app-accent-soft" />
             <span className="hidden md:inline">Devices</span>
@@ -1115,6 +1127,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 } else if (item.id === 'accounts' && (accounts.length > 0 || staleRulesCount > 0)) {
                   badgeText = String(accounts.length);
                   badgeWarn = staleRulesCount > 0;
+                } else if (item.id === 'devices') {
+                  const incomingCount = vaultSnapshots.filter((s) => s.fromOtherDevice).length;
+                  if (incomingCount > 0) badgeText = String(incomingCount);
                 }
                 return (
                   <button
@@ -1149,7 +1164,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <div className="flex-1 min-h-0 flex flex-col py-2">
               <div className="px-3 py-1 flex items-center justify-between gap-1 shrink-0">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-app-dim truncate">
-                  {accountFilter === 'all' ? `Projects (${scopedRepos.length})` : `${accountFilter} (${scopedRepos.length})`}
+                  {accountFilter === 'all'
+                    ? `Projects (${scopedRepos.length})`
+                    : accountFilter === '__external__'
+                      ? `External / Cloned (${scopedRepos.length})`
+                      : `${accountFilter} (${scopedRepos.length})`}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   {warnRepoCount > 0 && (
@@ -1356,7 +1375,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onOpenCloneModal={() => setCloneModalOpen(true)}
                   onOpenDiagnose={(rp) => openDiagnoseModal(rp)}
                   onOpenSettingsFolders={() => openSystemTab('general', true)}
-                  onOpenDeviceShelf={() => setShelfDrawerOpen(true)}
+                  onOpenDeviceShelf={() => setPage('devices')}
                   onRefreshAll={async () => {
                     await refreshAll();
                     if (activeRepoPath) await inspectRepo(activeRepoPath);
@@ -1413,6 +1432,18 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 />
               )}
 
+              {page === 'devices' && (
+                <DevicesSyncView
+                  activeRepoPath={activeRepoPath}
+                  seedRepos={repos}
+                  onImportedRepo={async (repoDir) => {
+                    await scanRepos();
+                    await inspectRepo(repoDir, true);
+                  }}
+                  onRefreshShell={refreshAll}
+                />
+              )}
+
               {page === 'system' && (
                 <SystemView
                   theme={theme}
@@ -1428,6 +1459,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onRefresh={refreshAll}
                   activeRepoPath={activeRepoPath}
                   onScanRepos={scanRepos}
+                  cliAvailable={stats?.cliAvailable}
                 />
               )}
             </ErrorBoundary>
@@ -1548,6 +1580,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           <span className="px-2 text-[11px] font-mono text-app-dim">v2.6.2</span>
         </div>
       </footer>
+      </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={commandItems} />
 
@@ -1574,17 +1607,6 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         initialErrorText={diagnoseInitialErr}
         onAnalyze={handleAnalyzeError}
         onApplyFix={handleApplyFix}
-      />
-
-      <DeviceShelfDrawer
-        open={shelfDrawerOpen}
-        onClose={() => setShelfDrawerOpen(false)}
-        activeRepoPath={activeRepoPath}
-        onImportedRepo={async (repoDir) => {
-          setShelfDrawerOpen(false);
-          await scanRepos();
-          await inspectRepo(repoDir, true);
-        }}
       />
 
       {/* Focused Quick Profile Switch Popover Modal */}

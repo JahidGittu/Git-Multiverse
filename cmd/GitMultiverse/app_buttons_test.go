@@ -749,8 +749,9 @@ func TestAppDeviceShelfAndSyncConfig_RPC(t *testing.T) {
 
 	syncDir := filepath.Join(tmpHome, "CloudSync")
 	_ = os.MkdirAll(syncDir, 0755)
-	if err := app.SaveSyncConfig(services.SyncConfig{Policy: services.RoutingPolicyFolder, SyncFolder: syncDir}); err != nil {
-		t.Fatalf("SaveSyncConfig failed: %v", err)
+	// P0 safety: cannot enable active policy without approved projects allowlist
+	if err := app.SaveSyncConfig(services.SyncConfig{Policy: services.RoutingPolicyFolder, SyncFolder: syncDir}); err == nil {
+		t.Fatalf("expected SaveSyncConfig without approved watchedRepos to fail closed")
 	}
 
 	repoDir := filepath.Join(tmpHome, "Projects", "shelf-app")
@@ -762,6 +763,15 @@ func TestAppDeviceShelfAndSyncConfig_RPC(t *testing.T) {
 	runGitTest(t, repoDir, "add", "app.txt")
 	runGitTest(t, repoDir, "commit", "-m", "init")
 	_ = os.WriteFile(filepath.Join(repoDir, "draft.txt"), []byte("unsaved draft"), 0644)
+
+	if err := app.SaveSyncConfig(services.SyncConfig{
+		Policy:       services.RoutingPolicyFolder,
+		SyncFolder:   syncDir,
+		SyncScope:    "selected",
+		WatchedRepos: []string{repoDir},
+	}); err != nil {
+		t.Fatalf("SaveSyncConfig with selected project failed: %v", err)
+	}
 
 	// Export and Import .gmshelf bundle via App RPC
 	outBundle := filepath.Join(tmpHome, "export.gmshelf")
@@ -776,7 +786,12 @@ func TestAppDeviceShelfAndSyncConfig_RPC(t *testing.T) {
 		t.Fatalf("ImportRepoShelfBundle failed: %+v err=%v", impRes, err)
 	}
 
-	// SendSmartSync routes to mapped SyncFolder when policy == folder
+	// Unapproved destRepo must be rejected by SendSmartSync allowlist check!
+	if _, blockErr := app.SendSmartSync(destRepo, "Pass#Shelf1", "", false); blockErr == nil {
+		t.Fatalf("expected SendSmartSync on unapproved repo %s to fail closed", destRepo)
+	}
+
+	// SendSmartSync routes approved repoDir to mapped SyncFolder when policy == folder
 	syncRes, err := app.SendSmartSync(repoDir, "Pass#Shelf1", "", false)
 	if err != nil || syncRes.RouteUsed != "sync-folder" {
 		t.Fatalf("SendSmartSync folder route failed: %+v err=%v", syncRes, err)

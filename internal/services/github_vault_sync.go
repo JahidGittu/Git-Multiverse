@@ -492,8 +492,7 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 	if err != nil {
 		return nil, err
 	}
-	var peerKeys []string
-	seen := make(map[string]bool)
+	var discoveredRecords []GitHubVaultDeviceRecord
 	for _, it := range items {
 		if it.Type != "" && it.Type != "file" {
 			continue
@@ -506,22 +505,25 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 			continue
 		}
 		var rec GitHubVaultDeviceRecord
-		if json.Unmarshal(raw, &rec) != nil {
+		if json.Unmarshal(raw, &rec) != nil || strings.TrimSpace(rec.DeviceID) == "" {
 			continue
 		}
-		for _, k := range []string{rec.AgeRecipient, rec.EnvAgeRecipient} {
-			k = strings.TrimSpace(k)
-			if k == "" || seen[k] {
-				continue
-			}
-			if _, _, pErr := ParseRecipientStrings([]string{k}); pErr == nil {
-				seen[k] = true
-				peerKeys = append(peerKeys, k)
-			}
+		discoveredRecords = append(discoveredRecords, rec)
+	}
+	trustedPeers, err := ReconcileGitHubVaultDevices(discoveredRecords)
+	if err != nil {
+		return nil, err
+	}
+	ring := make([]string, 0, len(trustedPeers)+2)
+	seen := make(map[string]bool)
+	for _, k := range append([]string{dev.AgeRecipient, envRecip}, trustedPeers...) {
+		t := strings.TrimSpace(k)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			ring = append(ring, t)
 		}
 	}
-	CacheGitHubVaultPeerRecipients(peerKeys)
-	return peerKeys, nil
+	return ring, nil
 }
 
 func isEncryptedShelfBlob(b []byte) bool {
@@ -762,7 +764,7 @@ func SyncGitHubDeviceRing(ctx context.Context, db *gorm.DB, userID uuid.UUID, pr
 	if len(merged) == 0 && firstErr != nil {
 		return nil, firstErr
 	}
-	CacheGitHubVaultPeerRecipients(merged)
+	// ReconcileGitHubVaultDevices already caches strictly trusted, non-revoked keys.
 	return merged, nil
 }
 
@@ -939,7 +941,7 @@ func repoHasLocalOrUnpushedState(repoDir string) bool {
 // syncs modified snapshots via Adaptive Smart Routing (LAN -> GitHub Private Vault -> Sync Folder).
 func AutoSyncWatchedRepos(ctx context.Context, db *gorm.DB, userID uuid.UUID, repoPaths []string, force bool) (*AutoSyncRunSummary, error) {
 	cfg := LoadSyncConfig()
-	if cfg.Policy == RoutingPolicyPaused {
+	if cfg.Policy == RoutingPolicyPaused || !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") || len(cfg.WatchedRepos) == 0 {
 		return &AutoSyncRunSummary{}, nil
 	}
 	var devRing []string

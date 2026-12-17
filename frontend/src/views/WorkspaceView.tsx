@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -93,6 +93,7 @@ export type NavPage =
   | 'overview'
   | 'workspace'
   | 'accounts'
+  | 'devices'
   | 'repos'
   | 'rules'
   | 'guard'
@@ -125,7 +126,7 @@ export default function WorkspaceView({
   stats,
   accounts = [],
   rules = [],
-  inspection,
+  inspection: rawInspection,
   loading,
   onNavigate,
   onOpenAccounts,
@@ -141,6 +142,13 @@ export default function WorkspaceView({
 }: WorkspaceViewProps) {
   const { toast } = useToast();
   const [subTab, setSubTab] = useState<'changes' | 'env' | 'identity' | 'history'>('changes');
+  const userPickedTabRef = useRef(false);
+  const wtSeqRef = useRef(0);
+  const commitsSeqRef = useRef(0);
+  const selectSubTab = (next: 'changes' | 'env' | 'identity' | 'history') => {
+    userPickedTabRef.current = true;
+    setSubTab(next);
+  };
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [selectedAcct, setSelectedAcct] = useState('');
@@ -188,9 +196,15 @@ export default function WorkspaceView({
   const [forcePushed, setForcePushed] = useState(false);
   const [forcePushTip, setForcePushTip] = useState('');
 
-  const effectiveRepo = inspection?.repoPath || repoPath || '';
+  const effectiveRepo = repoPath || rawInspection?.repoPath || '';
+  const inspection = useMemo(() => {
+    if (!rawInspection || !effectiveRepo) return null;
+    const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+    return norm(rawInspection.repoPath) === norm(effectiveRepo) ? rawInspection : null;
+  }, [rawInspection, effectiveRepo]);
 
   const loadWorkingTree = async (target = effectiveRepo, autoPickTab = false) => {
+    const seq = ++wtSeqRef.current;
     if (!target.trim()) {
       setWorkingTree(null);
       setBranches([]);
@@ -203,6 +217,7 @@ export default function WorkspaceView({
         getWorkingTree(target).catch(() => null),
         listRepoBranches(target).catch(() => []),
       ]);
+      if (seq !== wtSeqRef.current) return;
       setWorkingTree(wt);
       setBranches(br);
       if (wt && wt.files.length > 0) {
@@ -213,33 +228,48 @@ export default function WorkspaceView({
           setSelectedFile({ path: targetFile.path, staged: targetFile.staged });
           setDiffLoading(true);
           try {
-            setDiffText(await getFileDiff(target, targetFile.path, targetFile.staged));
+            const diff = await getFileDiff(target, targetFile.path, targetFile.staged);
+            if (seq === wtSeqRef.current) {
+              setDiffText(diff);
+            }
           } catch (e) {
-            setDiffText(String(e));
+            if (seq === wtSeqRef.current) {
+              setDiffText(String(e));
+            }
           } finally {
-            setDiffLoading(false);
+            if (seq === wtSeqRef.current) {
+              setDiffLoading(false);
+            }
           }
         }
       } else {
         setSelectedFile(null);
         setDiffText('');
       }
-      if (autoPickTab) {
+      if (autoPickTab && !userPickedTabRef.current) {
         const hasDirtyOrAhead = Boolean(wt && (wt.files.length > 0 || wt.aheadCount > 0));
         const hasIssues = (inspection?.issues?.length || 0) > 0;
         setSubTab(hasDirtyOrAhead ? 'changes' : hasIssues ? 'identity' : 'changes');
       }
     } finally {
-      setWtLoading(false);
+      if (seq === wtSeqRef.current) {
+        setWtLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    userPickedTabRef.current = false;
     setSelectedAcct('');
     setAuthTestRes(null);
     setSafetyRes(null);
     setForcePushTip('');
     setShipAlert(null);
+    setWorkingTree(null);
+    setBranches([]);
+    setCommits([]);
+    setMismatched([]);
+    setCheckpoints([]);
     setSelectedFile(null);
     setDiffText('');
     setNewBranchOpen(false);
@@ -249,10 +279,19 @@ export default function WorkspaceView({
   }, [effectiveRepo]);
 
   useEffect(() => {
+    if (!inspection || userPickedTabRef.current || wtLoading) return;
+    const hasDirtyOrAhead = Boolean(workingTree && (workingTree.files.length > 0 || workingTree.aheadCount > 0));
+    if (!hasDirtyOrAhead && (inspection.issues?.length || 0) > 0) {
+      setSubTab('identity');
+    }
+  }, [inspection, workingTree, wtLoading]);
+
+  useEffect(() => {
     if (!bulkAcct && accounts.length > 0) setBulkAcct(accounts[0].name);
   }, [accounts, bulkAcct]);
 
   const loadCommits = async (target = effectiveRepo) => {
+    const seq = ++commitsSeqRef.current;
     if (!target.trim()) {
       setCommits([]);
       setMismatched([]);
@@ -265,18 +304,28 @@ export default function WorkspaceView({
         listCommits(target, 20),
         listCheckpoints(target).catch(() => []),
       ]);
+      if (seq !== commitsSeqRef.current) return;
       setCommits(list);
       setCheckpoints(ckpts);
       try {
-        setMismatched(await findMismatchedCommits(target, 30));
+        const mis = await findMismatchedCommits(target, 30);
+        if (seq === commitsSeqRef.current) {
+          setMismatched(mis);
+        }
       } catch {
-        setMismatched([]);
+        if (seq === commitsSeqRef.current) {
+          setMismatched([]);
+        }
       }
     } catch {
-      setCommits([]);
-      setMismatched([]);
+      if (seq === commitsSeqRef.current) {
+        setCommits([]);
+        setMismatched([]);
+      }
     } finally {
-      setCommitsLoading(false);
+      if (seq === commitsSeqRef.current) {
+        setCommitsLoading(false);
+      }
     }
   };
 
@@ -554,7 +603,11 @@ export default function WorkspaceView({
 
         {/* 3 crisp single-line tabs: Daily Cockpit -> Identity & Auth -> History & Config */}
         <div className="flex flex-col gap-2 pt-1">
-          <div className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit overflow-x-auto max-w-full">
+          <div
+            role="tablist"
+            aria-label="Project sections"
+            className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit overflow-x-auto max-w-full"
+          >
             {(
               [
                 [
@@ -569,12 +622,23 @@ export default function WorkspaceView({
                 ['identity', `Identity & Auth${issues.length > 0 ? ` (${issues.length})` : ''}`],
                 ['history', `History & Config${alertCommitCount > 0 ? ` (${alertCommitCount})` : ''}`],
               ] as const
-            ).map(([id, label]) => (
+            ).map(([id, label], idx, arr) => (
               <button
                 key={id}
+                role="tab"
+                aria-selected={subTab === id}
                 type="button"
-                onClick={() => setSubTab(id)}
-                className={`px-3 py-1 rounded text-xs font-medium whitespace-nowrap transition-colors ${
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    selectSubTab(arr[(idx + 1) % arr.length][0]);
+                  } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    selectSubTab(arr[(idx - 1 + arr.length) % arr.length][0]);
+                  }
+                }}
+                onClick={() => selectSubTab(id)}
+                className={`px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors ${
                   subTab === id
                     ? 'bg-app-selected text-app-selected-text'
                     : 'text-app-muted hover:text-app-text'
@@ -855,7 +919,7 @@ export default function WorkspaceView({
                   <button
                     type="button"
                     onClick={() => {
-                      setSubTab('identity');
+                      selectSubTab('identity');
                       onOpenDiagnose(shipAlert.message);
                     }}
                     className="btn-primary py-1"
@@ -864,7 +928,7 @@ export default function WorkspaceView({
                   </button>
                 )}
                 {shipAlert.blockedBy === 'identity' && (
-                  <button type="button" onClick={() => setSubTab('identity')} className="btn-primary py-1">
+                  <button type="button" onClick={() => selectSubTab('identity')} className="btn-primary py-1">
                     Open Identity &amp; Auth
                   </button>
                 )}
@@ -1268,7 +1332,7 @@ export default function WorkspaceView({
       )}
 
       {/* SUB-TAB: .ENV VAULT & TEAMMATE SSH SHARING */}
-      {subTab === 'env' && <EnvPanel repoPath={effectiveRepo} />}
+      {subTab === 'env' && <EnvPanel key={effectiveRepo} repoPath={effectiveRepo} />}
 
       {/* SUB-TAB 2: IDENTITY & AUTH */}
       {subTab === 'identity' && (
@@ -1285,7 +1349,7 @@ export default function WorkspaceView({
               </div>
               <button
                 type="button"
-                onClick={() => setSubTab('history')}
+                onClick={() => selectSubTab('history')}
                 className="btn-secondary py-1 shrink-0"
               >
                 Inspect Settings

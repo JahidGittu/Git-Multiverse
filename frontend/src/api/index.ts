@@ -53,6 +53,7 @@ import type {
   CommitSuggestResult,
   SyncConfig,
   PairedDevice,
+  DeviceTrustRecord,
   ShelfExportResult,
   ShelfImportResult,
   FolderSnapshotSummary,
@@ -1465,15 +1466,32 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         policy: 'paused',
         syncFolder: '',
         autoIncludeEnv: true,
-        autoOnCommit: true,
+        autoOnCommit: false,
         syncScope: 'selected',
         watchedRepos: [defaultPath],
-        autoWatchNewRepos: true,
+        autoWatchNewRepos: false,
         experimentalLanEnabled: false,
       } satisfies SyncConfig as T;
     case 'SaveSyncConfig':
+    case 'ApproveTrustedDevice':
+    case 'RevokeTrustedDevice':
     case 'StopLANReceiveSession':
       return undefined as T;
+    case 'ListDeviceTrustRecords':
+      return [
+        {
+          deviceId: 'self-local',
+          deviceName: 'This Workstation',
+          source: 'self',
+          ageRecipient: 'age1pq1localdeviceexamplekey0000',
+          fingerprint: 'SHA256:9f4a21c07b1184e2',
+          keyHash: '9f4a21c07b1184e2',
+          trustStatus: 'trusted',
+          isSelf: true,
+          firstSeenAt: new Date().toISOString(),
+          approvedAt: new Date().toISOString(),
+        },
+      ] satisfies DeviceTrustRecord[] as T;
     case 'IsAutoShadowEnvEnabled':
       return true as T;
     case 'SetAutoShadowEnvEnabled':
@@ -1586,6 +1604,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         hasConflict: false,
       } satisfies ShelfImportResult as T;
     case 'SendSmartSync':
+    case 'SendOneOffTransfer':
       return {
         routeUsed: 'lan-direct',
         manifest: {
@@ -1919,6 +1938,12 @@ export const sendSmartSync = (
   targetPeerAddr = '',
   includeEnv = false
 ) => callGo<SmartSyncResult>('SendSmartSync', repoPath, passphrase, targetPeerAddr, includeEnv);
+export const sendOneOffTransfer = (
+  repoPath: string,
+  passphrase = '',
+  targetPeerAddr = '',
+  includeEnv = false
+) => callGo<SmartSyncResult>('SendOneOffTransfer', repoPath, passphrase, targetPeerAddr, includeEnv);
 export const startLANReceiveSession = (destRootDir = '', passphrase = '') =>
   callGo<LANReceiveStatus>('StartLANReceiveSession', destRootDir, passphrase);
 export const stopLANReceiveSession = () => callGo<void>('StopLANReceiveSession');
@@ -1930,6 +1955,12 @@ export const setAutoShadowEnvEnabled = (repoPath: string, enabled: boolean) =>
   callGo<AutoShadowResult>('SetAutoShadowEnvEnabled', repoPath, enabled);
 export const syncGitHubDeviceRing = () =>
   callGo<number>('SyncGitHubDeviceRing');
+export const listDeviceTrustRecords = () =>
+  asList(callGo<DeviceTrustRecord[]>('ListDeviceTrustRecords'));
+export const approveTrustedDevice = (deviceID: string) =>
+  callGo<void>('ApproveTrustedDevice', deviceID);
+export const revokeTrustedDevice = (deviceID: string) =>
+  callGo<void>('RevokeTrustedDevice', deviceID);
 export const listGitHubVaultSnapshots = () =>
   asList(callGo<GitHubVaultSnapshotSummary[]>('ListGitHubVaultSnapshots'));
 export const pullGitHubVaultSnapshot = (

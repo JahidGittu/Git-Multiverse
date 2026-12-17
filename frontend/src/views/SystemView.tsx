@@ -51,6 +51,7 @@ interface SystemViewProps {
   onRefresh: () => Promise<void>;
   activeRepoPath?: string;
   onScanRepos?: () => Promise<void>;
+  cliAvailable?: boolean | null;
 }
 
 const SHELL_SNIPPETS = [
@@ -86,13 +87,15 @@ export default function SystemView({
   onRefresh,
   activeRepoPath = '',
   onScanRepos,
+  cliAvailable,
 }: SystemViewProps) {
   const { toast } = useToast();
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
-  const [cliInPath, setCliInPath] = useState<boolean | null>(null);
+  const [cliInPath, setCliInPath] = useState<boolean | null>(cliAvailable ?? null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
   const [installing, setInstalling] = useState(false);
   const [scanRootsList, setScanRootsList] = useState<string[]>([]);
+  const [rootsLoaded, setRootsLoaded] = useState(false);
   const [newScanRoot, setNewScanRoot] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -107,15 +110,25 @@ export default function SystemView({
   const healthRef = useRef<HTMLDivElement>(null);
 
   const loadInfo = async () => {
-    const [info, roots, stats] = await Promise.all([
-      getSystemInfo().catch(() => null),
-      getScanRoots().catch(() => []),
-      getDashboardStats().catch(() => null),
-    ]);
-    setSysInfo(info);
-    setScanRootsList(Array.isArray(roots) ? roots : []);
-    if (stats) setCliInPath(Boolean(stats.cliAvailable));
+    try {
+      const [info, roots, stats] = await Promise.all([
+        getSystemInfo().catch(() => null),
+        getScanRoots().catch(() => []),
+        getDashboardStats().catch(() => null),
+      ]);
+      setSysInfo(info);
+      setScanRootsList(Array.isArray(roots) ? roots : []);
+      if (stats) setCliInPath(Boolean(stats.cliAvailable));
+    } finally {
+      setRootsLoaded(true);
+    }
   };
+
+  useEffect(() => {
+    if (cliAvailable !== undefined && cliAvailable !== null) {
+      setCliInPath(cliAvailable);
+    }
+  }, [cliAvailable]);
 
   useEffect(() => {
     loadInfo();
@@ -284,7 +297,7 @@ export default function SystemView({
               <StatusPill
                 tone="muted"
                 withIcon={false}
-                label={`${scanRootsList.length} Active Root(s)`}
+                label={rootsLoaded ? `${scanRootsList.length} Active Root(s)` : 'Loading roots...'}
               />
             </div>
 
@@ -318,7 +331,12 @@ export default function SystemView({
             </div>
 
             <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
-              {scanRootsList.length === 0 ? (
+              {!rootsLoaded && scanRootsList.length === 0 ? (
+                <div className="px-3 py-2.5 flex items-center gap-2 text-xs text-app-muted">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-app-accent-soft" />
+                  <span>Loading watched folders...</span>
+                </div>
+              ) : scanRootsList.length === 0 ? (
                 <div className="px-3 py-2.5 flex items-center justify-between text-xs text-app-muted">
                   <span className="font-mono">Developer Folders (~/Projects, ~/Desktop, ~/Documents)</span>
                   <span className="pill-muted">Default</span>
@@ -433,8 +451,8 @@ export default function SystemView({
                   <code className="font-mono">gitm</code> Terminal Command
                 </span>
                 <StatusPill
-                  tone={cliInPath ? 'ok' : 'warn'}
-                  label={cliInPath ? 'Installed in PATH' : 'Not in PATH Yet'}
+                  tone={cliInPath === null ? 'muted' : cliInPath ? 'ok' : 'warn'}
+                  label={cliInPath === null ? 'Checking PATH...' : cliInPath ? 'Installed in PATH' : 'Not in PATH Yet'}
                 />
                 {sysInfo && <span className="pill-muted">{sysInfo.os}/{sysInfo.arch}</span>}
               </div>
@@ -447,9 +465,9 @@ export default function SystemView({
                 </div>
               )}
             </div>
-            <button type="button" onClick={handleInstallCLI} disabled={installing} className="btn-primary shrink-0">
+            <button type="button" onClick={handleInstallCLI} disabled={installing || cliInPath === null} className="btn-primary shrink-0">
               {installing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {installing ? 'Installing...' : cliInPath ? 'Repair CLI & Shortcuts' : 'Install CLI to PATH'}
+              {installing ? 'Installing...' : cliInPath === null ? 'Checking...' : cliInPath ? 'Repair CLI & Shortcuts' : 'Install CLI to PATH'}
             </button>
           </div>
 

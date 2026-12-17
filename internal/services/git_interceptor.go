@@ -249,9 +249,15 @@ func (gi *GitInterceptor) handleCloneCommand(args []string) error {
 		return errors.New("GitMultiverse database unavailable for account detection")
 	}
 
-	account, pattern, confidence, err := gi.detectAccountInternal(url)
+	account, pattern, confidence, err := gi.DetectAccountStrict(url)
 	if err != nil {
 		return err
+	}
+	if account == nil {
+		account, confidence, err = gi.resolveSafeFallbackAccountForClone(url)
+		if err != nil {
+			return err
+		}
 	}
 
 	err = gi.executeGitCloneForAccount(url, targetPath, otherArgs, account)
@@ -318,6 +324,49 @@ func (gi *GitInterceptor) DetectAccountStrict(url string) (*models.Account, *mod
 		return res.Account, res.Pattern, res.Confidence, nil
 	}
 	return nil, nil, 0, nil
+}
+
+// resolveSafeFallbackAccountForClone resolves an account without silent cross-account fallback:
+// permits exact repository owner/username match or a single explicitly marked default account,
+// and fails closed across ambiguous multiple accounts.
+func (gi *GitInterceptor) resolveSafeFallbackAccountForClone(url string) (*models.Account, float64, error) {
+	parsed := pkgGit.ParseURL(url)
+	if !parsed.IsValid {
+		return nil, 0, fmt.Errorf("invalid git URL: %s", url)
+	}
+	if gi.db == nil {
+		return nil, 0, errors.New("database unavailable")
+	}
+	var accounts []models.Account
+	if err := gi.db.Where("is_active = ?", true).Find(&accounts).Error; err != nil {
+		return nil, 0, err
+	}
+	if len(accounts) == 0 {
+		return nil, 0, ErrNoAccountsConfigured
+	}
+	if parsed.Owner != "" {
+		var ownerMatches []models.Account
+		for _, a := range accounts {
+			if parsed.Provider != "" && a.Provider != "" && !strings.EqualFold(a.Provider, parsed.Provider) {
+				continue
+			}
+			if strings.EqualFold(parsed.Owner, a.Username) || strings.EqualFold(parsed.Owner, a.Name) {
+				ownerMatches = append(ownerMatches, a)
+			}
+		}
+		if len(ownerMatches) == 1 {
+			m := ownerMatches[0]
+			return &m, 0.92, nil
+		}
+		if len(ownerMatches) > 1 {
+			return nil, 0, fmt.Errorf("ambiguous clone: multiple accounts match owner %q — use 'gitm clone %s --account <name>'", parsed.Owner, url)
+		}
+	}
+	if len(accounts) == 1 && accounts[0].IsDefault {
+		acc := accounts[0]
+		return &acc, 0.60, nil
+	}
+	return nil, 0, fmt.Errorf("no account rule matched %s — choose explicitly via 'gitm clone %s --account <name>' or add an auto-switch rule", url, url)
 }
 
 // detectAccountInternal uses unified pkg/git URL parsing and pkg/detection scoring.

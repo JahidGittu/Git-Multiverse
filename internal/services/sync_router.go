@@ -89,6 +89,7 @@ type PairedDevice struct {
 	DeviceName   string    `json:"deviceName"`
 	AgeRecipient string    `json:"ageRecipient"`
 	TLSSPKIHash  string    `json:"tlsSpkiHash"`
+	TrustStatus  string    `json:"trustStatus,omitempty"` // trusted | revoked
 	LastAddr     string    `json:"lastAddr,omitempty"`
 	PairedAt     time.Time `json:"pairedAt"`
 }
@@ -125,9 +126,10 @@ func normalizeWatchedRepoKey(repoDir string) string {
 }
 
 // IsRepoWatchedForSync reports whether repoDir is authorized under the current SyncConfig scope.
+// Enforces default-deny: requires explicit "selected" scope and a non-empty approved allowlist.
 func IsRepoWatchedForSync(cfg SyncConfig, repoDir string) bool {
-	if !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") {
-		return true
+	if !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") || len(cfg.WatchedRepos) == 0 {
+		return false
 	}
 	key := normalizeWatchedRepoKey(repoDir)
 	if key == "" {
@@ -139,6 +141,20 @@ func IsRepoWatchedForSync(cfg SyncConfig, repoDir string) bool {
 		}
 	}
 	return false
+}
+
+// AuthorizeSync validates routing policy, scope safety, and per-repository approval before any transfer runs.
+func AuthorizeSync(cfg SyncConfig, repoDir, targetPeerAddr string, allowOneOffUnwatched bool) error {
+	if cfg.Policy == RoutingPolicyPaused && strings.TrimSpace(targetPeerAddr) == "" {
+		return errors.New("device sync is paused by default (choose approved projects and enable 'auto', 'github-vault', 'lan-only', or 'folder', or use 'gitm shelf export')")
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "workspace") {
+		return errors.New("workspace sync scope is disabled until full workspace authorization is available; choose approved projects instead")
+	}
+	if !allowOneOffUnwatched && !IsRepoWatchedForSync(cfg, repoDir) {
+		return errors.New("sync refused: repository is not in your approved projects allowlist")
+	}
+	return nil
 }
 
 // AddWatchedRepoToSyncConfig adds repoDir to cfg.WatchedRepos if absent and persists sync_config.json.
@@ -595,8 +611,8 @@ func IsExperimentalLANEnabled() bool {
 //   - "auto"     -> P1 Direct LAN (only if GITM_EXPERIMENTAL_LAN=1) -> P2 ProRelay (if configured) -> P3 Sync Folder
 //   - "folder"   -> P3 Sync Folder directly
 func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig, targetPeerAddr string) (*SmartSyncResult, error) {
-	if cfg.Policy == RoutingPolicyPaused && strings.TrimSpace(targetPeerAddr) == "" {
-		return nil, errors.New("device sync is paused by default (enable 'auto', 'github-vault', 'lan-only', or 'folder', or use 'gitm shelf export')")
+	if authErr := AuthorizeSync(cfg, opts.RepoDir, targetPeerAddr, opts.AllowOneOffUnwatched); authErr != nil {
+		return nil, authErr
 	}
 	if (cfg.Policy == RoutingPolicyLANOnly || strings.TrimSpace(targetPeerAddr) != "") && !IsExperimentalLANEnabled() {
 		return nil, errors.New("direct LAN sync is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in, or use GitHub Private Vault / Sync Folder / 'gitm shelf export')")
@@ -1011,6 +1027,7 @@ func PairWithLANPeer(ctx context.Context, peerAddr, pin string) (*PairedDevice, 
 		return nil, err
 	}
 	peer.LastAddr = peerAddr
+	peer.TrustStatus = DeviceTrustStatusTrusted
 	if peer.TLSSPKIHash == "" {
 		peer.TLSSPKIHash = serverSPKI
 	}

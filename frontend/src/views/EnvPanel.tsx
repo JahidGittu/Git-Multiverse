@@ -15,6 +15,7 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
 import {
   discoverRepoTeammates,
@@ -51,6 +52,14 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
   const [teamChecked, setTeamChecked] = useState<Record<string, boolean>>({});
   const [teamCustomInput, setTeamCustomInput] = useState('');
   const [teamCustomList, setTeamCustomList] = useState<string[]>([]);
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
+  const [confirmRotateFile, setConfirmRotateFile] = useState<EnvFileSummary | null>(null);
+  const [confirmTeamAction, setConfirmTeamAction] = useState<{
+    fileName: string;
+    recipients: string[];
+    selectedTeammates: RepoTeammateKey[];
+    removedNames: string[];
+  } | null>(null);
 
   const loadFiles = useCallback(async () => {
     if (!repoPath) return;
@@ -209,11 +218,8 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                     <span className="text-xs font-mono font-semibold text-app-text">{f.name}</span>
                     <StatusPill
                       tone={isVault || f.kind === 'sealed' ? 'ok' : isPlain ? 'warn' : 'info'}
-                      label={isVault ? 'Encrypted Vault (.gitm)' : f.kind === 'sealed' ? 'Sealed Archive (.sealed)' : f.kind === 'template' ? 'Template' : 'Plaintext'}
+                      label={isVault ? 'Protected Vault (.gitm)' : f.kind === 'sealed' ? 'Sealed Archive (.sealed)' : f.kind === 'template' ? 'Template' : 'Plaintext'}
                     />
-                    {isVault && (
-                      <StatusPill tone={cryptoModeTone} label={cryptoModeLabel} />
-                    )}
                     {isPlain && (
                       <StatusPill
                         tone={f.gitIgnored ? 'ok' : 'critical'}
@@ -223,18 +229,40 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                     {f.driftFromPlaintext && (
                       <StatusPill tone="warn" label="Unsynced Changes vs .env.gitm" />
                     )}
-                    <span className="text-[11px] text-app-dim">{f.varCount} {f.varCount === 1 ? 'var' : 'vars'}</span>
+                    <span className="text-xs text-app-dim">{f.varCount} {f.varCount === 1 ? 'var' : 'vars'}</span>
+                    {isVault && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedDetails((prev) => ({ ...prev, [f.name]: !prev[f.name] }))
+                        }
+                        className="text-xs text-app-accent-soft hover:underline"
+                      >
+                        {expandedDetails[f.name] ? 'Hide Technical Details' : 'Details'}
+                      </button>
+                    )}
                   </div>
-                  {isVault && (
-                    <p className="basis-full text-[11px] text-app-muted">
-                      {cryptoMode === 'pq-only'
-                        ? 'Recipient headers indicate hybrid/PQ keys. This scan does not verify the V2 integrity MAC; unlock the vault to verify its authenticated contents and metadata.'
-                        : cryptoMode === 'mixed-pq-non-pq'
-                          ? 'A non-PQ recipient path can recover the same key, so this vault is not PQ-only. This classification is inferred from unverified recipient metadata.'
-                          : cryptoMode === 'non-pq-only'
-                            ? 'Recipient headers indicate non-PQ keys only. This classification is inferred from unverified recipient metadata.'
-                            : 'Recipient metadata is missing or unrecognized. Protection mode cannot be determined from this scan.'}
-                    </p>
+                  {isVault && expandedDetails[f.name] && (
+                    <div className="basis-full p-2.5 rounded bg-app-input/70 border border-app-border text-xs text-app-muted space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-app-text">Encryption metadata (unverified until unlock):</span>
+                        <StatusPill tone={cryptoModeTone} label={cryptoModeLabel} />
+                      </div>
+                      <p>
+                        {cryptoMode === 'pq-only'
+                          ? 'Recipient headers indicate hybrid post-quantum keys. Unlock the vault to verify the V2 whole-file integrity MAC.'
+                          : cryptoMode === 'mixed-pq-non-pq'
+                            ? 'Both PQ and classical SSH recipient paths are present; a classical recipient can unlock the shared DEK.'
+                            : cryptoMode === 'non-pq-only'
+                              ? 'Recipient headers indicate classical SSH keys only.'
+                              : 'Recipient metadata is missing or unrecognized from scan.'}
+                      </p>
+                      {f.recipients && f.recipients.length > 0 && (
+                        <div className="font-mono text-[11px] text-app-dim">
+                          Recipients ({f.recipients.length}): {f.recipients.join(', ')}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -255,21 +283,14 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                         type="button"
                         disabled={Boolean(busy)}
                         onClick={async () => {
-                          if (isVault && f.recipients && f.recipients.length > 0) {
-                            const ok = window.confirm(
-                              `Rotate DEK for ${f.name}?\n\nExisting recipients will be preserved (${f.recipients.length}):\n${f.recipients.join('\n')}`
-                            );
-                            if (!ok) return;
+                          if (isVault) {
+                            setConfirmRotateFile(f);
+                            return;
                           }
                           setBusy(`lock:${f.name}`);
                           try {
-                            if (isPlain) {
-                              const r = await lockRepoEnvFile(repoPath, f.name);
-                              toast(`Encrypted ${r.varCount} vars for ${r.recipientCount} recipient(s) -> ${r.vaultFile.split(/[\\/]/).pop()}`, 'success');
-                            } else {
-                              const r = await rotateRepoEnvFile(repoPath, f.name);
-                              toast(`Rotated key for ${r.varCount} vars (${r.recipientCount} recipient(s) preserved)`, 'success');
-                            }
+                            const r = await lockRepoEnvFile(repoPath, f.name);
+                            toast(`Encrypted ${r.varCount} vars for ${r.recipientCount} recipient(s) -> ${r.vaultFile.split(/[\\/]/).pop()}`, 'success');
                             await loadFiles();
                           } catch (err) {
                             toast(String(err), 'error');
@@ -366,10 +387,18 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                               const next: Record<string, boolean> = {};
                               for (const t of readyTeammates) next[t.username.toLowerCase()] = true;
                               setTeamChecked(next);
+                              setConfirmTeamAction({
+                                fileName: f.name,
+                                recipients: readyTeammates.flatMap((t) =>
+                                  t.sshKeys && t.sshKeys.length > 0 ? t.sshKeys : [`github:${t.username}`]
+                                ),
+                                selectedTeammates: readyTeammates,
+                                removedNames: [],
+                              });
                             }}
-                            className="btn-secondary py-1 text-[11px]"
+                            className="btn-secondary py-1"
                           >
-                            Share with All Ready ({readyTeammates.length})
+                            Review &amp; Share All ({readyTeammates.length})
                           </button>
                           <button
                             type="button"
@@ -425,7 +454,7 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                                 </div>
                                 <span className="text-[11px] text-app-dim truncate">
                                   {t.ready
-                                    ? `${t.keyTypes?.join(', ') || 'ssh-ed25519'} ready`
+                                    ? `Public key found (${t.keyTypes?.join(', ') || 'ssh'}${t.fingerprints?.[0] ? ` · ${t.fingerprints[0].slice(0, 18)}…` : ''} · GitHub key)`
                                     : t.reason || 'No SSH key'}
                                 </span>
                               </button>
@@ -487,26 +516,23 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                         <button
                           type="button"
                           disabled={Boolean(busy) || teamLoading}
-                          onClick={async () => {
-                            setBusy(`team:${f.name}`);
-                            try {
-                              const r = await updateRepoEnvTeamSharing(repoPath, f.name, finalRecipients, true);
-                              toast(
-                                `Encrypted ${r.vaultFile.split(/[\\/]/).pop()} for ${r.recipientCount} recipient key(s)`,
-                                'success'
-                              );
-                              setTeamFile('');
-                              await loadFiles();
-                            } catch (err) {
-                              toast(String(err), 'error');
-                            } finally {
-                              setBusy('');
-                            }
+                          onClick={() => {
+                            const selectedTms = teammates.filter(
+                              (t) => t.ready && teamChecked[t.username.toLowerCase()]
+                            );
+                            const removed = teammates
+                              .filter((t) => t.alreadyIn && !teamChecked[t.username.toLowerCase()])
+                              .map((t) => `@${t.username}`);
+                            setConfirmTeamAction({
+                              fileName: f.name,
+                              recipients: finalRecipients,
+                              selectedTeammates: selectedTms,
+                              removedNames: removed,
+                            });
                           }}
                           className="btn-primary py-1"
                         >
-                          {busy === `team:${f.name}` && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          Save &amp; Encrypt Team Access
+                          Review &amp; Encrypt Access
                         </button>
                       </div>
                     </div>
@@ -586,6 +612,89 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
           })}
         </div>
       )}
+
+      {/* Accessible Confirm Rotate Key Modal */}
+      <ConfirmModal
+        open={Boolean(confirmRotateFile)}
+        onClose={() => setConfirmRotateFile(null)}
+        busy={busy === `lock:${confirmRotateFile?.name}`}
+        title={`Rotate Encryption Key for ${confirmRotateFile?.name || ''}?`}
+        description="Generates a fresh DEK and re-encrypts values. Note: previously decrypted values already saved elsewhere cannot be revoked remotely — rotate upstream API keys/passwords if someone lost access."
+        confirmLabel="Rotate Key"
+        onConfirm={async () => {
+          if (!confirmRotateFile) return;
+          const fname = confirmRotateFile.name;
+          setBusy(`lock:${fname}`);
+          try {
+            const r = await rotateRepoEnvFile(repoPath, fname);
+            toast(`Rotated key for ${r.varCount} vars (${r.recipientCount} recipient(s) preserved)`, 'success');
+            setConfirmRotateFile(null);
+            await loadFiles();
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusy('');
+          }
+        }}
+      >
+        {confirmRotateFile?.recipients && confirmRotateFile.recipients.length > 0 && (
+          <div className="p-2.5 rounded bg-app-input border border-app-border text-xs font-mono text-app-muted max-h-28 overflow-y-auto">
+            {confirmRotateFile.recipients.join('\n')}
+          </div>
+        )}
+      </ConfirmModal>
+
+      {/* Team Access Preview & Consent Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(confirmTeamAction)}
+        onClose={() => setConfirmTeamAction(null)}
+        busy={busy === `team:${confirmTeamAction?.fileName}`}
+        title="Confirm Collaborator Encryption Access"
+        description={
+          confirmTeamAction && confirmTeamAction.selectedTeammates.length === 0 && teamCustomList.length === 0
+            ? 'Encrypting for your own local key only. Collaborators without access will no longer decrypt future changes.'
+            : 'GitHub public SSH keys are collaborator keys fetched from GitHub (not independently verified GitMultiverse devices). Confirm recipients before wrapping secrets:'
+        }
+        confirmLabel="Encrypt & Save Access"
+        onConfirm={async () => {
+          if (!confirmTeamAction) return;
+          const { fileName, recipients } = confirmTeamAction;
+          setBusy(`team:${fileName}`);
+          try {
+            const r = await updateRepoEnvTeamSharing(repoPath, fileName, recipients, true);
+            toast(`Encrypted ${r.vaultFile.split(/[\\/]/).pop()} for ${r.recipientCount} recipient key(s)`, 'success');
+            setConfirmTeamAction(null);
+            setTeamFile('');
+            await loadFiles();
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusy('');
+          }
+        }}
+      >
+        {confirmTeamAction && (
+          <div className="space-y-2 text-xs">
+            {confirmTeamAction.selectedTeammates.length > 0 && (
+              <div className="p-2.5 rounded bg-app-input border border-app-border space-y-1 max-h-36 overflow-y-auto">
+                {confirmTeamAction.selectedTeammates.map((t) => (
+                  <div key={t.username} className="flex items-center justify-between gap-2 font-mono">
+                    <span className="text-app-text">@{t.username}</span>
+                    <span className="text-app-dim">
+                      {t.keyTypes?.join(', ') || 'ssh'} · {t.fingerprints?.[0] ? `${t.fingerprints[0].slice(0, 18)}…` : 'key'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {confirmTeamAction.removedNames.length > 0 && (
+              <div className="p-2 rounded bg-app-warn/10 border border-app-warn/30 text-app-warn">
+                Removing access for {confirmTeamAction.removedNames.join(', ')} protects future edits only — rotate any upstream API/DB secrets they previously viewed.
+              </div>
+            )}
+          </div>
+        )}
+      </ConfirmModal>
     </div>
   );
 }

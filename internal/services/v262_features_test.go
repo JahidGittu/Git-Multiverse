@@ -71,6 +71,8 @@ func TestOriginOwnershipClassifier_ExternalVsBoundVsFork(t *testing.T) {
 	_ = os.MkdirAll(repoExt, 0755)
 	runGitTestCmd(t, "", "init", repoExt)
 	runGitTestCmd(t, repoExt, "remote", "add", "origin", "https://github.com/external-org/cool-oss.git")
+	runGitTestCmd(t, repoExt, "-c", "user.name=OSS Maintainer", "-c", "user.email=maintainer@external.org", "commit", "--allow-empty", "-m", "initial upstream commit")
+	runGitTestCmd(t, repoExt, "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "--allow-empty", "-m", "chore: release notes")
 
 	// 2. User's own casually cloned repo (remote owner matches Username)
 	repoMine := filepath.Join(root, "my-cli")
@@ -106,6 +108,9 @@ func TestOriginOwnershipClassifier_ExternalVsBoundVsFork(t *testing.T) {
 	gotExt := byName["cool-oss"]
 	if !gotExt.IsExternalOrigin || gotExt.OriginOwnership != "external" || gotExt.RemoteOwner != "external-org" || gotExt.OwnerAccount != "" || gotExt.InheritedAccount != "personal" {
 		t.Fatalf("expected external repo classification, got %+v", gotExt)
+	}
+	if gotExt.RepoAuthorName != "OSS Maintainer" || gotExt.RepoAuthorEmail != "maintainer@external.org" {
+		t.Fatalf("expected human RepoAuthor preferring non-bot over github-actions[bot], got name=%q email=%q", gotExt.RepoAuthorName, gotExt.RepoAuthorEmail)
 	}
 
 	gotMine := byName["my-cli"]

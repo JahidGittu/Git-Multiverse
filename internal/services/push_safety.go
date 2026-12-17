@@ -122,22 +122,22 @@ func isSensitiveRepoPath(repoDir, relPath string, preferStaged bool) bool {
 	}
 	if repoDir != "" && preferStaged {
 		if out, err := pkgGit.SafeReadOnly(repoDir, "show", ":"+slash).Output(); err == nil {
-			return !IsVerifiedEncryptedVaultContent(out)
+			return !HasEncryptedVaultStructure(out)
 		}
 	}
 	if repoDir != "" {
 		// Check HEAD blob BEFORE disk when inspecting commits so replaced disk copies cannot hide committed plaintext.
 		if !preferStaged {
 			if out, err := pkgGit.SafeReadOnly(repoDir, "show", "HEAD:"+slash).Output(); err == nil {
-				return !IsVerifiedEncryptedVaultContent(out)
+				return !HasEncryptedVaultStructure(out)
 			}
 		}
 		diskPath := filepath.Join(repoDir, filepath.FromSlash(slash))
-		if IsVerifiedEncryptedVaultFile(diskPath) {
+		if HasEncryptedVaultStructureFile(diskPath) {
 			return false
 		}
 		if out, err := pkgGit.SafeReadOnly(repoDir, "show", "HEAD:"+slash).Output(); err == nil {
-			return !IsVerifiedEncryptedVaultContent(out)
+			return !HasEncryptedVaultStructure(out)
 		}
 	}
 	return true
@@ -371,7 +371,7 @@ func InspectRepoPrePushSafety(repoPath string) (*RepoSafetyReport, error) {
 					low := strings.ToLower(filepath.Base(rel))
 					if isSensitiveEnvOrKeyPath(rel) {
 						if strings.HasSuffix(low, ".gitm") || strings.HasSuffix(low, ".sealed") {
-							if blobData, bErr := pkgGit.SafeReadOnly(absPath, "cat-file", "-p", sha).Output(); bErr == nil && !IsVerifiedEncryptedVaultContent(blobData) {
+							if blobData, bErr := pkgGit.SafeReadOnly(absPath, "cat-file", "-p", sha).Output(); bErr == nil && !HasEncryptedVaultStructure(blobData) {
 								seenFiles[rel] = true
 								rep.EnvFiles = append(rep.EnvFiles, rel)
 							}

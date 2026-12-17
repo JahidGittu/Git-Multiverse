@@ -2662,7 +2662,7 @@ func (a *App) UpdateRepoEnvTeamSharing(repoPath, fileName string, recipients []s
 		IncludeLocal:      true,
 		EnsureIgnore:      true,
 	}
-	if services.IsVerifiedEncryptedVaultFile(full) {
+	if services.HasEncryptedVaultStructureFile(full) {
 		return services.RotateEnvFileWithOptions(root, full, opts)
 	}
 	return services.LockEnvFileWithOptions(root, full, "", opts)
@@ -2677,7 +2677,7 @@ func (a *App) SealRepoEnvForGitHub(repoPath, fileName, githubUser string, allowR
 		return "", err
 	}
 	var plain []byte
-	if services.IsVerifiedEncryptedVaultFile(full) {
+	if services.HasEncryptedVaultStructureFile(full) {
 		entries, eol, dek, dErr := services.DecryptVaultEntries(full, nil)
 		if dErr != nil {
 			return "", dErr
@@ -2711,7 +2711,7 @@ func (a *App) RevealRepoEnvFile(repoPath, fileName string) ([]services.EnvEntry,
 	if _, err := services.EnsureRegularSafeFile(full, true); err != nil {
 		return nil, err
 	}
-	if services.IsVerifiedEncryptedVaultFile(full) {
+	if services.HasEncryptedVaultStructureFile(full) {
 		entries, _, dek, dErr := services.DecryptVaultEntries(full, nil)
 		if dErr != nil {
 			return nil, dErr
@@ -2763,6 +2763,14 @@ func (a *App) GetSyncConfig() services.SyncConfig {
 }
 
 func (a *App) SaveSyncConfig(cfg services.SyncConfig) error {
+	if strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "workspace") {
+		return fmt.Errorf("workspace sync scope is disabled until full workspace authorization is available; select approved projects instead")
+	}
+	if cfg.Policy != services.RoutingPolicyPaused {
+		if !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") || len(cfg.WatchedRepos) == 0 {
+			return fmt.Errorf("select at least one approved project before enabling sync")
+		}
+	}
 	return services.SaveSyncConfig(cfg)
 }
 
@@ -2813,11 +2821,30 @@ func (a *App) SendSmartSync(repoPath, passphrase, targetPeerAddr string, include
 	}
 	cfg := services.LoadSyncConfig()
 	return services.RouteSmartSync(ctx, services.ShelfExportOptions{
-		RepoDir:    repoPath,
-		Passphrase: passphrase,
-		IncludeEnv: includeEnv,
-		DB:         a.db,
-		UserID:     userID,
+		RepoDir:              repoPath,
+		Passphrase:           passphrase,
+		IncludeEnv:           includeEnv,
+		AllowOneOffUnwatched: false,
+		DB:                   a.db,
+		UserID:               userID,
+	}, cfg, targetPeerAddr)
+}
+
+func (a *App) SendOneOffTransfer(repoPath, passphrase, targetPeerAddr string, includeEnv bool) (*services.SmartSyncResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	var userID uuid.UUID
+	if err == nil && user != nil {
+		userID = user.ID
+	}
+	cfg := services.LoadSyncConfig()
+	return services.RouteSmartSync(ctx, services.ShelfExportOptions{
+		RepoDir:              repoPath,
+		Passphrase:           passphrase,
+		IncludeEnv:           includeEnv,
+		AllowOneOffUnwatched: true,
+		DB:                   a.db,
+		UserID:               userID,
 	}, cfg, targetPeerAddr)
 }
 
@@ -2907,6 +2934,18 @@ func (a *App) SyncGitHubDeviceRing() (int, error) {
 	return len(keys), nil
 }
 
+func (a *App) ListDeviceTrustRecords() ([]services.DeviceTrustRecord, error) {
+	return services.ListDeviceTrustRecords()
+}
+
+func (a *App) ApproveTrustedDevice(deviceID string) error {
+	return services.ApproveTrustedDevice(deviceID)
+}
+
+func (a *App) RevokeTrustedDevice(deviceID string) error {
+	return services.RevokeTrustedDevice(deviceID)
+}
+
 func (a *App) ListScanDrives() []string {
 	return services.ListAvailableScanDrives()
 }
@@ -2946,6 +2985,16 @@ func (a *App) AutoSyncAllDevices(force bool) (*services.AutoSyncRunSummary, erro
 		return nil, err
 	}
 	cfg := services.LoadSyncConfig()
+	if cfg.Policy == services.RoutingPolicyPaused {
+		return &services.AutoSyncRunSummary{
+			Errors: []string{"sync is paused — approve projects and enable sync first"},
+		}, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(cfg.SyncScope), "selected") || len(cfg.WatchedRepos) == 0 {
+		return &services.AutoSyncRunSummary{
+			Errors: []string{"no approved projects selected for sync (choose repositories under Devices & Sync)"},
+		}, nil
+	}
 	seen := make(map[string]bool)
 	var repoPaths []string
 	addPath := func(p string) {
@@ -2965,16 +3014,6 @@ func (a *App) AutoSyncAllDevices(force bool) (*services.AutoSyncRunSummary, erro
 	}
 	for _, w := range cfg.WatchedRepos {
 		addPath(w)
-	}
-	if !strings.EqualFold(cfg.SyncScope, "selected") || len(cfg.WatchedRepos) == 0 {
-		roots := a.GetScanRoots()
-		for _, r := range roots {
-			if scanned, sErr := services.ScanRepositories(a.db, ctx, r); sErr == nil {
-				for _, sr := range scanned {
-					addPath(sr.Path)
-				}
-			}
-		}
 	}
 	return services.AutoSyncWatchedRepos(ctx, a.db, user.ID, repoPaths, force)
 }

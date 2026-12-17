@@ -70,14 +70,15 @@ type ShelfEnvelope struct {
 
 // ShelfExportOptions configures `.gmshelf` generation.
 type ShelfExportOptions struct {
-	RepoDir        string
-	OutPath        string
-	Passphrase     string
-	RecipientSpecs []string
-	IncludeEnv     bool
-	ForceLarge     bool
-	DB             *gorm.DB
-	UserID         uuid.UUID
+	RepoDir              string
+	OutPath              string
+	Passphrase           string
+	RecipientSpecs       []string
+	IncludeEnv           bool
+	ForceLarge           bool
+	AllowOneOffUnwatched bool `json:"-"`
+	DB                   *gorm.DB
+	UserID               uuid.UUID
 }
 
 // ShelfExportResult summarizes an exported `.gmshelf` snapshot.

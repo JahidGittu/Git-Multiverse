@@ -155,16 +155,20 @@ func TestSmartSyncRouter_NDALANOnlyAndPinBruteForceLockout(t *testing.T) {
 	syncDir := filepath.Join(tmpHome, "OneDriveWork")
 	_ = os.MkdirAll(syncDir, 0755)
 	if _, rErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoDir, Passphrase: "Pass#LAN"}, SyncConfig{
-		Policy:     RoutingPolicyLANOnly,
-		SyncFolder: syncDir,
+		Policy:       RoutingPolicyLANOnly,
+		SyncScope:    "selected",
+		WatchedRepos: []string{repoDir},
+		SyncFolder:   syncDir,
 	}, "127.0.0.1:1"); rErr == nil {
 		t.Fatalf("expected LAN-Only NDA policy to refuse cloud sync folder fallback when LAN peer unreachable")
 	}
 
 	// Test Live Direct LAN delivery succeeds on paired peer
 	res, err := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoDir, Passphrase: "Pass#LAN"}, SyncConfig{
-		Policy:     RoutingPolicyAuto,
-		SyncFolder: syncDir,
+		Policy:       RoutingPolicyAuto,
+		SyncScope:    "selected",
+		WatchedRepos: []string{repoDir},
+		SyncFolder:   syncDir,
 	}, sess2.Address)
 	if err != nil || res.RouteUsed != "lan-direct" {
 		t.Fatalf("expected RouteUsed='lan-direct', got %+v err=%v", res, err)
@@ -176,8 +180,10 @@ func TestSmartSyncRouter_NDALANOnlyAndPinBruteForceLockout(t *testing.T) {
 	// Test Auto fallback writes cleanly to Sync Folder with 5-snapshot retention when LAN offline
 	for i := 0; i < 7; i++ {
 		resF, fErr := RouteSmartSync(ctx, ShelfExportOptions{RepoDir: repoDir, Passphrase: "Pass#LAN"}, SyncConfig{
-			Policy:     RoutingPolicyFolder,
-			SyncFolder: syncDir,
+			Policy:       RoutingPolicyFolder,
+			SyncScope:    "selected",
+			WatchedRepos: []string{repoDir},
+			SyncFolder:   syncDir,
 		}, "")
 		if fErr != nil || resF.RouteUsed != "sync-folder" {
 			t.Fatalf("folder fallback #%d failed: %+v err=%v", i, resF, fErr)

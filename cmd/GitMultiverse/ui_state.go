@@ -77,7 +77,7 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 		st.Theme = "dark"
 	}
 	switch st.ActiveTab {
-	case "overview", "workspace", "accounts", "repos", "rules", "guard", "system":
+	case "overview", "workspace", "accounts", "devices", "repos", "rules", "guard", "system":
 	default:
 		st.ActiveTab = def.ActiveTab
 	}

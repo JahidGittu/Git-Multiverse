@@ -39,6 +39,7 @@ import type {
   GitHubVaultSnapshotSummary,
   LANReceiveStatus,
   PairedDevice,
+  RepoScanResult,
   ShelfImportResult,
   SyncConfig,
   SyncRoutingPolicy,
@@ -49,6 +50,7 @@ interface DeviceShelfDrawerProps {
   open: boolean;
   onClose: () => void;
   activeRepoPath: string;
+  seedRepos?: RepoScanResult[];
   onImportedRepo: (repoDir: string) => Promise<void>;
 }
 
@@ -56,6 +58,7 @@ export default function DeviceShelfDrawer({
   open,
   onClose,
   activeRepoPath,
+  seedRepos,
   onImportedRepo,
 }: DeviceShelfDrawerProps) {
   const { toast } = useToast();
@@ -99,7 +102,13 @@ export default function DeviceShelfDrawer({
   }, []);
 
   useEffect(() => {
-    if (open) void loadAll();
+    if (open) {
+      void loadAll();
+    } else {
+      setScopePickerOpen(false);
+      setPendingActivationPolicy(null);
+      setPendingPreview(null);
+    }
   }, [open, loadAll]);
 
   const updatePolicy = async (
@@ -166,7 +175,7 @@ export default function DeviceShelfDrawer({
                 ['paused', 'Paused'],
                 ['auto', 'Auto (Smart)'],
                 ['github-vault', 'GitHub Vault'],
-                ['lan-only', 'LAN Only (NDA)'],
+                ['lan-only', 'LAN Only (Exp)'],
                 ['folder', 'Sync Folder'],
               ] as const
             ).map(([val, lbl]) => (
@@ -177,7 +186,7 @@ export default function DeviceShelfDrawer({
                 onClick={() => {
                   const hasSelectedScope =
                     syncCfg.syncScope === 'selected' && (syncCfg.watchedRepos?.length ?? 0) > 0;
-                  if (val !== 'paused' && val !== 'lan-only' && !hasSelectedScope) {
+                  if (val !== 'paused' && !hasSelectedScope) {
                     setPendingActivationPolicy(val);
                     setScopePickerOpen(true);
                     return;
@@ -237,7 +246,7 @@ export default function DeviceShelfDrawer({
                   onChange={(e) => {
                     const v = e.target.checked;
                     setIncludeEnv(v);
-                    void updatePolicy(syncCfg.policy === 'paused' ? 'auto' : syncCfg.policy, syncCfg.syncFolder || '', {
+                    void updatePolicy(syncCfg.policy, syncCfg.syncFolder || '', {
                       autoIncludeEnv: v,
                     });
                   }}
@@ -250,7 +259,7 @@ export default function DeviceShelfDrawer({
                   type="checkbox"
                   checked={Boolean(syncCfg.autoOnCommit)}
                   onChange={(e) =>
-                    void updatePolicy(syncCfg.policy === 'paused' ? 'auto' : syncCfg.policy, syncCfg.syncFolder || '', {
+                    void updatePolicy(syncCfg.policy, syncCfg.syncFolder || '', {
                       autoOnCommit: e.target.checked,
                     })
                   }
@@ -305,7 +314,7 @@ export default function DeviceShelfDrawer({
               disabled={Boolean(busy)}
               onClick={async () => {
                 const dir = await selectDirectory('Choose Local Cloud Sync Folder');
-                if (dir) await updatePolicy(syncCfg.policy === 'paused' ? 'auto' : syncCfg.policy, dir);
+                if (dir) await updatePolicy(syncCfg.policy, dir);
               }}
               className="btn-secondary py-1 shrink-0"
             >
@@ -735,6 +744,7 @@ export default function DeviceShelfDrawer({
         }}
         initialWatchedRepos={syncCfg.watchedRepos || []}
         initialAutoWatchNewRepos={syncCfg.autoWatchNewRepos ?? true}
+        seedRepos={seedRepos}
         onSaveSelection={async (watchedRepos, autoWatchNewRepos) => {
           const targetPolicy = pendingActivationPolicy || (watchedRepos.length === 0 ? 'paused' : syncCfg.policy);
           await updatePolicy(targetPolicy, syncCfg.syncFolder || '', {

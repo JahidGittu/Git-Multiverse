@@ -123,6 +123,8 @@ export interface RepoScanResult {
   isExternalOrigin?: boolean;
   remoteOwner?: string;
   inheritedAccount?: string;
+  repoAuthorName?: string;
+  repoAuthorEmail?: string;
   identitySource?: string;
   namespace?: string;
   status: string;
@@ -480,7 +482,7 @@ export interface WorkbenchUIState {
   theme: 'dark' | 'light';
   explorerOpen: boolean;
   outputOpen: boolean;
-  activeTab: 'overview' | 'workspace' | 'accounts' | 'repos' | 'rules' | 'guard' | 'system';
+  activeTab: 'overview' | 'workspace' | 'accounts' | 'devices' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'rules' | 'oauth';
   reposSub: 'clone' | 'rules';
@@ -731,8 +733,25 @@ export interface PairedDevice {
   deviceName: string;
   ageRecipient: string;
   tlsSpkiHash: string;
+  trustStatus?: 'trusted' | 'revoked';
   lastAddr?: string;
   pairedAt: string;
+}
+
+export interface DeviceTrustRecord {
+  deviceId: string;
+  deviceName: string;
+  source: 'self' | 'github-vault' | 'lan' | string;
+  ageRecipient?: string;
+  envAgeRecipient?: string;
+  fingerprint?: string;
+  keyHash: string;
+  trustStatus: 'pending' | 'trusted' | 'revoked';
+  isSelf?: boolean;
+  tamperAlert?: string;
+  firstSeenAt: string;
+  approvedAt?: string;
+  revokedAt?: string;
 }
 
 export interface ShelfManifest {
