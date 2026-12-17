@@ -229,6 +229,20 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                     {f.driftFromPlaintext && (
                       <StatusPill tone="warn" label="Unsynced Changes vs .env.gitm" />
                     )}
+                    {isVault && f.vaultMetadata && (
+                      <StatusPill
+                        tone={
+                          f.vaultMetadata.classification === 'production'
+                            ? 'critical'
+                            : f.vaultMetadata.classification === 'staging'
+                              ? 'warn'
+                              : 'info'
+                        }
+                        withIcon={false}
+                        label={`v3 · ${f.vaultMetadata.classification} · sec#${f.vaultMetadata.secretVersion}`}
+                        title="Scan-time metadata (cryptographically verified against AAD & MAC on unlock)"
+                      />
+                    )}
                     <span className="text-xs text-app-dim">{f.varCount} {f.varCount === 1 ? 'var' : 'vars'}</span>
                     {isVault && (
                       <button
@@ -257,6 +271,11 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                               ? 'Recipient headers indicate classical SSH keys only.'
                               : 'Recipient metadata is missing or unrecognized from scan.'}
                       </p>
+                      {f.vaultMetadata && (
+                        <div className="font-mono text-[11px] text-app-dim">
+                          Bound Metadata (unverified until unlock): vault={f.vaultMetadata.vaultId} · tier={f.vaultMetadata.classification} · sec#={f.vaultMetadata.secretVersion} · epoch={f.vaultMetadata.keyEpoch}
+                        </div>
+                      )}
                       {f.recipients && f.recipients.length > 0 && (
                         <div className="font-mono text-[11px] text-app-dim">
                           Recipients ({f.recipients.length}): {f.recipients.join(', ')}

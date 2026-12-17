@@ -37,13 +37,16 @@ import (
 )
 
 const (
+	envVaultVersion3Header = "# GITM-VAULT-VER=3"
 	envVaultVersion2Header = "# GITM-VAULT-VER=2"
 	envVaultVersionHeader  = "# GITM-VAULT-VER=1"
 	envVaultDEKPrefix      = "# GITM-DEK-AGE="
 	envVaultRecipPrefix    = "# GITM-RECIPIENTS="
 	envVaultRecipSpecPref  = "# GITM-RECIPIENT-SPECS="
+	envVaultMetaPrefix     = "# GITM-META="
 	envVaultFmtPrefix      = "# GITM-FMT="
 	envVaultMACPrefix      = "# GITM-MAC="
+	envEncValueV3Prefix    = "enc:v3:"
 	envEncValueV2Prefix    = "enc:v2:"
 	envEncValuePrefix      = "enc:v1:"
 	envVaultBanner         = "# --- GitMultiverse Encrypted Vault (safe to commit to Git) ---"
@@ -51,6 +54,21 @@ const (
 	maxAgeDEKSlots         = 16
 	maxAgeScryptSlots      = 1
 )
+
+// VaultObjectMetadata binds cryptographic vault identity, workspace/project scope,
+// environment tier, policy version, secret version, key epoch, and ciphertext digest (ADR-008 / Sec 9.3).
+type VaultObjectMetadata struct {
+	SchemaVersion  string `json:"schemaVersion"`
+	VaultID        string `json:"vaultId"`
+	WorkspaceID    string `json:"workspaceId"`
+	ProjectID      string `json:"projectId,omitempty"`
+	EnvironmentID  string `json:"environmentId"`
+	Classification string `json:"classification"` // development | staging | production
+	PolicyVersion  int    `json:"policyVersion"`
+	SecretVersion  uint64 `json:"secretVersion"`
+	KeyEpoch       int    `json:"keyEpoch"`
+	CipherDigest   string `json:"cipherDigest,omitempty"`
+}
 
 var (
 	validGitHubHandleRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
@@ -85,12 +103,14 @@ type EnvFileSummary struct {
 	EncryptedCount     int             `json:"encryptedCount"`
 	HasVaultMate       bool            `json:"hasVaultMate"`
 	DriftFromPlaintext bool            `json:"driftFromPlaintext,omitempty"`
-	Recipients         []string        `json:"recipients,omitempty"`
-	CryptoMode         string          `json:"cryptoMode,omitempty"`
-	Keys               []EnvKeyPreview `json:"keys"`
+	Recipients         []string             `json:"recipients,omitempty"`
+	CryptoMode         string               `json:"cryptoMode,omitempty"`
+	VaultVersion       int                  `json:"vaultVersion,omitempty"`
+	VaultMetadata      *VaultObjectMetadata `json:"vaultMetadata,omitempty"`
+	Keys               []EnvKeyPreview      `json:"keys"`
 }
 
-// EnvLockOptions controls teammate recipient preservation, PQ defaults, and rotation behavior (R2/R9).
+// EnvLockOptions controls teammate recipient preservation, PQ defaults, rotation, and optional v3 metadata binding (R2/R9/ADR-008).
 type EnvLockOptions struct {
 	ExtraRecipients   []string
 	RemoveRecipients  []string
@@ -98,6 +118,7 @@ type EnvLockOptions struct {
 	IncludeLocal      bool
 	AllowClassical    bool // R2: Opt-in to enroll local classical ~/.ssh/*.pub keys alongside PQ age1pq1...
 	EnsureIgnore      bool
+	Metadata          *VaultObjectMetadata
 	PassphrasePrompt  func(string) ([]byte, error)
 }
 
@@ -110,14 +131,16 @@ type EnvRunOptions struct {
 
 // EnvLockResult summarizes a `gitm env lock` or `rotate` operation.
 type EnvLockResult struct {
-	SourceFile        string   `json:"sourceFile"`
-	VaultFile         string   `json:"vaultFile"`
-	VarCount          int      `json:"varCount"`
-	RecipientCount    int      `json:"recipientCount"`
-	Recipients        []string `json:"recipients"`
-	CryptoMode        string   `json:"cryptoMode,omitempty"`
-	RemovedRecipients []string `json:"removedRecipients,omitempty"`
-	GitignoreAdded    bool     `json:"gitignoreAdded"`
+	SourceFile        string               `json:"sourceFile"`
+	VaultFile         string               `json:"vaultFile"`
+	VarCount          int                  `json:"varCount"`
+	RecipientCount    int                  `json:"recipientCount"`
+	Recipients        []string             `json:"recipients"`
+	CryptoMode        string               `json:"cryptoMode,omitempty"`
+	VaultMetadata     *VaultObjectMetadata `json:"vaultMetadata,omitempty"`
+	RemovedRecipients []string             `json:"removedRecipients,omitempty"`
+	OffboardingNote   string               `json:"offboardingNote,omitempty"`
+	GitignoreAdded    bool                 `json:"gitignoreAdded"`
 }
 
 // SSHRecipientCandidate represents an SSH public key fetched or selected for sealing secrets.
@@ -446,14 +469,18 @@ func HasEncryptedVaultStructure(data []byte) bool {
 	vaultVer := 0
 	hasDEK := false
 	hasMAC := false
+	hasMeta := false
 	varCount := 0
 	for _, e := range entries {
 		switch e.Kind {
 		case "comment":
 			t := strings.TrimSpace(e.RawLine)
-			if t == envVaultVersion2Header {
+			switch {
+			case t == envVaultVersion3Header:
+				vaultVer = 3
+			case t == envVaultVersion2Header && vaultVer < 3:
 				vaultVer = 2
-			} else if t == envVaultVersionHeader && vaultVer == 0 {
+			case t == envVaultVersionHeader && vaultVer == 0:
 				vaultVer = 1
 			}
 			if strings.HasPrefix(t, envVaultDEKPrefix) {
@@ -462,18 +489,29 @@ func HasEncryptedVaultStructure(data []byte) bool {
 			if strings.HasPrefix(t, envVaultMACPrefix) {
 				hasMAC = true
 			}
+			if strings.HasPrefix(t, envVaultMetaPrefix) {
+				hasMeta = true
+			}
 		case "var":
 			varCount++
-			if vaultVer == 2 {
+			switch vaultVer {
+			case 3:
+				if !strings.HasPrefix(e.Value, envEncValueV3Prefix) {
+					return false
+				}
+			case 2:
 				if !strings.HasPrefix(e.Value, envEncValueV2Prefix) {
 					return false
 				}
-			} else {
+			default:
 				if !strings.HasPrefix(e.Value, envEncValuePrefix) && !strings.HasPrefix(e.Value, envEncValueV2Prefix) {
 					return false
 				}
 			}
 		}
+	}
+	if vaultVer == 3 {
+		return hasDEK && hasMAC && hasMeta && varCount > 0
 	}
 	if vaultVer == 2 {
 		return hasDEK && hasMAC && varCount > 0
@@ -1080,6 +1118,133 @@ func deriveVaultKeyCommitHex(dek []byte) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
+func normalizeVaultObjectMetadata(in *VaultObjectMetadata) *VaultObjectMetadata {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if strings.TrimSpace(cp.SchemaVersion) == "" {
+		cp.SchemaVersion = "3.0"
+	}
+	cp.Classification = strings.ToLower(strings.TrimSpace(cp.Classification))
+	if cp.Classification == "" {
+		cp.Classification = "development"
+	}
+	cp.EnvironmentID = strings.TrimSpace(cp.EnvironmentID)
+	if cp.EnvironmentID == "" {
+		cp.EnvironmentID = cp.Classification
+	}
+	if cp.PolicyVersion <= 0 {
+		cp.PolicyVersion = 1
+	}
+	if cp.SecretVersion == 0 {
+		cp.SecretVersion = 1
+	}
+	if cp.KeyEpoch <= 0 {
+		cp.KeyEpoch = 1
+	}
+	return &cp
+}
+
+func computeVaultMetadataCommitHex(meta *VaultObjectMetadata) string {
+	norm := normalizeVaultObjectMetadata(meta)
+	if norm == nil {
+		return ""
+	}
+	norm.CipherDigest = "" // Excluded from per-value AAD so cipherDigest covers final encrypted values cleanly.
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func computeVaultV3CipherDigest(wrappedDEK string, varEntries []EnvEntry) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00", wrappedDEK)
+	for _, e := range varEntries {
+		if e.Kind != "var" {
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "%t|%s=%s\x00", e.HasExport, e.Key, e.Value)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func encodeVaultMetaHeader(meta *VaultObjectMetadata) (string, error) {
+	norm := normalizeVaultObjectMetadata(meta)
+	if norm == nil {
+		return "", errors.New("vault metadata is nil")
+	}
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return "", err
+	}
+	return envVaultMetaPrefix + base64.StdEncoding.EncodeToString(b), nil
+}
+
+func decodeVaultMetaHeader(metaHeaderLine string) (*VaultObjectMetadata, error) {
+	rawB64 := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(metaHeaderLine), envVaultMetaPrefix))
+	if rawB64 == "" {
+		return nil, errors.New("empty vault v3 metadata header")
+	}
+	b, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		return nil, fmt.Errorf("decode vault v3 metadata: %w", err)
+	}
+	var meta VaultObjectMetadata
+	if err := json.Unmarshal(b, &meta); err != nil {
+		return nil, fmt.Errorf("parse vault v3 metadata: %w", err)
+	}
+	if strings.TrimSpace(meta.VaultID) == "" || strings.TrimSpace(meta.WorkspaceID) == "" {
+		return nil, errors.New("vault v3 metadata missing required vaultId or workspaceId")
+	}
+	return normalizeVaultObjectMetadata(&meta), nil
+}
+
+// InspectVaultMetadataHeader parses scan-time unverified v3 vault metadata (explicitly unverified until unlock verifies MAC/AAD).
+func InspectVaultMetadataHeader(vaultPath string) (*VaultObjectMetadata, int, error) {
+	if _, err := EnsureRegularSafeFile(vaultPath, true); err != nil {
+		return nil, 0, err
+	}
+	raw, err := os.ReadFile(vaultPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	return inspectVaultMetadataFromRaw(raw)
+}
+
+func inspectVaultMetadataFromRaw(raw []byte) (*VaultObjectMetadata, int, error) {
+	entries, _, err := ParseDotEnv(raw)
+	if err != nil {
+		return nil, 0, err
+	}
+	ver := 0
+	var metaLine string
+	for _, e := range entries {
+		if e.Kind != "comment" {
+			continue
+		}
+		t := strings.TrimSpace(e.RawLine)
+		switch {
+		case t == envVaultVersion3Header:
+			ver = 3
+		case t == envVaultVersion2Header && ver < 3:
+			ver = 2
+		case t == envVaultVersionHeader && ver == 0:
+			ver = 1
+		case strings.HasPrefix(t, envVaultMetaPrefix) && metaLine == "":
+			metaLine = t
+		}
+	}
+	if metaLine != "" {
+		meta, err := decodeVaultMetaHeader(metaLine)
+		return meta, ver, err
+	}
+	return nil, ver, nil
+}
+
 func computeVaultV2WholeFileMAC(dek []byte, wrappedDEK, recipSpecsLine, encFmtLine string, varEntries []EnvEntry) string {
 	// Derive dedicated MAC subkey from DEK + wrappedDEK
 	kdf := hmac.New(sha256.New, dek)
@@ -1099,7 +1264,30 @@ func computeVaultV2WholeFileMAC(dek []byte, wrappedDEK, recipSpecsLine, encFmtLi
 	return base64.StdEncoding.EncodeToString(m.Sum(nil))
 }
 
+func computeVaultV3WholeFileMAC(dek []byte, wrappedDEK, recipSpecsLine, metaHeaderLine, encFmtLine string, varEntries []EnvEntry) string {
+	kdf := hmac.New(sha256.New, dek)
+	_, _ = kdf.Write([]byte("gitm-env:v3:mac-key:"))
+	_, _ = kdf.Write([]byte(wrappedDEK))
+	macKey := kdf.Sum(nil)
+	defer zeroByteSlice(macKey)
+
+	m := hmac.New(sha256.New, macKey)
+	_, _ = fmt.Fprintf(m, "%s\x00%s\x00%s\x00%s\x00%s\x00",
+		envVaultVersion3Header, wrappedDEK, strings.TrimSpace(recipSpecsLine), strings.TrimSpace(metaHeaderLine), strings.TrimSpace(encFmtLine))
+	for _, e := range varEntries {
+		if e.Kind != "var" {
+			continue
+		}
+		_, _ = fmt.Fprintf(m, "%t|%s=%s\x00", e.HasExport, e.Key, e.Value)
+	}
+	return base64.StdEncoding.EncodeToString(m.Sum(nil))
+}
+
 func encryptVaultValue(dek []byte, keyName, plaintext string) (string, error) {
+	return encryptVaultValueWithMeta(dek, keyName, plaintext, "")
+}
+
+func encryptVaultValueWithMeta(dek []byte, keyName, plaintext, metaCommit string) (string, error) {
 	block, err := aes.NewCipher(dek)
 	if err != nil {
 		return "", err
@@ -1112,18 +1300,35 @@ func encryptVaultValue(dek []byte, keyName, plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
+	if metaCommit != "" {
+		aad := []byte("gitm-env:v3:" + keyName + ":" + deriveVaultKeyCommitHex(dek) + ":" + metaCommit)
+		sealed := gcm.Seal(nonce, nonce, []byte(plaintext), aad)
+		return envEncValueV3Prefix + base64.StdEncoding.EncodeToString(sealed), nil
+	}
 	aad := []byte("gitm-env:v2:" + keyName + ":" + deriveVaultKeyCommitHex(dek))
 	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), aad)
 	return envEncValueV2Prefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
 // decryptVaultValue strictly requires encrypted ciphertext (enc:v2: or legacy enc:v1:).
-// Plaintext values inside a vault file are ALWAYS rejected to block injection/downgrade attacks (R2).
 func decryptVaultValue(dek []byte, keyName, encVal string) (string, error) {
+	return decryptVaultValueWithAAD(dek, keyName, encVal, "")
+}
+
+func decryptVaultValueWithAAD(dek []byte, keyName, encVal, metaCommit string) (string, error) {
 	var raw []byte
 	var aad []byte
 	var err error
 	switch {
+	case strings.HasPrefix(encVal, envEncValueV3Prefix):
+		if metaCommit == "" {
+			return "", fmt.Errorf("missing v3 metadata commitment to decrypt %s", keyName)
+		}
+		raw, err = base64.StdEncoding.DecodeString(strings.TrimPrefix(encVal, envEncValueV3Prefix))
+		if err != nil {
+			return "", fmt.Errorf("decode encrypted v3 value for %s: %w", keyName, err)
+		}
+		aad = []byte("gitm-env:v3:" + keyName + ":" + deriveVaultKeyCommitHex(dek) + ":" + metaCommit)
 	case strings.HasPrefix(encVal, envEncValueV2Prefix):
 		raw, err = base64.StdEncoding.DecodeString(strings.TrimPrefix(encVal, envEncValueV2Prefix))
 		if err != nil {
@@ -1152,7 +1357,7 @@ func decryptVaultValue(dek []byte, keyName, encVal string) (string, error) {
 	}
 	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], aad)
 	if err != nil {
-		return "", fmt.Errorf("decrypt %s (key mismatch or tampered value): %w", keyName, err)
+		return "", fmt.Errorf("decrypt %s (key mismatch or tampered value/metadata): %w", keyName, err)
 	}
 	return string(plain), nil
 }
@@ -1170,11 +1375,13 @@ func LockEnvFile(repoDir, srcEnvPath, outVaultPath string, extraRecipientSpecs [
 func isGitmVaultMetaComment(rawLine string) bool {
 	t := strings.TrimSpace(rawLine)
 	return t == envVaultBanner ||
+		t == envVaultVersion3Header ||
 		t == envVaultVersion2Header ||
 		t == envVaultVersionHeader ||
 		strings.HasPrefix(t, envVaultDEKPrefix) ||
 		strings.HasPrefix(t, envVaultRecipPrefix) ||
 		strings.HasPrefix(t, envVaultRecipSpecPref) ||
+		strings.HasPrefix(t, envVaultMetaPrefix) ||
 		strings.HasPrefix(t, envVaultFmtPrefix) ||
 		strings.HasPrefix(t, envVaultMACPrefix)
 }
@@ -1433,6 +1640,9 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 		return nil, err
 	}
 
+	meta := normalizeVaultObjectMetadata(opts.Metadata)
+	metaCommit := computeVaultMetadataCommitHex(meta)
+
 	// Capture encrypted round-trip formatting envelope so `unlock` reproduces exact original bytes
 	// (UTF-8 BOM, mixed EOL, quote styles, empty assignments, multiline PEMs) without leaking plaintext.
 	fmtMeta := envFormatMeta{
@@ -1440,7 +1650,7 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 		ExactBytesB64: base64.StdEncoding.EncodeToString(raw),
 	}
 	fmtMetaJSON, _ := json.Marshal(fmtMeta)
-	encFmtLine, err := encryptVaultValue(dek, "__gitm_fmt__", string(fmtMetaJSON))
+	encFmtLine, err := encryptVaultValueWithMeta(dek, "__gitm_fmt__", string(fmtMetaJSON), metaCommit)
 	zeroByteSlice(fmtMetaJSON)
 	if err != nil {
 		return nil, err
@@ -1467,7 +1677,7 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 			varCount++
 			continue
 		}
-		encVal, cErr := encryptVaultValue(dek, e.Key, plainVal)
+		encVal, cErr := encryptVaultValueWithMeta(dek, e.Key, plainVal, metaCommit)
 		if cErr != nil {
 			return nil, cErr
 		}
@@ -1480,15 +1690,35 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 		return nil, fmt.Errorf("no variables found in %s", filepath.Base(absSrc))
 	}
 
-	fileMAC := computeVaultV2WholeFileMAC(dek, wrappedDEK, recipSpecsLine, envVaultFmtPrefix+encFmtLine, bodyEntries)
-	outEntries := []EnvEntry{
-		{Kind: "comment", RawLine: envVaultBanner},
-		{Kind: "comment", RawLine: envVaultVersion2Header},
-		{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
-		{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
-		{Kind: "comment", RawLine: recipSpecsLine},
-		{Kind: "comment", RawLine: envVaultFmtPrefix + encFmtLine},
-		{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC},
+	var outEntries []EnvEntry
+	if meta != nil {
+		meta.CipherDigest = computeVaultV3CipherDigest(wrappedDEK, bodyEntries)
+		metaHeaderLine, mErr := encodeVaultMetaHeader(meta)
+		if mErr != nil {
+			return nil, mErr
+		}
+		fileMAC := computeVaultV3WholeFileMAC(dek, wrappedDEK, recipSpecsLine, metaHeaderLine, envVaultFmtPrefix+encFmtLine, bodyEntries)
+		outEntries = []EnvEntry{
+			{Kind: "comment", RawLine: envVaultBanner},
+			{Kind: "comment", RawLine: envVaultVersion3Header},
+			{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
+			{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
+			{Kind: "comment", RawLine: recipSpecsLine},
+			{Kind: "comment", RawLine: metaHeaderLine},
+			{Kind: "comment", RawLine: envVaultFmtPrefix + encFmtLine},
+			{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC},
+		}
+	} else {
+		fileMAC := computeVaultV2WholeFileMAC(dek, wrappedDEK, recipSpecsLine, envVaultFmtPrefix+encFmtLine, bodyEntries)
+		outEntries = []EnvEntry{
+			{Kind: "comment", RawLine: envVaultBanner},
+			{Kind: "comment", RawLine: envVaultVersion2Header},
+			{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
+			{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
+			{Kind: "comment", RawLine: recipSpecsLine},
+			{Kind: "comment", RawLine: envVaultFmtPrefix + encFmtLine},
+			{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC},
+		}
 	}
 	outEntries = append(outEntries, bodyEntries...)
 
@@ -1509,6 +1739,7 @@ func LockEnvFileWithOptions(repoDir, srcEnvPath, outVaultPath string, opts EnvLo
 		RecipientCount:    len(recipients),
 		Recipients:        labels,
 		CryptoMode:        classifyVaultCryptoMode(specs),
+		VaultMetadata:     meta,
 		RemovedRecipients: removedLabels,
 		GitignoreAdded:    giAdded,
 	}, nil
@@ -1535,6 +1766,7 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 	vaultVer := 0
 	wrappedDEK := ""
 	recipSpecsLine := ""
+	metaHeaderLine := ""
 	encFmtLine := ""
 	encFmt := ""
 	fileMAC := ""
@@ -1542,7 +1774,9 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 		if e.Kind == "comment" {
 			t := strings.TrimSpace(e.RawLine)
 			switch {
-			case t == envVaultVersion2Header:
+			case t == envVaultVersion3Header:
+				vaultVer = 3
+			case t == envVaultVersion2Header && vaultVer < 3:
 				vaultVer = 2
 			case t == envVaultVersionHeader && vaultVer == 0:
 				vaultVer = 1
@@ -1550,6 +1784,8 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 				wrappedDEK = strings.TrimPrefix(t, envVaultDEKPrefix)
 			case strings.HasPrefix(t, envVaultRecipSpecPref) && recipSpecsLine == "":
 				recipSpecsLine = t
+			case strings.HasPrefix(t, envVaultMetaPrefix) && metaHeaderLine == "":
+				metaHeaderLine = t
 			case strings.HasPrefix(t, envVaultFmtPrefix) && encFmt == "":
 				encFmtLine = t
 				encFmt = strings.TrimPrefix(t, envVaultFmtPrefix)
@@ -1571,8 +1807,33 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 		return nil, eol, nil, nil, err
 	}
 
-	// R2: Verify whole-file integrity MAC BEFORE decrypting any entries in VER=2 vaults.
-	if vaultVer == 2 {
+	// Verify whole-file integrity MAC & metadata commitment BEFORE decrypting any entries in VER=2/3 vaults.
+	metaCommit := ""
+	switch vaultVer {
+	case 3:
+		if fileMAC == "" || metaHeaderLine == "" {
+			zeroByteSlice(dek)
+			return nil, eol, nil, nil, fmt.Errorf("%s failed integrity check: missing required v3 metadata or MAC header", filepath.Base(vaultPath))
+		}
+		parsedMeta, mErr := decodeVaultMetaHeader(metaHeaderLine)
+		if mErr != nil {
+			zeroByteSlice(dek)
+			return nil, eol, nil, nil, fmt.Errorf("%s invalid v3 metadata header: %w", filepath.Base(vaultPath), mErr)
+		}
+		expectedCipherDigest := computeVaultV3CipherDigest(wrappedDEK, entries)
+		if parsedMeta.CipherDigest == "" || !hmac.Equal([]byte(parsedMeta.CipherDigest), []byte(expectedCipherDigest)) {
+			zeroByteSlice(dek)
+			return nil, eol, nil, nil, fmt.Errorf("%s failed ciphertext digest check (tampered ciphertext or metadata)", filepath.Base(vaultPath))
+		}
+		expectedMAC := computeVaultV3WholeFileMAC(dek, wrappedDEK, recipSpecsLine, metaHeaderLine, encFmtLine, entries)
+		gotMACBytes, bErr1 := base64.StdEncoding.DecodeString(fileMAC)
+		wantMACBytes, bErr2 := base64.StdEncoding.DecodeString(expectedMAC)
+		if bErr1 != nil || bErr2 != nil || !hmac.Equal(gotMACBytes, wantMACBytes) {
+			zeroByteSlice(dek)
+			return nil, eol, nil, nil, fmt.Errorf("%s failed v3 whole-file MAC verification (tampered metadata, ciphertext, or header detected)", filepath.Base(vaultPath))
+		}
+		metaCommit = computeVaultMetadataCommitHex(parsedMeta)
+	case 2:
 		if fileMAC == "" {
 			zeroByteSlice(dek)
 			return nil, eol, nil, nil, fmt.Errorf("%s failed integrity check: missing required %s header", filepath.Base(vaultPath), envVaultMACPrefix)
@@ -1588,7 +1849,7 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 
 	var fmtMeta *envFormatMeta
 	if encFmt != "" {
-		if decFmt, fErr := decryptVaultValue(dek, "__gitm_fmt__", encFmt); fErr == nil {
+		if decFmt, fErr := decryptVaultValueWithAAD(dek, "__gitm_fmt__", encFmt, metaCommit); fErr == nil {
 			var parsedMeta envFormatMeta
 			if json.Unmarshal([]byte(decFmt), &parsedMeta) == nil && parsedMeta.ExactBytesB64 != "" {
 				fmtMeta = &parsedMeta
@@ -1602,12 +1863,16 @@ func decryptVaultEntriesWithFormat(vaultPath string, passphrasePrompt func(strin
 			continue
 		}
 		if e.Kind == "var" {
-			// R2: Strictly reject ANY unencrypted variable line inside an encrypted vault (zero plaintext injection/downgrade!).
+			// Strictly reject unencrypted or format-downgraded values inside v2/v3 vaults.
+			if vaultVer == 3 && !strings.HasPrefix(e.Value, envEncValueV3Prefix) {
+				zeroByteSlice(dek)
+				return nil, eol, nil, nil, fmt.Errorf("refusing unencrypted or downgraded variable %q inside v3 vault %s", e.Key, filepath.Base(vaultPath))
+			}
 			if vaultVer == 2 && !strings.HasPrefix(e.Value, envEncValueV2Prefix) {
 				zeroByteSlice(dek)
 				return nil, eol, nil, nil, fmt.Errorf("refusing unencrypted or downgraded variable %q inside v2 vault %s", e.Key, filepath.Base(vaultPath))
 			}
-			plain, dErr := decryptVaultValue(dek, e.Key, e.Value)
+			plain, dErr := decryptVaultValueWithAAD(dek, e.Key, e.Value, metaCommit)
 			if dErr != nil {
 				zeroByteSlice(dek)
 				return nil, eol, nil, nil, dErr
@@ -1675,13 +1940,26 @@ func RotateEnvFile(repoDir, vaultPath string, recipientSpecs []string, includeLo
 
 // RotateEnvFileWithOptions rotates the DEK and updates authorized recipients in .env.gitm.
 // Existing recipients are preserved unless RemoveRecipients or ReplaceRecipients is explicitly set.
+// If the existing vault uses VER=3 metadata binding and opts.Metadata is nil, SecretVersion is bumped automatically.
 func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*EnvLockResult, error) {
 	existingSpecs, _ := ReadVaultRecipientSpecs(vaultPath)
+	existingMeta, existingVer, _ := InspectVaultMetadataHeader(vaultPath)
 	entries, eol, oldDEK, fmtMeta, err := decryptVaultEntriesWithFormat(vaultPath, opts.PassphrasePrompt)
 	if err != nil {
 		return nil, err
 	}
 	zeroByteSlice(oldDEK)
+
+	meta := normalizeVaultObjectMetadata(opts.Metadata)
+	if meta == nil && existingVer == 3 && existingMeta != nil {
+		cp := *existingMeta
+		cp.SecretVersion++
+		if len(opts.RemoveRecipients) > 0 || opts.ReplaceRecipients {
+			cp.KeyEpoch++
+		}
+		meta = normalizeVaultObjectMetadata(&cp)
+	}
+	metaCommit := computeVaultMetadataCommitHex(meta)
 
 	var localSpecs []string
 	if opts.IncludeLocal {
@@ -1719,7 +1997,7 @@ func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*
 	encFmtLine := ""
 	if fmtMeta != nil {
 		if fmtJSON, mErr := json.Marshal(fmtMeta); mErr == nil {
-			if encFmt, eErr := encryptVaultValue(newDEK, "__gitm_fmt__", string(fmtJSON)); eErr == nil {
+			if encFmt, eErr := encryptVaultValueWithMeta(newDEK, "__gitm_fmt__", string(fmtJSON), metaCommit); eErr == nil {
 				encFmtLine = envVaultFmtPrefix + encFmt
 			}
 			zeroByteSlice(fmtJSON)
@@ -1729,7 +2007,7 @@ func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*
 	varCount := 0
 	for _, e := range entries {
 		if e.Kind == "var" {
-			encVal, cErr := encryptVaultValue(newDEK, e.Key, e.Value)
+			encVal, cErr := encryptVaultValueWithMeta(newDEK, e.Key, e.Value, metaCommit)
 			if cErr != nil {
 				return nil, cErr
 			}
@@ -1739,22 +2017,48 @@ func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*
 		}
 		bodyEntries = append(bodyEntries, e)
 	}
-	fileMAC := computeVaultV2WholeFileMAC(newDEK, wrappedDEK, recipSpecsLine, encFmtLine, bodyEntries)
-	outEntries := []EnvEntry{
-		{Kind: "comment", RawLine: envVaultBanner},
-		{Kind: "comment", RawLine: envVaultVersion2Header},
-		{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
-		{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
-		{Kind: "comment", RawLine: recipSpecsLine},
+	var outEntries []EnvEntry
+	if meta != nil {
+		meta.CipherDigest = computeVaultV3CipherDigest(wrappedDEK, bodyEntries)
+		metaHeaderLine, mErr := encodeVaultMetaHeader(meta)
+		if mErr != nil {
+			return nil, mErr
+		}
+		fileMAC := computeVaultV3WholeFileMAC(newDEK, wrappedDEK, recipSpecsLine, metaHeaderLine, encFmtLine, bodyEntries)
+		outEntries = []EnvEntry{
+			{Kind: "comment", RawLine: envVaultBanner},
+			{Kind: "comment", RawLine: envVaultVersion3Header},
+			{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
+			{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
+			{Kind: "comment", RawLine: recipSpecsLine},
+			{Kind: "comment", RawLine: metaHeaderLine},
+		}
+		if encFmtLine != "" {
+			outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: encFmtLine})
+		}
+		outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC})
+	} else {
+		fileMAC := computeVaultV2WholeFileMAC(newDEK, wrappedDEK, recipSpecsLine, encFmtLine, bodyEntries)
+		outEntries = []EnvEntry{
+			{Kind: "comment", RawLine: envVaultBanner},
+			{Kind: "comment", RawLine: envVaultVersion2Header},
+			{Kind: "comment", RawLine: envVaultDEKPrefix + wrappedDEK},
+			{Kind: "comment", RawLine: envVaultRecipPrefix + strings.Join(labels, ", ")},
+			{Kind: "comment", RawLine: recipSpecsLine},
+		}
+		if encFmtLine != "" {
+			outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: encFmtLine})
+		}
+		outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC})
 	}
-	if encFmtLine != "" {
-		outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: encFmtLine})
-	}
-	outEntries = append(outEntries, EnvEntry{Kind: "comment", RawLine: envVaultMACPrefix + fileMAC})
 	outEntries = append(outEntries, bodyEntries...)
 
 	if err := writePrivateFileAtomic(vaultPath, []byte(SerializeDotEnv(outEntries, eol))); err != nil {
 		return nil, err
+	}
+	offboardNote := ""
+	if len(removedLabels) > 0 || opts.ReplaceRecipients {
+		offboardNote = "DEK rotated for future versions. Plaintext or previously unlocked copies cannot be remotely erased; rotate upstream API keys/passwords."
 	}
 	return &EnvLockResult{
 		SourceFile:        vaultPath,
@@ -1763,7 +2067,9 @@ func RotateEnvFileWithOptions(repoDir, vaultPath string, opts EnvLockOptions) (*
 		RecipientCount:    len(recipients),
 		Recipients:        labels,
 		CryptoMode:        classifyVaultCryptoMode(specs),
+		VaultMetadata:     meta,
 		RemovedRecipients: removedLabels,
+		OffboardingNote:   offboardNote,
 	}, nil
 }
 
@@ -2042,6 +2348,12 @@ func InspectRepoEnvFiles(repoDir string) ([]EnvFileSummary, error) {
 				sum.Recipients = parsedLabels
 			}
 			sum.CryptoMode = classifyVaultCryptoMode(specs)
+			if vMeta, vVer, mErr := inspectVaultMetadataFromRaw(raw); mErr == nil {
+				sum.VaultVersion = vVer
+				sum.VaultMetadata = vMeta
+			} else if vVer > 0 {
+				sum.VaultVersion = vVer
+			}
 		}
 		if kind != "sealed" {
 			if parsed, _, pErr := ParseDotEnv(raw); pErr == nil {

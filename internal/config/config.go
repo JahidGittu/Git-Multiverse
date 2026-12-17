@@ -280,6 +280,10 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 			&models.RoleBinding{},
 			&models.WorkspaceSignerKey{},
 			&models.SignedManifestRecord{},
+			&models.EnrolledVaultDevice{},
+			&models.WorkspaceVaultRecord{},
+			&models.VaultAccessRequest{},
+			&models.VaultAccessLease{},
 		); err != nil {
 			return nil, fmt.Errorf("failed to migrate postgres schema: %w", err)
 		}
@@ -513,7 +517,7 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
 	var userVersion int
-	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 4 {
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 5 {
 		return nil
 	}
 
@@ -749,6 +753,101 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_manifest_seq ON signed_manifest_version
 		}
 		if err := db.Exec("PRAGMA user_version = 4").Error; err != nil {
 			return fmt.Errorf("set user_version=4: %w", err)
+		}
+	}
+
+	if userVersion < 5 {
+		v5SQL := `
+CREATE TABLE IF NOT EXISTS enrolled_vault_devices (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    subject_label TEXT DEFAULT '',
+    encryption_recipient TEXT NOT NULL,
+    key_epoch INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    enrolled_by_user_id TEXT NOT NULL,
+    approved_at DATETIME,
+    revoked_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enrolled_ws_dev ON enrolled_vault_devices(workspace_id, device_id);
+CREATE INDEX IF NOT EXISTS idx_enrolled_dev_ws ON enrolled_vault_devices(workspace_id);
+
+CREATE TABLE IF NOT EXISTS workspace_vaults (
+    id TEXT PRIMARY KEY,
+    vault_id TEXT UNIQUE NOT NULL,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT,
+    repo_canonical_path TEXT NOT NULL,
+    vault_file_name TEXT NOT NULL,
+    environment_id TEXT NOT NULL DEFAULT 'development',
+    classification TEXT NOT NULL DEFAULT 'development',
+    policy_version INTEGER NOT NULL DEFAULT 1,
+    secret_version INTEGER NOT NULL DEFAULT 1,
+    key_epoch INTEGER NOT NULL DEFAULT 1,
+    offboarding_rotate_needed INTEGER DEFAULT 0,
+    last_rotated_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_vault_file ON workspace_vaults(repo_canonical_path, vault_file_name);
+CREATE INDEX IF NOT EXISTS idx_ws_vaults_ws ON workspace_vaults(workspace_id);
+
+CREATE TABLE IF NOT EXISTS vault_access_requests (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT,
+    vault_id TEXT NOT NULL DEFAULT '*',
+    environment_tier TEXT NOT NULL DEFAULT 'production',
+    requester_user_id TEXT NOT NULL,
+    requester_label TEXT DEFAULT '',
+    permission TEXT NOT NULL DEFAULT 'vault.secret.decrypt',
+    duration_minutes INTEGER NOT NULL DEFAULT 60,
+    reason TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewer_user_id TEXT,
+    review_note TEXT DEFAULT '',
+    reviewed_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_vault_req_ws ON vault_access_requests(workspace_id);
+
+CREATE TABLE IF NOT EXISTS vault_access_leases (
+    id TEXT PRIMARY KEY,
+    request_id TEXT,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT,
+    vault_id TEXT NOT NULL DEFAULT '*',
+    environment_tier TEXT NOT NULL DEFAULT 'production',
+    grantee_user_id TEXT NOT NULL,
+    grantee_label TEXT DEFAULT '',
+    permission TEXT NOT NULL DEFAULT 'vault.secret.decrypt',
+    issued_by_user_id TEXT NOT NULL,
+    expires_at DATETIME NOT NULL,
+    revoked_at DATETIME,
+    revoked_by_user_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    reason TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_vault_leases_ws_user ON vault_access_leases(workspace_id, grantee_user_id);
+CREATE INDEX IF NOT EXISTS idx_vault_leases_exp ON vault_access_leases(expires_at);
+		`
+		if err := db.Exec(v5SQL).Error; err != nil {
+			return fmt.Errorf("migrate v5 vault governance tables: %w", err)
+		}
+		if err := db.Exec("PRAGMA user_version = 5").Error; err != nil {
+			return fmt.Errorf("set user_version=5: %w", err)
 		}
 	}
 	return nil

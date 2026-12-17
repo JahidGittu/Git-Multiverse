@@ -3131,7 +3131,7 @@ func (a *App) BindWorkspaceRole(workspaceSlug, subjectType, subjectIdent, role, 
 	return services.BindRole(ctx, a.db, user.ID, workspaceSlug, subjectType, subjectIdent, role, effect, scopeType, scopeID, nil)
 }
 
-func (a *App) EvaluateWorkspaceAuthz(workspaceIDStr, action, resourceType, resourceID string, requireFreshManifest bool) (*services.AuthzDecision, error) {
+func (a *App) EvaluateWorkspaceAuthz(workspaceIDStr, action, resourceType, resourceID string, requireFreshManifest, requireAccessLease bool, environment string) (*services.AuthzDecision, error) {
 	ctx := a.safeCtx()
 	user, err := a.getGuestUser()
 	if err != nil {
@@ -3155,6 +3155,8 @@ func (a *App) EvaluateWorkspaceAuthz(workspaceIDStr, action, resourceType, resou
 		ResourceType:         resourceType,
 		ResourceID:           resourceID,
 		RequireFreshManifest: requireFreshManifest,
+		RequireAccessLease:   requireAccessLease,
+		Environment:          environment,
 	})
 }
 
@@ -3191,6 +3193,98 @@ func (a *App) IssueSignedWorkspaceManifest(workspaceSlug string, threshold, ttlH
 
 func (a *App) VerifyWorkspaceManifest(repoOrFilePath string) (*services.SignedWorkspaceManifest, error) {
 	return services.VerifyRepoManifestFile(a.safeCtx(), a.db, repoOrFilePath)
+}
+
+// --- Stage 4: Metadata-Bound Vault v3, Device Key Enrollment & Break-Glass Access Leases ---
+
+func (a *App) GetVaultGovernance(workspaceSlug string) (*services.VaultGovernanceSnapshot, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.GetVaultGovernanceSnapshot(ctx, a.db, user.ID, workspaceSlug)
+}
+
+func (a *App) EnrollLocalDeviceToWorkspace(workspaceSlug string) (*models.EnrolledVaultDevice, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.EnrollLocalDeviceToWorkspace(ctx, a.db, user.ID, workspaceSlug)
+}
+
+func (a *App) ApproveWorkspaceVaultDevice(workspaceSlug, deviceID string) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	return services.ApproveEnrolledVaultDevice(ctx, a.db, user.ID, workspaceSlug, deviceID)
+}
+
+func (a *App) RevokeWorkspaceVaultDevice(workspaceSlug, deviceID string) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	return services.RevokeEnrolledVaultDevice(ctx, a.db, user.ID, workspaceSlug, deviceID)
+}
+
+func (a *App) LockProjectEnvVaultV3(workspaceSlug, projectIdent, repoDir, srcEnvPath, classification string, useEnrolledDevices bool) (*services.EnvLockResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	res, _, err := services.LockProjectEnvV3(ctx, a.db, user.ID, workspaceSlug, projectIdent, repoDir, srcEnvPath, "", classification, nil, useEnrolledDevices)
+	return res, err
+}
+
+func (a *App) RotateWorkspaceVaultAfterOffboard(workspaceSlug, repoDir, vaultFileName string) (*services.EnvLockResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.RotateWorkspaceVaultAfterOffboarding(ctx, a.db, user.ID, workspaceSlug, repoDir, vaultFileName, nil)
+}
+
+func (a *App) RequestVaultAccessLease(workspaceSlug, projectIdent, vaultID, envTier, permission, reason string, durationMinutes int) (*models.VaultAccessRequest, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.RequestVaultAccessLease(ctx, a.db, user.ID, workspaceSlug, projectIdent, vaultID, envTier, permission, reason, durationMinutes)
+}
+
+func (a *App) ApproveVaultAccessLease(workspaceSlug, requestID, note string) (*models.VaultAccessLease, error) {
+	reqID, err := uuid.Parse(strings.TrimSpace(requestID))
+	if err != nil || reqID == uuid.Nil {
+		return nil, fmt.Errorf("invalid request ID %q", requestID)
+	}
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.ApproveVaultAccessLease(ctx, a.db, user.ID, workspaceSlug, reqID, note, time.Now().UTC())
+}
+
+func (a *App) RevokeVaultAccessLease(workspaceSlug, leaseID string) error {
+	lID, err := uuid.Parse(strings.TrimSpace(leaseID))
+	if err != nil || lID == uuid.Nil {
+		return fmt.Errorf("invalid lease ID %q", leaseID)
+	}
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	return services.RevokeVaultAccessLease(ctx, a.db, user.ID, workspaceSlug, lID)
 }
 
 // --- Helpers ---

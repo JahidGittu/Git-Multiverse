@@ -536,30 +536,73 @@ func lookupActiveWorkspaceForUser(ctx context.Context, db *gorm.DB, userID uuid.
 		return nil, "", errors.New("database unavailable")
 	}
 	needle := strings.TrimSpace(identifier)
-	var ws models.Workspace
-	q := db.WithContext(ctx).Where("is_active = ?", true)
 	if id, pErr := uuid.Parse(needle); pErr == nil {
-		q = q.Where("id = ?", id)
-	} else {
-		q = q.Where("owner_user_id = ? AND (LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?))", userID, needle, needle)
-	}
-	if err := q.First(&ws).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", fmt.Errorf("%w: workspace %q not found", ErrContextAccessDenied, identifier)
+		var ws models.Workspace
+		if err := db.WithContext(ctx).Where("is_active = ? AND id = ?", true, id).First(&ws).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, "", fmt.Errorf("%w: workspace %q not found", ErrContextAccessDenied, identifier)
+			}
+			return nil, "", err
 		}
+		var m models.WorkspaceMembership
+		if err := db.WithContext(ctx).Where("workspace_id = ? AND user_id = ?", ws.ID, userID).First(&m).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) && ws.OwnerUserID == userID {
+				return &ws, models.WorkspaceRoleOwner, nil
+			}
+			return nil, "", fmt.Errorf("%w: no membership for workspace %q", ErrContextAccessDenied, ws.Slug)
+		}
+		if !IsWorkspaceMembershipActive(&m, now) {
+			return nil, "", fmt.Errorf("%w: membership in workspace %q is %s", ErrContextAccessDenied, ws.Slug, m.Status)
+		}
+		return &ws, m.Role, nil
+	}
+
+	if needle == "" {
+		return nil, "", fmt.Errorf("%w: workspace %q not found", ErrContextAccessDenied, identifier)
+	}
+	var candidates []models.Workspace
+	if err := db.WithContext(ctx).
+		Where("is_active = ? AND (LOWER(slug) = LOWER(?) OR LOWER(name) = LOWER(?))", true, needle, needle).
+		Find(&candidates).Error; err != nil {
 		return nil, "", err
 	}
-	var m models.WorkspaceMembership
-	if err := db.WithContext(ctx).Where("workspace_id = ? AND user_id = ?", ws.ID, userID).First(&m).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) && ws.OwnerUserID == userID {
-			return &ws, models.WorkspaceRoleOwner, nil
+	if len(candidates) == 0 {
+		return nil, "", fmt.Errorf("%w: workspace %q not found", ErrContextAccessDenied, identifier)
+	}
+
+	type activeMatch struct {
+		ws   models.Workspace
+		role string
+	}
+	var matches []activeMatch
+	var inactiveErr error
+	for _, cand := range candidates {
+		var m models.WorkspaceMembership
+		err := db.WithContext(ctx).Where("workspace_id = ? AND user_id = ?", cand.ID, userID).First(&m).Error
+		if err == nil {
+			if IsWorkspaceMembershipActive(&m, now) {
+				matches = append(matches, activeMatch{ws: cand, role: m.Role})
+			} else if inactiveErr == nil {
+				inactiveErr = fmt.Errorf("%w: membership in workspace %q is %s", ErrContextAccessDenied, cand.Slug, m.Status)
+			}
+			continue
 		}
-		return nil, "", fmt.Errorf("%w: no membership for workspace %q", ErrContextAccessDenied, ws.Slug)
+		if errors.Is(err, gorm.ErrRecordNotFound) && cand.OwnerUserID == userID {
+			matches = append(matches, activeMatch{ws: cand, role: models.WorkspaceRoleOwner})
+		}
 	}
-	if !IsWorkspaceMembershipActive(&m, now) {
-		return nil, "", fmt.Errorf("%w: membership in workspace %q is %s", ErrContextAccessDenied, ws.Slug, m.Status)
+
+	if len(matches) == 1 {
+		wsCopy := matches[0].ws
+		return &wsCopy, matches[0].role, nil
 	}
-	return &ws, m.Role, nil
+	if len(matches) > 1 {
+		return nil, "", fmt.Errorf("%w: ambiguous workspace %q; specify workspace ID", ErrContextAccessDenied, identifier)
+	}
+	if inactiveErr != nil {
+		return nil, "", inactiveErr
+	}
+	return nil, "", fmt.Errorf("%w: workspace %q not found", ErrContextAccessDenied, identifier)
 }
 
 func findWorkspaceRepoBinding(ctx context.Context, db *gorm.DB, userID uuid.UUID, canonicalKey, commonDirKey string) (*models.WorkspaceRepoBinding, error) {

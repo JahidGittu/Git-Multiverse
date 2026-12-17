@@ -617,7 +617,22 @@ export interface EnvFileSummary {
   driftFromPlaintext?: boolean;
   recipients?: string[];
   cryptoMode?: 'pq-only' | 'mixed-pq-non-pq' | 'non-pq-only' | 'unknown';
+  vaultVersion?: number;
+  vaultMetadata?: VaultObjectMetadata;
   keys: EnvKeyPreview[];
+}
+
+export interface VaultObjectMetadata {
+  schemaVersion: string;
+  vaultId: string;
+  workspaceId: string;
+  projectId?: string;
+  environmentId: string;
+  classification: 'development' | 'staging' | 'production' | string;
+  policyVersion: number;
+  secretVersion: number;
+  keyEpoch: number;
+  cipherDigest?: string;
 }
 
 export interface RepoTeammateKey {
@@ -658,6 +673,8 @@ export interface EnvLockResult {
   recipientCount: number;
   recipients: string[];
   cryptoMode?: 'pq-only' | 'mixed-pq-non-pq' | 'non-pq-only' | 'unknown';
+  vaultMetadata?: VaultObjectMetadata;
+  offboardingNote?: string;
   gitignoreAdded: boolean;
 }
 
@@ -964,4 +981,69 @@ export interface SignedWorkspaceManifest {
   };
   canonicalDigest: string;
   signatures: { keyId: string; signerRole: string; sigHex: string; signedAt: string }[];
+}
+
+export interface EnrolledVaultDevice {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  device_id: string;
+  device_name: string;
+  subject_label: string;
+  encryption_recipient: string;
+  key_epoch: number;
+  status: 'pending' | 'trusted' | 'revoked' | string;
+  created_at: string;
+}
+
+export interface WorkspaceVaultRecord {
+  id: string;
+  vault_id: string;
+  workspace_id: string;
+  project_id?: string;
+  repo_canonical_path: string;
+  vault_file_name: string;
+  environment_id: string;
+  classification: 'development' | 'staging' | 'production' | string;
+  policy_version: number;
+  secret_version: number;
+  key_epoch: number;
+  offboarding_rotate_needed: boolean;
+  last_rotated_at?: string;
+}
+
+export interface VaultAccessRequest {
+  id: string;
+  workspace_id: string;
+  project_id?: string;
+  vault_id: string;
+  environment_tier: string;
+  requester_user_id: string;
+  permission: string;
+  duration_minutes: number;
+  reason: string;
+  status: 'pending' | 'approved' | 'denied' | 'cancelled' | string;
+  created_at: string;
+}
+
+export interface VaultAccessLease {
+  id: string;
+  workspace_id: string;
+  vault_id: string;
+  environment_tier: string;
+  grantee_user_id: string;
+  permission: string;
+  expires_at: string;
+  status: 'active' | 'expired' | 'revoked' | string;
+  reason: string;
+  created_at: string;
+}
+
+export interface VaultGovernanceSnapshot {
+  workspaceSlug: string;
+  enrolledDevices: EnrolledVaultDevice[];
+  trackedVaults: WorkspaceVaultRecord[];
+  accessRequests: VaultAccessRequest[];
+  accessLeases: VaultAccessLease[];
+  offboardingAdvisory: string;
 }

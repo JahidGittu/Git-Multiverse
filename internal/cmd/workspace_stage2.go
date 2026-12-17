@@ -34,6 +34,8 @@ var (
 	wsAuthzResTypeFlag  string
 	wsAuthzResIDFlag    string
 	wsAuthzFreshFlag    bool
+	wsAuthzLeaseFlag    bool
+	wsAuthzEnvFlag      string
 	wsAuthzStrictFlag   bool
 	wsSignerLabelFlag   string
 	wsSignerRoleFlag    string
@@ -263,6 +265,8 @@ var workspaceAuthzCheckCmd = &cobra.Command{
 			ResourceType:         wsAuthzResTypeFlag,
 			ResourceID:           wsAuthzResIDFlag,
 			RequireFreshManifest: wsAuthzFreshFlag,
+			RequireAccessLease:   wsAuthzLeaseFlag,
+			Environment:          wsAuthzEnvFlag,
 		})
 		if evalErr != nil {
 			return evalErr
@@ -467,6 +471,8 @@ func init() {
 	workspaceAuthzCheckCmd.Flags().StringVar(&wsAuthzResTypeFlag, "resource-type", models.ScopeTypeWorkspace, "Resource type")
 	workspaceAuthzCheckCmd.Flags().StringVar(&wsAuthzResIDFlag, "resource-id", "", "Resource identifier")
 	workspaceAuthzCheckCmd.Flags().BoolVar(&wsAuthzFreshFlag, "fresh-manifest", false, "Require a verified non-expired workspace manifest")
+	workspaceAuthzCheckCmd.Flags().BoolVar(&wsAuthzLeaseFlag, "require-lease", false, "Require an approved unexpired break-glass Access Lease")
+	workspaceAuthzCheckCmd.Flags().StringVar(&wsAuthzEnvFlag, "env", "", "Environment tier filter (development | staging | production)")
 	workspaceAuthzCheckCmd.Flags().BoolVar(&wsAuthzStrictFlag, "strict", false, "Exit non-zero when decision is DENY")
 	workspaceAuthzCheckCmd.Flags().BoolVar(&wsJSONFlag, "json", false, "Output JSON")
 	workspaceAuthzCmd.AddCommand(workspaceAuthzCheckCmd)

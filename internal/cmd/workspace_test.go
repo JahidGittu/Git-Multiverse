@@ -52,6 +52,9 @@ func TestWorkspaceCLI_ReadOnlyEmptyHomeZeroDiskWrites(t *testing.T) {
 		{"workspace", "list", "--json"},
 		{"workspace", "resolve", "--json", repoDir},
 		{"workspace", "authz", "check", "--workspace", "acme", "--action", "vault.secret.decrypt", "--json"},
+		{"workspace", "device", "list", "acme", "--json"},
+		{"workspace", "vault", "status", "acme", "--json"},
+		{"workspace", "lease", "list", "acme", "--json"},
 	} {
 		stdout, stderr, code := runCLI(t, bin, workDir, home, nil, args...)
 		if code != 0 {
@@ -247,5 +250,128 @@ func TestWorkspaceCLI_Stage2GovernanceAndManifestEndToEnd(t *testing.T) {
 	outVerify, errVerify, codeVerify := runCLI(t, bin, work, home, nil, "workspace", "manifest", "verify", repoDir, "--json")
 	if codeVerify != 0 || !strings.Contains(outVerify, `"threshold": 2`) {
 		t.Fatalf("manifest verify failed (%d): out=%s err=%s", codeVerify, outVerify, errVerify)
+	}
+}
+
+func TestWorkspaceCLI_Stage4VaultV3LeaseAndOffboardEndToEnd(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	wsRoot := filepath.Join(work, "ProdSec")
+	repoDir := filepath.Join(wsRoot, "checkout-api")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, home, "init")
+	if err := os.WriteFile(filepath.Join(repoDir, ".env.production"), []byte("STRIPE_KEY=sk_live_cli_v3_999\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "create", "Prod Sec", "--kind", "organization", "--root", wsRoot, "--sync", "isolated"); code != 0 {
+		t.Fatalf("workspace create failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "workspace", "device", "enroll", "prod-sec", "--json"); code != 0 {
+		t.Fatalf("workspace device enroll failed (%d): %s", code, stderr)
+	}
+	outLock, errLock, codeLock := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "vault", "lock", "prod-sec", repoDir,
+		"--file", ".env.production",
+		"--tier", "production",
+		"--json",
+	)
+	if codeLock != 0 || !strings.Contains(outLock, `"classification": "production"`) {
+		t.Fatalf("workspace vault lock failed (%d): out=%s err=%s", codeLock, outLock, errLock)
+	}
+
+	// Without Break-Glass Lease: --require-lease --strict fails closed!
+	outDeny, _, codeDeny := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "authz", "check",
+		"--workspace", "prod-sec",
+		"--action", "vault.secret.decrypt",
+		"--resource-type", "vault",
+		"--env", "production",
+		"--require-lease",
+		"--strict",
+		"--json",
+	)
+	if codeDeny == 0 || !strings.Contains(outDeny, "DENY_ACCESS_LEASE_REQUIRED") {
+		t.Fatalf("expected DENY_ACCESS_LEASE_REQUIRED before lease, got code=%d out=%s", codeDeny, outDeny)
+	}
+
+	// Request -> Approve -> AuthZ ALLOW -> Revoke -> AuthZ DENY!
+	outReq, errReq, codeReq := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "lease", "request", "prod-sec",
+		"--tier", "production",
+		"--permission", "vault.secret.decrypt",
+		"--duration", "30",
+		"--reason", "cli deploy",
+		"--json",
+	)
+	if codeReq != 0 {
+		t.Fatalf("lease request failed (%d): %s", codeReq, errReq)
+	}
+	var reqJSON struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(outReq), &reqJSON); err != nil || reqJSON.ID == "" {
+		t.Fatalf("unmarshal lease request ID: %v raw=%s", err, outReq)
+	}
+
+	outApp, errApp, codeApp := runCLI(t, bin, work, home, nil, "workspace", "lease", "approve", "prod-sec", "--request", reqJSON.ID, "--json")
+	if codeApp != 0 {
+		t.Fatalf("lease approve failed (%d): out=%s err=%s", codeApp, outApp, errApp)
+	}
+	var leaseJSON struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(outApp), &leaseJSON); err != nil || leaseJSON.ID == "" {
+		t.Fatalf("unmarshal approved lease ID: %v raw=%s", err, outApp)
+	}
+
+	outAllow, errAllow, codeAllow := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "authz", "check",
+		"--workspace", "prod-sec",
+		"--action", "vault.secret.decrypt",
+		"--resource-type", "vault",
+		"--env", "production",
+		"--require-lease",
+		"--strict",
+		"--json",
+	)
+	if codeAllow != 0 || !strings.Contains(outAllow, "ALLOW_ACCESS_LEASE") {
+		t.Fatalf("expected ALLOW_ACCESS_LEASE after approval, got code=%d out=%s err=%s", codeAllow, outAllow, errAllow)
+	}
+
+	if _, stderrRev, codeRev := runCLI(t, bin, work, home, nil, "workspace", "lease", "revoke", "prod-sec", "--lease", leaseJSON.ID); codeRev != 0 {
+		t.Fatalf("lease revoke failed (%d): %s", codeRev, stderrRev)
+	}
+	outAfterRev, _, codeAfterRev := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "authz", "check",
+		"--workspace", "prod-sec",
+		"--action", "vault.secret.decrypt",
+		"--resource-type", "vault",
+		"--env", "production",
+		"--require-lease",
+		"--strict",
+		"--json",
+	)
+	if codeAfterRev == 0 || !strings.Contains(outAfterRev, "DENY_ACCESS_LEASE_REQUIRED") {
+		t.Fatalf("expected DENY_ACCESS_LEASE_REQUIRED after revoke, got code=%d out=%s", codeAfterRev, outAfterRev)
+	}
+
+	outRot, errRot, codeRot := runCLI(
+		t, bin, work, home, nil,
+		"workspace", "vault", "rotate", "prod-sec", repoDir,
+		"--vault-file", ".env.production.gitm",
+		"--json",
+	)
+	if codeRot != 0 || !strings.Contains(outRot, `"secretVersion": 2`) {
+		t.Fatalf("workspace vault rotate failed (%d): out=%s err=%s", codeRot, outRot, errRot)
 	}
 }

@@ -24,6 +24,7 @@ const (
 	ReasonAllowWorkspaceMembership    = "ALLOW_WORKSPACE_MEMBERSHIP"
 	ReasonAllowTeamMembership         = "ALLOW_TEAM_MEMBERSHIP"
 	ReasonAllowProjectGrant           = "ALLOW_PROJECT_GRANT"
+	ReasonAllowAccessLease            = "ALLOW_ACCESS_LEASE"
 	ReasonDenyUnauthenticated         = "DENY_UNAUTHENTICATED"
 	ReasonDenyRevokedDevice           = "DENY_REVOKED_DEVICE"
 	ReasonDenyUntrustedDevice         = "DENY_UNTRUSTED_DEVICE"
@@ -31,6 +32,7 @@ const (
 	ReasonDenyPolicyExplicitDeny      = "DENY_POLICY_EXPLICIT_DENY"
 	ReasonDenyStaleOrMissingManifest  = "DENY_STALE_OR_MISSING_MANIFEST"
 	ReasonDenySeparationOfDutiesVault = "DENY_SEPARATION_OF_DUTIES_VAULT"
+	ReasonDenyAccessLeaseRequired     = "DENY_ACCESS_LEASE_REQUIRED"
 	ReasonDenyNoMatchingGrant         = "DENY_NO_MATCHING_GRANT"
 )
 
@@ -46,6 +48,7 @@ type AuthzRequest struct {
 	DeviceRevoked        bool      `json:"deviceRevoked,omitempty"`
 	RequireDeviceTrust   bool      `json:"requireDeviceTrust,omitempty"`
 	RequireFreshManifest bool      `json:"requireFreshManifest,omitempty"`
+	RequireAccessLease   bool      `json:"requireAccessLease,omitempty"`
 	Environment          string    `json:"environment,omitempty"`
 	Now                  time.Time `json:"now,omitempty"`
 }
@@ -411,9 +414,26 @@ func EvaluateAuthorization(ctx context.Context, db *gorm.DB, req AuthzRequest) (
 		}
 	}
 
-	// Rule 7: Deny-overrides ALWAYS wins regardless of owner/grant allows.
+	// Rule 7: Deny-overrides ALWAYS wins regardless of owner/grant/lease allows.
 	if hasExplicitDeny {
 		return denyDecision(action, ReasonDenyPolicyExplicitDeny, explicitDenyReason), nil
+	}
+
+	activeLease, hasLease := findActiveVaultAccessLease(ctx, db, req.WorkspaceID, req.SubjectUserID, action, resType, req.ResourceID, req.Environment, now)
+	if req.RequireAccessLease {
+		if hasLease && activeLease != nil {
+			return allowDecision(
+				action,
+				ReasonAllowAccessLease,
+				"lease:"+activeLease.ID.String(),
+				fmt.Sprintf("Authorized via active break-glass Access Lease (expires %s).", activeLease.ExpiresAt.UTC().Format(time.RFC3339)),
+			), nil
+		}
+		return denyDecision(
+			action,
+			ReasonDenyAccessLeaseRequired,
+			"An approved, unexpired break-glass Access Lease is required for this environment tier or vault action.",
+		), nil
 	}
 
 	if hasExplicitAllow {
@@ -421,6 +441,14 @@ func EvaluateAuthorization(ctx context.Context, db *gorm.DB, req AuthzRequest) (
 	}
 	if grantAllow {
 		return allowDecision(action, ReasonAllowProjectGrant, grantDetail, fmt.Sprintf("Authorized via %s.", grantDetail)), nil
+	}
+	if hasLease && activeLease != nil {
+		return allowDecision(
+			action,
+			ReasonAllowAccessLease,
+			"lease:"+activeLease.ID.String(),
+			fmt.Sprintf("Authorized via temporary break-glass Access Lease (expires %s).", activeLease.ExpiresAt.UTC().Format(time.RFC3339)),
+		), nil
 	}
 
 	// Check role permissions derived from WorkspaceMembership & WorkspaceTeamMember (never infers vault.secret.decrypt!).

@@ -14,23 +14,33 @@ import {
 } from 'lucide-react';
 import StatusPill from '../components/StatusPill';
 import {
+  approveVaultAccessLease,
+  approveWorkspaceVaultDevice,
   bindWorkspaceRole,
   createWorkspace,
   createWorkspaceProject,
   createWorkspaceSignerKey,
   createWorkspaceTeam,
+  enrollLocalDeviceToWorkspace,
   evaluateWorkspaceAuthz,
+  getVaultGovernance,
   getWorkspaceGovernance,
   grantWorkspaceProjectAccess,
   issueSignedWorkspaceManifest,
   listWorkspaces,
+  lockProjectEnvVaultV3,
+  requestVaultAccessLease,
+  revokeVaultAccessLease,
   revokeWorkspaceSignerKey,
+  revokeWorkspaceVaultDevice,
+  rotateWorkspaceVaultAfterOffboard,
   selectDirectory,
   verifyWorkspaceManifest,
 } from '../api';
 import type {
   Account,
   AuthzDecision,
+  VaultGovernanceSnapshot,
   WorkspaceGovernanceSnapshot,
   WorkspaceSummary,
 } from '../api/types';
@@ -85,11 +95,20 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
   const [authzResType, setAuthzResType] = useState('workspace');
   const [authzResID, setAuthzResID] = useState('');
   const [authzFresh, setAuthzFresh] = useState(false);
+  const [authzLeaseReq, setAuthzLeaseReq] = useState(false);
+  const [authzEnvTier, setAuthzEnvTier] = useState('production');
   const [authzResult, setAuthzResult] = useState<AuthzDecision | null>(null);
 
   const [signerLabel, setSignerLabel] = useState('');
   const [signerRole, setSignerRole] = useState<'root' | 'governance' | 'recovery'>('governance');
   const [manifestThresh, setManifestThresh] = useState(1);
+
+  const [vaultGov, setVaultGov] = useState<VaultGovernanceSnapshot | null>(null);
+  const [v3Tier, setV3Tier] = useState<'development' | 'staging' | 'production'>('production');
+  const [leasePerm, setLeasePerm] = useState('vault.secret.decrypt');
+  const [leaseTier, setLeaseTier] = useState<'development' | 'staging' | 'production'>('production');
+  const [leaseDuration, setLeaseDuration] = useState(60);
+  const [leaseReason, setLeaseReason] = useState('');
 
   const toggleAdvanced = (next: boolean) => {
     setAdvancedMode(next);
@@ -107,8 +126,12 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
         return;
       }
       try {
-        const snap = await getWorkspaceGovernance(slug);
+        const [snap, vSnap] = await Promise.all([
+          getWorkspaceGovernance(slug),
+          getVaultGovernance(slug).catch(() => null),
+        ]);
         setGov(snap);
+        setVaultGov(vSnap);
         if (snap?.projects?.length && !grantProjSlug) {
           setGrantProjSlug(snap.projects[0].slug);
         }
@@ -639,10 +662,18 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                 <button
                   type="button"
                   disabled={busy === 'authz'}
-                  onClick={async () => {
+                    onClick={async () => {
                     setBusy('authz');
                     try {
-                      const d = await evaluateWorkspaceAuthz(activeWs.id, authzAction, authzResType, authzResID.trim(), authzFresh);
+                      const d = await evaluateWorkspaceAuthz(
+                        activeWs.id,
+                        authzAction,
+                        authzResType,
+                        authzResID.trim(),
+                        authzFresh,
+                        authzLeaseReq,
+                        authzLeaseReq ? authzEnvTier : '',
+                      );
                       setAuthzResult(d);
                     } catch (err) {
                       toast(String(err), 'error');
@@ -655,10 +686,27 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                   Evaluate Decision
                 </button>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-app-muted cursor-pointer">
-                <input type="checkbox" checked={authzFresh} onChange={(e) => setAuthzFresh(e.target.checked)} />
-                Require verified non-expired Signed Workspace Manifest
-              </label>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-app-muted">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={authzFresh} onChange={(e) => setAuthzFresh(e.target.checked)} />
+                  Require verified non-expired Signed Workspace Manifest
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={authzLeaseReq} onChange={(e) => setAuthzLeaseReq(e.target.checked)} />
+                  Require Break-Glass Access Lease ({authzEnvTier})
+                </label>
+                {authzLeaseReq && (
+                  <select
+                    value={authzEnvTier}
+                    onChange={(e) => setAuthzEnvTier(e.target.value)}
+                    className="select py-0.5 w-28 text-xs"
+                  >
+                    <option value="production">production</option>
+                    <option value="staging">staging</option>
+                    <option value="development">development</option>
+                  </select>
+                )}
+              </div>
               {authzResult && (
                 <div
                   className={`p-3 rounded-md border text-xs space-y-1 ${
@@ -823,6 +871,285 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                 Latest Digest: {gov.latestManifest.payload_hash} · Expires {new Date(gov.latestManifest.expires_at).toLocaleString()}
               </div>
             )}
+          </div>
+
+          {/* Stage 4 (ADR-008): Device Encryption Key Enrollment, Metadata-Bound Vault v3 & Break-Glass Access Leases */}
+          <div className="surface p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-app-border pb-2.5 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
+                <span className="text-xs font-semibold text-app-text">
+                  Team Vault Devices, Bound v3 Tiers &amp; Break-Glass Access Leases
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={busy === 'enroll-dev'}
+                onClick={async () => {
+                  setBusy('enroll-dev');
+                  try {
+                    const dev = await enrollLocalDeviceToWorkspace(activeWs.slug);
+                    await loadGovernance(activeWs.slug);
+                    toast(`Enrolled PQ encryption device ${dev.device_id}`, 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className="btn-secondary py-1 text-xs"
+              >
+                Enroll This Device (PQ Key)
+              </button>
+            </div>
+
+            <div className="text-[11px] text-app-muted">
+              Device PQ encryption keys (<code className="font-mono">age1pq...</code>) stay isolated from Git SSH authentication keys.
+            </div>
+
+            {(vaultGov?.enrolledDevices?.length || 0) > 0 && (
+              <div className="space-y-1">
+                {vaultGov?.enrolledDevices.map((dev) => (
+                  <div key={dev.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <code className="font-mono text-app-text">{dev.device_id}</code>
+                      <span className="text-app-muted truncate">{dev.device_name}</span>
+                      <StatusPill
+                        tone={dev.status === 'trusted' ? 'ok' : dev.status === 'revoked' ? 'critical' : 'warn'}
+                        withIcon={false}
+                        label={`${dev.status} · epoch ${dev.key_epoch}`}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {dev.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await approveWorkspaceVaultDevice(activeWs.slug, dev.device_id);
+                            await loadGovernance(activeWs.slug);
+                            toast(`Approved ${dev.device_id}`, 'success');
+                          }}
+                          className="btn-secondary py-0.5 text-[11px]"
+                        >
+                          Approve
+                        </button>
+                      )}
+                      {dev.status !== 'revoked' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await revokeWorkspaceVaultDevice(activeWs.slug, dev.device_id);
+                            await loadGovernance(activeWs.slug);
+                            toast(`Revoked ${dev.device_id} — rotate vaults to drop its DEK slot`, 'info');
+                          }}
+                          className="btn-ghost text-app-err py-0.5 text-[11px]"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Tracked Vaults + Lock v3 + Offboarding Rotation */}
+            <div className="pt-2 border-t border-app-border space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-app-text">
+                  Tracked Metadata-Bound Vaults ({vaultGov?.trackedVaults?.length || 0})
+                </span>
+                {activeRepoPath && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={v3Tier}
+                      onChange={(e) => setV3Tier(e.target.value as 'development' | 'staging' | 'production')}
+                      className="select py-1 w-32 text-xs"
+                    >
+                      <option value="development">development</option>
+                      <option value="staging">staging</option>
+                      <option value="production">production</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy === 'lock-v3'}
+                      onClick={async () => {
+                        setBusy('lock-v3');
+                        try {
+                          const r = await lockProjectEnvVaultV3(activeWs.slug, grantProjSlug || '', activeRepoPath, '.env', v3Tier, true);
+                          await loadGovernance(activeWs.slug);
+                          toast(`Locked v3 vault (${r.vaultMetadata?.classification || v3Tier}, sec#${r.vaultMetadata?.secretVersion || 1})`, 'success');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusy('');
+                        }
+                      }}
+                      className="btn-secondary py-1 text-xs"
+                    >
+                      Lock Repo .env as v3
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {(vaultGov?.trackedVaults?.length || 0) > 0 && (
+                <div className="space-y-1.5">
+                  {vaultGov?.trackedVaults.map((v) => (
+                    <div key={v.id} className="px-3 py-2 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <code className="font-mono text-app-text">{v.vault_file_name}</code>
+                        <StatusPill tone={v.classification === 'production' ? 'critical' : 'info'} withIcon={false} label={v.classification} />
+                        <span className="text-[11px] font-mono text-app-muted">sec#{v.secret_version} · epoch {v.key_epoch}</span>
+                        {v.offboarding_rotate_needed && (
+                          <StatusPill tone="warn" label="Rotation Needed (Offboarded Key)" />
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy === `rot-${v.id}`}
+                        onClick={async () => {
+                          setBusy(`rot-${v.id}`);
+                          try {
+                            const res = await rotateWorkspaceVaultAfterOffboard(activeWs.slug, v.repo_canonical_path, v.vault_file_name);
+                            await loadGovernance(activeWs.slug);
+                            toast(res.offboardingNote || 'Rotated DEK & key epoch cleanly', 'info');
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          } finally {
+                            setBusy('');
+                          }
+                        }}
+                        className="btn-secondary py-1 text-[11px]"
+                      >
+                        Rotate DEK &amp; Epoch
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {vaultGov?.offboardingAdvisory && (vaultGov?.trackedVaults?.some((v) => v.offboarding_rotate_needed)) && (
+                <p className="text-[11px] text-app-warn">{vaultGov.offboardingAdvisory}</p>
+              )}
+            </div>
+
+            {/* Break-Glass Access Requests & Leases */}
+            <div className="pt-2 border-t border-app-border space-y-2.5">
+              <div className="text-xs font-semibold text-app-text">
+                Break-Glass Access Requests &amp; Active Leases
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <select value={leasePerm} onChange={(e) => setLeasePerm(e.target.value)} className="select font-mono">
+                  <option value="vault.secret.decrypt">vault.secret.decrypt</option>
+                  <option value="vault.secret.rotate">vault.secret.rotate</option>
+                  <option value="repository.push">repository.push</option>
+                </select>
+                <select value={leaseTier} onChange={(e) => setLeaseTier(e.target.value as 'development' | 'staging' | 'production')} className="select">
+                  <option value="production">production</option>
+                  <option value="staging">staging</option>
+                  <option value="development">development</option>
+                </select>
+                <input
+                  type="number"
+                  min={5}
+                  max={10080}
+                  value={leaseDuration}
+                  onChange={(e) => setLeaseDuration(Math.max(5, Number(e.target.value) || 60))}
+                  placeholder="Minutes"
+                  className="input"
+                />
+                <input
+                  value={leaseReason}
+                  onChange={(e) => setLeaseReason(e.target.value)}
+                  placeholder="Incident / deploy ticket reason"
+                  className="input"
+                />
+                <button
+                  type="button"
+                  disabled={busy === 'req-lease'}
+                  onClick={async () => {
+                    setBusy('req-lease');
+                    try {
+                      await requestVaultAccessLease(activeWs.slug, grantProjSlug || '', '*', leaseTier, leasePerm, leaseReason.trim() || 'break-glass incident', leaseDuration);
+                      setLeaseReason('');
+                      await loadGovernance(activeWs.slug);
+                      toast('Submitted Access Request', 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusy('');
+                    }
+                  }}
+                  className="btn-secondary"
+                >
+                  Request Lease
+                </button>
+              </div>
+
+              {(vaultGov?.accessRequests?.filter((r) => r.status === 'pending').length || 0) > 0 && (
+                <div className="space-y-1">
+                  {vaultGov?.accessRequests.filter((r) => r.status === 'pending').map((r) => (
+                    <div key={r.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <StatusPill tone="warn" withIcon={false} label="PENDING REQUEST" />
+                        <code className="font-mono text-app-text">{r.permission}</code>
+                        <span className="text-app-muted truncate">{r.environment_tier} · {r.duration_minutes}m · {r.reason}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await approveVaultAccessLease(activeWs.slug, r.id, 'Approved in workbench');
+                            await loadGovernance(activeWs.slug);
+                            toast('Approved temporary Access Lease', 'success');
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          }
+                        }}
+                        className="btn-primary py-0.5 text-[11px]"
+                      >
+                        Approve Lease
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(vaultGov?.accessLeases?.length || 0) > 0 && (
+                <div className="space-y-1">
+                  {vaultGov?.accessLeases.map((l) => (
+                    <div key={l.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <StatusPill
+                          tone={l.status === 'active' ? 'ok' : l.status === 'revoked' ? 'critical' : 'muted'}
+                          withIcon={false}
+                          label={l.status.toUpperCase()}
+                        />
+                        <code className="font-mono text-app-text">{l.permission}</code>
+                        <span className="text-app-muted truncate">{l.environment_tier} · expires {new Date(l.expires_at).toLocaleString()}</span>
+                      </div>
+                      {l.status === 'active' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await revokeVaultAccessLease(activeWs.slug, l.id);
+                              await loadGovernance(activeWs.slug);
+                              toast('Revoked Access Lease', 'info');
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            }
+                          }}
+                          className="btn-ghost text-app-err py-0.5 text-[11px]"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

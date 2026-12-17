@@ -72,6 +72,10 @@ import type {
   WorkspaceGovernanceSnapshot,
   AuthzDecision,
   SignedWorkspaceManifest,
+  EnrolledVaultDevice,
+  VaultAccessRequest,
+  VaultAccessLease,
+  VaultGovernanceSnapshot,
 } from './types';
 
 declare global {
@@ -1729,6 +1733,15 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
             : 'Workspace administrative roles do not grant secret decryption automatically. Assign an explicit vault.secret_reader role binding or secret grant.',
         action: String(args[1] || ''),
       } satisfies AuthzDecision as T;
+    case 'GetVaultGovernance':
+      return {
+        workspaceSlug: String(args[0] || 'client-alpha'),
+        enrolledDevices: [],
+        trackedVaults: [],
+        accessRequests: [],
+        accessLeases: [],
+        offboardingAdvisory: 'Access revoked for future versions. Plaintext copies already downloaded must be rotated upstream.',
+      } satisfies VaultGovernanceSnapshot as T;
     default:
       return undefined as T;
   }
@@ -2122,7 +2135,81 @@ export const evaluateWorkspaceAuthz = (
   resourceType = 'workspace',
   resourceID = '',
   requireFreshManifest = false,
-) => callGo<AuthzDecision>('EvaluateWorkspaceAuthz', workspaceIDOrSlug, action, resourceType, resourceID, requireFreshManifest);
+  requireAccessLease = false,
+  environment = '',
+) =>
+  callGo<AuthzDecision>(
+    'EvaluateWorkspaceAuthz',
+    workspaceIDOrSlug,
+    action,
+    resourceType,
+    resourceID,
+    requireFreshManifest,
+    requireAccessLease,
+    environment,
+  );
+
+export const getVaultGovernance = (workspaceSlug: string) =>
+  callGo<VaultGovernanceSnapshot>('GetVaultGovernance', workspaceSlug);
+
+export const enrollLocalDeviceToWorkspace = (workspaceSlug: string) =>
+  callGo<EnrolledVaultDevice>('EnrollLocalDeviceToWorkspace', workspaceSlug);
+
+export const approveWorkspaceVaultDevice = (workspaceSlug: string, deviceID: string) =>
+  callGo<void>('ApproveWorkspaceVaultDevice', workspaceSlug, deviceID);
+
+export const revokeWorkspaceVaultDevice = (workspaceSlug: string, deviceID: string) =>
+  callGo<void>('RevokeWorkspaceVaultDevice', workspaceSlug, deviceID);
+
+export const lockProjectEnvVaultV3 = (
+  workspaceSlug: string,
+  projectIdent: string,
+  repoDir: string,
+  srcEnvPath = '.env',
+  classification = '',
+  useEnrolledDevices = true,
+) =>
+  callGo<EnvLockResult>(
+    'LockProjectEnvVaultV3',
+    workspaceSlug,
+    projectIdent,
+    repoDir,
+    srcEnvPath,
+    classification,
+    useEnrolledDevices,
+  );
+
+export const rotateWorkspaceVaultAfterOffboard = (
+  workspaceSlug: string,
+  repoDir: string,
+  vaultFileName = '.env.gitm',
+) => callGo<EnvLockResult>('RotateWorkspaceVaultAfterOffboard', workspaceSlug, repoDir, vaultFileName);
+
+export const requestVaultAccessLease = (
+  workspaceSlug: string,
+  projectIdent: string,
+  vaultID: string,
+  envTier: string,
+  permission: string,
+  reason: string,
+  durationMinutes: number,
+) =>
+  callGo<VaultAccessRequest>(
+    'RequestVaultAccessLease',
+    workspaceSlug,
+    projectIdent,
+    vaultID,
+    envTier,
+    permission,
+    reason,
+    durationMinutes,
+  );
+
+export const approveVaultAccessLease = (workspaceSlug: string, requestID: string, note = '') =>
+  callGo<VaultAccessLease>('ApproveVaultAccessLease', workspaceSlug, requestID, note);
+
+export const revokeVaultAccessLease = (workspaceSlug: string, leaseID: string) =>
+  callGo<void>('RevokeVaultAccessLease', workspaceSlug, leaseID);
 
 export const createWorkspaceSignerKey = (workspaceSlug: string, label: string, role = 'governance') =>
   callGo<WorkspaceSignerKey>('CreateWorkspaceSignerKey', workspaceSlug, label, role);
