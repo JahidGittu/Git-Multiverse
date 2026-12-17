@@ -2,6 +2,26 @@
 
 All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
 
+## [3.0.0] - 2026-12-17
+
+### Added & Improved
+- **Scoped RBAC, Centralized `AuthorizationEngine` & Signed Workspace Manifests (`ADR-001`, `ADR-007` / Stage 2):**
+  - Added Workspace Teams (`workspace_teams`, `workspace_team_members`), Projects (`workspace_projects`, `project_grants`), scoped `allow`/`deny` Role Bindings (`role_bindings`, SQLite `PRAGMA user_version = 4`), Ed25519 signer keys (`workspace_signer_keys`), and monotonic hash-chained threshold manifests (`signed_manifest_versions`) with offline passphrase recovery sealing.
+  - Enforced strict Separation of Duties in [`internal/services/authz_engine.go`](internal/services/authz_engine.go): Workspace `owner`/`head`/`admin` privileges never implicitly grant `vault.secret.decrypt`, and mandatory `DENY` overrides broad `ALLOW`.
+  - Added Simple vs Advanced governance cockpit in [`WorkspacesPanel.tsx`](frontend/src/views/WorkspacesPanel.tsx) plus `gitm workspace team | project | grant | role | authz | manifest` commands.
+- **Metadata-Bound Vault v3, Device PQ Key Enrollment, Offboarding Rotation & Break-Glass `Access Lease` (`ADR-008` / Stage 4):**
+  - Added Vault v3 dotenv envelope (`# GITM-VAULT-VER=3`, `# GITM-META=`, per-variable `enc:v3:` AES-256-GCM AAD commitment over `VaultObjectMetadata`, `CipherDigest`, and `GITM-MAC`) in [`internal/services/env_vault.go`](internal/services/env_vault.go) with strict downgrade refusal while keeping V1/V2 decryption compatibility.
+  - Added Workspace-enrolled PQ `age` device keys (`enrolled_vault_devices`, separate from Git SSH transport keys), tracked vaults (`workspace_vaults`), offboarding subject revocation + DEK/epoch rotation tracking, and time-limited `vault_access_requests` / `vault_access_leases` (`PRAGMA user_version = 5`).
+  - Added `gitm workspace device | vault | lease | offboard` commands and [`EnvPanel.tsx`](frontend/src/views/EnvPanel.tsx) classification badges (with explicit unverified-until-unlock metadata caveat).
+- **Per-Workspace Sync Destination Allowlists, Offline Trust Refresh & Conflict-Safe Handoff (`ADR-009` / Stage 5):**
+  - Added `workspace_sync_routes` and `sync_transfer_sessions` (`PRAGMA user_version = 6`) enforcing workspace-level destination allowlists (`lan-direct`, `github-vault`, `sync-folder`, `pro-relay`), allowed GitHub accounts/folders, `.env` handoff restrictions, scoped Workspace device key encryption, and `RefreshWorkspaceTrustBeforeSync`.
+  - Added base SHA and local uncommitted edit collision detection in [`internal/services/shelf_bundle.go`](internal/services/shelf_bundle.go) with explicit `--conflict=abort-safe` and `--conflict=keep-both` (preserving local edits & `.env` while saving incoming collisions under `.gitmultiverse/conflicts/`) plus 3 new Go fuzz targets (`FuzzInspectVaultMetadataHeader`, `FuzzVerifySignedWorkspaceManifestJSON`, `FuzzSanitizeAllowedSyncDestinations`).
+- **Redacted Activity Insights, Project Health & Dry-Run Safe Artifact Cleaner (`ADR-010` / Stage 7):**
+  - Added [`internal/services/workspace_productivity.go`](internal/services/workspace_productivity.go) and `gitm workspace insights | health | clean` (dry-run by default, symlink/source/env-protected cleanup limited strictly to `.gitmultiverse/conflicts/*` and leftover `.gmshelf` files) plus Stage 7 UI panel inside [`WorkspacesPanel.tsx`](frontend/src/views/WorkspacesPanel.tsx).
+
+### Security
+- **Zero Dependabot Alerts & Frontend Preview Hardening:** Removed `localStorage.setItem` from browser preview fallbacks in [`frontend/src/api/index.ts`](frontend/src/api/index.ts), closing the 2 JS CodeQL `js/clear-text-storage-of-sensitive-data` alerts (`#30`, `#31`) verified clean across CodeQL (`Analyze (go)`, `Analyze (javascript-typescript)`, `Analyze (actions)`).
+
 ## [2.6.4] - 2026-12-17
 
 ### Added & Improved

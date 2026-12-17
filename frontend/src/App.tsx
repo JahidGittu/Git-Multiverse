@@ -1580,7 +1580,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             <Terminal className="w-3 h-3" />
             <span>Activity Log ({logs.length})</span>
           </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v2.6.4</span>
+          <span className="px-2 text-[11px] font-mono text-app-dim">v3.0.0</span>
         </div>
       </footer>
       </div>
