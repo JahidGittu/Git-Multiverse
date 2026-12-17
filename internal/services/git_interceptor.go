@@ -254,9 +254,15 @@ func (gi *GitInterceptor) handleCloneCommand(args []string) error {
 		return err
 	}
 	if account == nil {
-		account, confidence, err = gi.resolveSafeFallbackAccountForClone(url)
+		var useExternal bool
+		account, confidence, useExternal, err = gi.resolveSafeFallbackAccountForClone(url)
 		if err != nil {
 			return err
+		}
+		if useExternal {
+			parsed := pkgGit.ParseURL(url)
+			fmt.Fprintf(os.Stderr, "\n  [GitMultiverse] Owner '@%s' does not match your saved account — cloning as External / Unassigned (no personal identity locked). Run 'gitm use <account>' later if needed.\n\n", parsed.Owner)
+			return gi.CloneUnassigned(url, targetPath, otherArgs)
 		}
 	}
 
@@ -327,22 +333,23 @@ func (gi *GitInterceptor) DetectAccountStrict(url string) (*models.Account, *mod
 }
 
 // resolveSafeFallbackAccountForClone resolves an account without silent cross-account fallback:
-// permits exact repository owner/username match or a single explicitly marked default account,
+// permits exact repository owner/username match, routes single-account unmatched remote URLs
+// cleanly as External / Unassigned (no personal identity lock), permits local ownerless single-account clones,
 // and fails closed across ambiguous multiple accounts.
-func (gi *GitInterceptor) resolveSafeFallbackAccountForClone(url string) (*models.Account, float64, error) {
+func (gi *GitInterceptor) resolveSafeFallbackAccountForClone(url string) (*models.Account, float64, bool, error) {
 	parsed := pkgGit.ParseURL(url)
 	if !parsed.IsValid {
-		return nil, 0, fmt.Errorf("invalid git URL: %s", url)
+		return nil, 0, false, fmt.Errorf("invalid git URL: %s", url)
 	}
 	if gi.db == nil {
-		return nil, 0, errors.New("database unavailable")
+		return nil, 0, false, errors.New("database unavailable")
 	}
 	var accounts []models.Account
 	if err := gi.db.Where("is_active = ?", true).Find(&accounts).Error; err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if len(accounts) == 0 {
-		return nil, 0, ErrNoAccountsConfigured
+		return nil, 0, false, ErrNoAccountsConfigured
 	}
 	if parsed.Owner != "" {
 		var ownerMatches []models.Account
@@ -356,17 +363,21 @@ func (gi *GitInterceptor) resolveSafeFallbackAccountForClone(url string) (*model
 		}
 		if len(ownerMatches) == 1 {
 			m := ownerMatches[0]
-			return &m, 0.92, nil
+			return &m, 0.92, false, nil
 		}
 		if len(ownerMatches) > 1 {
-			return nil, 0, fmt.Errorf("ambiguous clone: multiple accounts match owner %q — use 'gitm clone %s --account <name>'", parsed.Owner, url)
+			return nil, 0, false, fmt.Errorf("ambiguous clone: multiple accounts match owner %q — use 'gitm clone %s --account <name>'", parsed.Owner, url)
 		}
+		if len(accounts) == 1 {
+			return nil, 0, true, nil
+		}
+		return nil, 0, false, fmt.Errorf("no account rule matched %s — choose explicitly via 'gitm clone %s --account <name>', pass '--external', or add an auto-switch rule", url, url)
 	}
 	if len(accounts) == 1 && accounts[0].IsDefault {
 		acc := accounts[0]
-		return &acc, 0.60, nil
+		return &acc, 0.60, false, nil
 	}
-	return nil, 0, fmt.Errorf("no account rule matched %s — choose explicitly via 'gitm clone %s --account <name>' or add an auto-switch rule", url, url)
+	return nil, 0, false, fmt.Errorf("no account rule matched %s — choose explicitly via 'gitm clone %s --account <name>' or add an auto-switch rule", url, url)
 }
 
 func (gi *GitInterceptor) detectAccountInternalForUser(userID uuid.UUID, url string) (*models.Account, *models.Pattern, float64, error) {
@@ -551,11 +562,15 @@ func (gi *GitInterceptor) configureGitRepo(repoPath string, account *models.Acco
 	}
 
 	_ = fixGitCredentialHelperIfNeeded(repoPath, account)
+	_, _ = pkgGit.SafeWithBinary(gitBin, repoPath, "config", "--local", "--unset-all", "gitmultiverse.external").CombinedOutput()
 	return nil
 }
 
-// logCloneOperation logs the clone operation to the history
+// logCloneOperation logs the clone operation to the history (supporting nil account for external clones).
 func (gi *GitInterceptor) logCloneOperation(account *models.Account, url string, pattern *models.Pattern, confidence float64, repoPath string) error {
+	if gi.db == nil {
+		return nil
+	}
 	parsed := pkgGit.ParseURL(url)
 
 	strPtr := func(s string) *string { return &s }
@@ -564,10 +579,15 @@ func (gi *GitInterceptor) logCloneOperation(account *models.Account, url string,
 	userRepo := repository.NewUserRepository(gi.db)
 	user, _ := userRepo.FindOrCreateGuest(context.Background(), "GitMultiverse User")
 
+	var accountID *uuid.UUID
+	if account != nil {
+		accountID = &account.ID
+	}
+
 	cloneHistory := models.CloneHistory{
 		ID:                uuid.New(),
 		UserID:            user.ID,
-		AccountID:         &account.ID,
+		AccountID:         accountID,
 		URL:               url,
 		RepositoryName:    strPtr(parsed.Repo),
 		Provider:          strPtr(parsed.Provider),
@@ -581,11 +601,12 @@ func (gi *GitInterceptor) logCloneOperation(account *models.Account, url string,
 		return fmt.Errorf("failed to log clone operation: %w", result.Error)
 	}
 
-	// Update last used timestamp for account
-	now := time.Now()
-	result = gi.db.Model(&models.Account{}).Where("id = ?", account.ID).Update("last_used", &now)
-	if result.Error != nil {
-		return fmt.Errorf("failed to update account last used: %w", result.Error)
+	if account != nil {
+		now := time.Now()
+		result = gi.db.Model(&models.Account{}).Where("id = ?", account.ID).Update("last_used", &now)
+		if result.Error != nil {
+			return fmt.Errorf("failed to update account last used: %w", result.Error)
+		}
 	}
 
 	return nil
@@ -655,7 +676,7 @@ func (gi *GitInterceptor) CloneWithAccount(url, targetPath string, otherArgs []s
 	}
 
 	// Determine repository path
-	repoPath, err := gi.getRepoPath(url, targetPath)
+	repoPath, err := gi.getRepoPath(url, targetPath, otherArgs)
 	if err != nil {
 		return err
 	}
@@ -673,4 +694,24 @@ func (gi *GitInterceptor) CloneWithAccount(url, targetPath string, otherArgs []s
 	}
 
 	return nil
+}
+
+// CloneUnassigned clones a third-party/external repository without locking any personal account identity.
+// Sets only the local marker gitmultiverse.external=true so Workspace & Overview show it under External / Cloned.
+func (gi *GitInterceptor) CloneUnassigned(url, targetPath string, otherArgs []string) error {
+	if err := gi.executeGitCloneForAccount(url, targetPath, otherArgs, nil); err != nil {
+		return err
+	}
+
+	repoPath, err := gi.getRepoPath(url, targetPath, otherArgs)
+	if err != nil {
+		return err
+	}
+
+	gitBin := resolveRealGitBinary()
+	if out, cErr := pkgGit.SafeWithBinary(gitBin, repoPath, "config", "--local", "gitmultiverse.external", "true").CombinedOutput(); cErr != nil {
+		return fmt.Errorf("mark cloned repository external: %s (%w)", strings.TrimSpace(string(out)), cErr)
+	}
+
+	return gi.logCloneOperation(nil, url, nil, 0, repoPath)
 }

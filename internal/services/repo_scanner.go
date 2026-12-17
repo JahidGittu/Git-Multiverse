@@ -416,6 +416,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	var credHelpers []string
 	var sshCmd, acctHint, remotePushURL string
 	var ignoreMismatch, allowAccount, ignoreWrongFolder string
+	var isMarkedExternal bool
 	var allRemoteURLs []string
 
 	runCtx := ctx
@@ -467,6 +468,8 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 				allowAccount = val
 			case "gitmultiverse.ignorewrongfolder":
 				ignoreWrongFolder = val
+			case "gitmultiverse.external":
+				isMarkedExternal = strings.EqualFold(val, "true")
 			default:
 				if strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
 					if result.RemoteURL == "" {
@@ -496,6 +499,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		ignoreMismatch = readGitConfigValue(repoPath, "gitmultiverse.ignoreMismatch")
 		allowAccount = readGitConfigValue(repoPath, "gitmultiverse.allowAccount")
 		ignoreWrongFolder = readGitConfigValue(repoPath, "gitmultiverse.ignoreWrongFolder")
+		isMarkedExternal = strings.EqualFold(readGitConfigValue(repoPath, "gitmultiverse.external"), "true")
 	}
 
 	effectiveRemote := result.RemoteURL
@@ -588,6 +592,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		nsSlug,
 		identityScope,
 		isMismatchIgnored,
+		isMarkedExternal,
 	)
 
 	defaultAcctName := ""
@@ -617,6 +622,9 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 		result.FixLabel = "Move .git Up"
 		result.SecondaryFixID = "ignore-wrong-folder"
 		result.SecondaryFixLabel = "Trust Folder"
+	case isMarkedExternal && result.IsExternalOrigin:
+		result.Status = "ok"
+		result.HasIssue = false
 	case result.UserEmail == "":
 		result.Status = "no-identity"
 		result.HasIssue = true
@@ -913,6 +921,7 @@ func classifyRepoOriginOwnership(
 	patternExpected **models.Account,
 	acctHint, nsSlug, identityScope string,
 	isMismatchIgnored bool,
+	isMarkedExternal bool,
 ) {
 	if result == nil {
 		return
@@ -921,6 +930,17 @@ func classifyRepoOriginOwnership(
 		result.RemoteOwner = parsedRemote.Owner
 	}
 	explicitLocalBinding := acctHint != "" || nsSlug != "" || identityScope == "local" || identityScope == "includeIf" || identityScope == "worktree"
+
+	if isMarkedExternal && !explicitLocalBinding {
+		result.IsExternalOrigin = true
+		result.OriginOwnership = "external"
+		result.OwnerAccount = ""
+		*patternExpected = nil
+		if matchedAccount != nil {
+			result.InheritedAccount = matchedAccount.Name
+		}
+		return
+	}
 
 	if isMismatchIgnored && matchedAccount != nil {
 		result.OwnerAccount = matchedAccount.Name

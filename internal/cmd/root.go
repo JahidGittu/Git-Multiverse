@@ -20,7 +20,7 @@ var (
 
 var RootCmd = &cobra.Command{
 	Use:           "gitm",
-	Short:         "GitMultiverse - Zero-403 Multi-Account Git Cockpit",
+	Short:         "GitMultiverse - Multi-Account Git & Encrypted .env Cockpit",
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	Args:          rejectUnknownGroupArgs,

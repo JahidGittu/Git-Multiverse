@@ -237,8 +237,11 @@ func TestAppAllButtonRPCs_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePattern failed: %v", err)
 	}
-	if det, err := app.DetectAccount("https://github.com/PTTABD/website.git"); err != nil || det.Account.Name != "PTTABD" {
+	if det, err := app.DetectAccount("https://github.com/PTTABD/website.git"); err != nil || det.Account.Name != "PTTABD" || det.IsFallbackOnly {
 		t.Fatalf("DetectAccount failed: %+v err=%v", det, err)
+	}
+	if detExt, err := app.DetectAccount("https://github.com/torvalds/linux.git"); err != nil || !detExt.IsFallbackOnly || detExt.RemoteOwner != "torvalds" {
+		t.Fatalf("expected DetectAccount on unmatched third-party URL to flag IsFallbackOnly=true & RemoteOwner=torvalds, got %+v err=%v", detExt, err)
 	}
 	ruleFolder := filepath.Join(tmpHome, "WorkRepos")
 	if err := os.MkdirAll(ruleFolder, 0755); err != nil {
@@ -277,6 +280,17 @@ func TestAppAllButtonRPCs_EndToEnd(t *testing.T) {
 	}
 	if _, err := app.GetCloneHistory(); err != nil {
 		t.Fatalf("GetCloneHistory failed: %v", err)
+	}
+	extDst := filepath.Join(tmpHome, "ExtClones", "linux-mirror")
+	extMsg, extErr := app.CloneRepository("file://"+filepath.ToSlash(bareRemote), extDst, "__external__")
+	if extErr != nil || !strings.Contains(extMsg, "external / unassigned") {
+		t.Fatalf("CloneRepository(__external__) failed: %q err=%v", extMsg, extErr)
+	}
+	if acctOut, _ := services.HiddenCmd("git", "-C", extDst, "config", "--local", "--get", "gitmultiverse.account").Output(); strings.TrimSpace(string(acctOut)) != "" {
+		t.Fatalf("expected __external__ clone to keep gitmultiverse.account empty, got %q", string(acctOut))
+	}
+	if extFlag, _ := services.HiddenCmd("git", "-C", extDst, "config", "--local", "--get", "gitmultiverse.external").Output(); strings.TrimSpace(string(extFlag)) != "true" {
+		t.Fatalf("expected __external__ clone to mark gitmultiverse.external=true, got %q", string(extFlag))
 	}
 	newInitDir := filepath.Join(tmpHome, "Projects", "brand-new-repo")
 	if st, err := app.InitRepository(newInitDir, "JahidGittu"); err != nil || st.Inspection == nil || !st.Inspection.IsGitRepo {

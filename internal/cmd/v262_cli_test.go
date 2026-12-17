@@ -261,5 +261,31 @@ func TestV262_PostCommitHookSyncAndCloneAutoShadow(t *testing.T) {
 	if sErr != nil || len(snaps) == 0 {
 		t.Fatalf("expected post-commit hook AutoOnCommit to write encrypted .gmshelf to %s (snaps=%+v err=%v)", syncFolder, snaps, sErr)
 	}
+
+	// Verify `gitm clone --external` clones without locking personal account or email!
+	extDst := filepath.Join(tmp, "third-party-ext")
+	if out, eErr := exec.Command(gitmBin, "clone", bareDir, extDst, "--external").CombinedOutput(); eErr != nil {
+		t.Fatalf("gitm clone --external failed: %v\n%s", eErr, string(out))
+	}
+	extFlagOut, _ := exec.Command("git", "-C", extDst, "config", "--local", "--get", "gitmultiverse.external").Output()
+	if strings.TrimSpace(string(extFlagOut)) != "true" {
+		t.Fatalf("expected gitmultiverse.external=true on --external clone, got %q", string(extFlagOut))
+	}
+	acctOut, _ := exec.Command("git", "-C", extDst, "config", "--local", "--get", "gitmultiverse.account").Output()
+	if strings.TrimSpace(string(acctOut)) != "" {
+		t.Fatalf("expected zero gitmultiverse.account on --external clone, got %q", string(acctOut))
+	}
+
+	// Verify -y on unmatched external owner fails closed even in 1-account setup!
+	if out, uErr := exec.Command(gitmBin, "clone", "https://github.com/torvalds/linux.git", filepath.Join(tmp, "fail-unmatched"), "-y").CombinedOutput(); uErr == nil {
+		t.Fatalf("expected -y on unmatched third-party owner to fail closed instead of locking personal account; output:\n%s", string(out))
+	} else if !strings.Contains(string(out), "--external") {
+		t.Fatalf("expected error guidance mentioning --external, got:\n%s", string(out))
+	}
+
+	// Verify conflicting --external + --account rejected cleanly
+	if out, cErr := exec.Command(gitmBin, "clone", bareDir, filepath.Join(tmp, "conflict-ext"), "--external", "--account", "personal").CombinedOutput(); cErr == nil {
+		t.Fatalf("expected --external with --account to fail cleanly, got:\n%s", string(out))
+	}
 }
 

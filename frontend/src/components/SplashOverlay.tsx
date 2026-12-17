@@ -46,7 +46,7 @@ export default function SplashOverlay({
         </div>
 
         <p className="text-[11px] text-app-muted mb-6">
-          Multi-Account Git · Post-Quantum .env Vault · Device Sync
+          Multi-Account Git · Encrypted .env Vault · Device Sync
         </p>
 
         {/* Precision thin loading track reflecting actual startup stage */}

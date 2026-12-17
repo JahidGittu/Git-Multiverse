@@ -166,7 +166,7 @@ export default function DeviceShelfDrawer({
           </div>
           <p className="text-[11px] text-app-dim">
             Zero-server E2E sync uses your private{' '}
-            <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository or a local Sync Folder encrypted with post-quantum keys (private keys never leave devices).{' '}
+            <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository or a local Sync Folder encrypted with hybrid &amp; device-approved keys (private keys never leave devices).{' '}
             {!syncCfg.experimentalLanEnabled && 'Direct LAN P2P requires GITM_EXPERIMENTAL_LAN=1.'}
           </p>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">

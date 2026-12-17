@@ -794,7 +794,9 @@ export default function OverviewView({
                             (
                             {repo.identitySource === 'global' || !repo.identitySource
                               ? `inherited${repo.inheritedAccount ? `: ${repo.inheritedAccount}` : ' global'}`
-                              : repo.identitySource}
+                              : repo.identitySource === 'none'
+                                ? 'unassigned'
+                                : repo.identitySource}
                             )
                           </span>
                         </div>

@@ -86,6 +86,35 @@ func SelectAccountOrAdd(accounts []models.Account, message string, defaultIdx in
 	return &accounts[idx], false, nil
 }
 
+// SelectAccountOrExternal presents configured accounts plus an explicit "External / Unassigned"
+// choice for third-party repositories cloned without locking any personal commit identity.
+func SelectAccountOrExternal(accounts []models.Account, message string, defaultIdx int) (*models.Account, bool, error) {
+	if !IsInteractiveTTY() {
+		return nil, false, errNonInteractivePrompt(message)
+	}
+	options := formatAccountPickerOptions(accounts)
+	options = append(options, "External / Unassigned  (clone without locking my account)")
+
+	if defaultIdx < 0 || defaultIdx >= len(options) {
+		defaultIdx = 0
+	}
+
+	var idx int
+	prompt := &survey.Select{
+		Message:  message,
+		Options:  options,
+		PageSize: 12,
+		Default:  defaultIdx,
+	}
+	if err := survey.AskOne(prompt, &idx); err != nil {
+		return nil, false, err
+	}
+	if idx == len(accounts) {
+		return nil, true, nil
+	}
+	return &accounts[idx], false, nil
+}
+
 func formatAccountPickerOptions(accounts []models.Account) []string {
 	options := make([]string, len(accounts))
 	for i, acc := range accounts {

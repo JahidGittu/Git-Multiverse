@@ -106,7 +106,9 @@ export function CloneAndNewContent({
       try {
         const res = await detectAccount(trimmed);
         setDetectPreview(res);
-        if (!acctManuallyChosen) setCloneAcct(res.account.name);
+        if (!acctManuallyChosen) {
+          setCloneAcct(res.isFallbackOnly && res.remoteOwner ? '__external__' : res.account.name);
+        }
       } catch {
         setDetectPreview(null);
       }
@@ -180,9 +182,13 @@ export function CloneAndNewContent({
     }
   };
 
+  const isExternalAutoDefault =
+    Boolean(detectPreview?.isFallbackOnly) && Boolean(detectPreview?.remoteOwner);
   const isOverridingAutoMatch =
     Boolean(detectPreview) &&
+    !isExternalAutoDefault &&
     Boolean(cloneAcct) &&
+    cloneAcct !== '__external__' &&
     detectPreview!.account.name.toLowerCase() !== cloneAcct.toLowerCase();
 
   return (
@@ -259,14 +265,24 @@ export function CloneAndNewContent({
           {detectPreview && (
             <div
               className={`text-xs flex items-center gap-1.5 ${
-                isOverridingAutoMatch ? 'text-app-warn' : 'text-app-ok'
+                cloneAcct === '__external__'
+                  ? 'text-app-muted'
+                  : isOverridingAutoMatch || isExternalAutoDefault
+                    ? 'text-app-warn'
+                    : 'text-app-ok'
               }`}
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {isOverridingAutoMatch
-                  ? `Manual override: ${cloneAcct} (URL matched ${detectPreview.account.name})`
-                  : `Auto-matched ${detectPreview.account.name} (${(detectPreview.confidence * 100).toFixed(0)}%)`}
+                {cloneAcct === '__external__'
+                  ? isExternalAutoDefault
+                    ? `External owner '@${detectPreview.remoteOwner}' doesn't match your accounts — cloning Unassigned (no account lock).`
+                    : 'Cloning as External / Unassigned (no account will be locked).'
+                  : isExternalAutoDefault
+                    ? `Manual binding '${cloneAcct}' on external repo (@${detectPreview.remoteOwner}).`
+                    : isOverridingAutoMatch
+                      ? `Manual override: ${cloneAcct} (URL matched ${detectPreview.account.name})`
+                      : `Auto-matched ${detectPreview.account.name} (${(detectPreview.confidence * 100).toFixed(0)}%)`}
               </span>
             </div>
           )}
@@ -310,6 +326,7 @@ export function CloneAndNewContent({
               className="select"
             >
               <option value="">Auto-detect from URL</option>
+              <option value="__external__">External / Unassigned (no account lock)</option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.name}>
                   {a.name} ({a.email}) [{a.provider}]

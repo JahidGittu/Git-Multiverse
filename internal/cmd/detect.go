@@ -230,7 +230,12 @@ Example:
 		skipSelect, _ := cmd.Flags().GetBool("skip-select")
 		autoRule, _ := cmd.Flags().GetBool("auto-rule")
 		autoShadow, _ := cmd.Flags().GetBool("auto-shadow")
+		externalClone, _ := cmd.Flags().GetBool("external")
 		explicitAcc, _ := cmd.Flags().GetString("account")
+
+		if externalClone && strings.TrimSpace(explicitAcc) != "" {
+			return fmt.Errorf("cannot combine --external with --account")
+		}
 
 		// Initialize database
 		db, err := initDB()
@@ -240,6 +245,16 @@ Example:
 
 		cfg := config.NewConfig()
 		interceptor := services.NewGitInterceptor(db, cfg)
+
+		if externalClone {
+			_, targetPath, otherArgs := services.ParseCloneArgs(args)
+			if err := interceptor.CloneUnassigned(url, targetPath, otherArgs); err != nil {
+				return fmt.Errorf("clone failed: %w", err)
+			}
+			fmt.Println("\n✅ Repository cloned as External / Unassigned (no personal identity locked).")
+			fmt.Println("   Run 'gitm use <account>' inside the folder later if you fork or decide to push.")
+			return nil
+		}
 
 		// Get all accounts
 		accountRepo := repository.NewAccountRepository(db)
@@ -267,7 +282,11 @@ Example:
 		detectedAccount, _, confidence, err := interceptor.DetectAccount(url)
 
 		var selectedAccount *models.Account
+		chooseExternal := false
 		showAccountInfo := true
+		urlUsername := extractUsernameFromURL(url)
+		exactMatchAccount := findExactUsernameMatch(accounts, urlUsername)
+		strictAcc, _, strictConf, _ := interceptor.DetectAccountStrict(url)
 
 		// CASE 0: Explicit --account override
 		if explicitAcc != "" {
@@ -278,56 +297,64 @@ Example:
 			selectedAccount = matched
 			fmt.Printf("\n✅ Using specified account: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
 			showAccountInfo = false
-		} else if len(accounts) == 1 {
+		} else if exactMatchAccount != nil {
+			selectedAccount = exactMatchAccount
+			fmt.Printf("\n✅ Exact username match found! Using account: %s (%s)\n",
+				selectedAccount.Name, selectedAccount.Email)
+			showAccountInfo = false
+		} else if strictAcc != nil && strictConf >= 0.80 {
+			selectedAccount = strictAcc
+			fmt.Printf("\n✅ High confidence rule match (%.0f%%). Using account: %s (%s)\n",
+				strictConf*100, selectedAccount.Name, selectedAccount.Email)
+			showAccountInfo = false
+		} else if len(accounts) == 1 && urlUsername == "" {
 			selectedAccount = &accounts[0]
 			fmt.Printf("\n✅ Using your only configured account: %s (%s)\n",
 				selectedAccount.Name, selectedAccount.Email)
 			showAccountInfo = false
 		} else if skipSelect {
-			urlUsername := extractUsernameFromURL(url)
-			exactMatchAccount := findExactUsernameMatch(accounts, urlUsername)
-			strictAcc, _, strictConf, _ := interceptor.DetectAccountStrict(url)
-			switch {
-			case exactMatchAccount != nil:
-				selectedAccount = exactMatchAccount
-				fmt.Printf("\n✅ Matched owner account: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
-			case strictAcc != nil && strictConf >= 0.80:
-				selectedAccount = strictAcc
-				fmt.Printf("\n✅ Matched auto-switch rule: %s (%s)\n", selectedAccount.Name, selectedAccount.Email)
-			default:
-				return fmt.Errorf("no account rule matched %s across %d accounts — specify --account <name> or add an auto-switch rule", url, len(accounts))
-			}
-		} else {
-			// Extract username from URL for exact matching
-			urlUsername := extractUsernameFromURL(url)
-
-			// CASE 2: Check for exact username match (100% match)
-			exactMatchAccount := findExactUsernameMatch(accounts, urlUsername)
-			if exactMatchAccount != nil {
-				selectedAccount = exactMatchAccount
-				fmt.Printf("\n✅ Exact username match found! Using account: %s (%s)\n",
-					selectedAccount.Name, selectedAccount.Email)
+			return fmt.Errorf("no account rule matched %s across %d account(s) — pass '--external' for third-party read-only clone, '--account <name>' to bind, or add an auto-switch rule", url, len(accounts))
+		} else if detectedAccount != nil && err == nil {
+			if confidence >= 0.90 {
+				selectedAccount = detectedAccount
+				fmt.Printf("\n✅ High confidence match (%.0f%%). Using account: %s (%s)\n",
+					confidence*100, selectedAccount.Name, selectedAccount.Email)
 				showAccountInfo = false
-			} else if detectedAccount != nil && err == nil {
-				// CASE 3: High confidence (>= 90%) - use auto-detected account directly
-				if confidence >= 0.90 {
-					selectedAccount = detectedAccount
-					fmt.Printf("\n✅ High confidence match (%.0f%%). Using account: %s (%s)\n",
-						confidence*100, selectedAccount.Name, selectedAccount.Email)
-					showAccountInfo = false
-				} else if confidence >= 0.70 {
-					// CASE 4: Medium confidence (70-90%) - show selection menu
-					selectedAccount = showAccountSelectionMenuInteractive(accounts, detectedAccount, confidence)
-				} else {
-					// CASE 5: Low confidence (< 70%) - show selection menu
-					fmt.Printf("\n⚠️  Low confidence match (%.0f%%). Please select an account:\n", confidence*100)
-					selectedAccount = showAccountSelectionMenuInteractive(accounts, detectedAccount, confidence)
+			} else if urlUsername != "" && confidence < 0.80 {
+				fmt.Printf("\n⚠️  Owner '@%s' does not match any saved account or rule.\n", urlUsername)
+				selectedAccount, chooseExternal, err = showAccountOrExternalMenuInteractive(accounts, nil, 0, len(accounts))
+				if err != nil {
+					return err
 				}
 			} else {
-				// No detection possible - show all accounts
-				fmt.Println("\n⚠️  Could not auto-detect account. Please select one:")
-				selectedAccount = showAccountSelectionMenuInteractive(accounts, nil, 0)
+				if confidence < 0.70 {
+					fmt.Printf("\n⚠️  Low confidence match (%.0f%%). Please select an account or External:\n", confidence*100)
+				}
+				selectedAccount, chooseExternal, err = showAccountOrExternalMenuInteractive(accounts, detectedAccount, confidence, -1)
+				if err != nil {
+					return err
+				}
 			}
+		} else {
+			fmt.Println("\n⚠️  Could not auto-detect account. Choose an account or External / Unassigned:")
+			defaultIdx := -1
+			if urlUsername != "" {
+				defaultIdx = len(accounts)
+			}
+			selectedAccount, chooseExternal, err = showAccountOrExternalMenuInteractive(accounts, nil, 0, defaultIdx)
+			if err != nil {
+				return err
+			}
+		}
+
+		if chooseExternal {
+			_, targetPath, otherArgs := services.ParseCloneArgs(args)
+			if err := interceptor.CloneUnassigned(url, targetPath, otherArgs); err != nil {
+				return fmt.Errorf("clone failed: %w", err)
+			}
+			fmt.Println("\n✅ Repository cloned as External / Unassigned (no personal identity locked).")
+			fmt.Println("   Run 'gitm use <account>' inside the folder later if you fork or decide to push.")
+			return nil
 		}
 
 		// Show account information if not already shown
@@ -446,6 +473,7 @@ func init() {
 	cloneCmd.Flags().BoolP("skip-select", "y", false, "Skip account selection and use auto-detected account")
 	cloneCmd.Flags().Bool("auto-rule", false, "Add directory rule so identity auto-applies when entering the cloned folder")
 	cloneCmd.Flags().Bool("auto-shadow", true, "Automatically enable zero-command .env -> .env.gitm shadow protection on clone")
+	cloneCmd.Flags().Bool("external", false, "Clone third-party repository as External / Unassigned without locking any account")
 	cloneCmd.Flags().StringP("account", "a", "", "Account profile name or email to use explicitly")
 }
 
@@ -472,32 +500,37 @@ func findExactUsernameMatch(accounts []models.Account, urlUsername string) *mode
 	return nil
 }
 
-// showAccountSelectionMenuInteractive displays arrow-key account selection and returns selected account
-func showAccountSelectionMenuInteractive(accounts []models.Account, detectedAccount *models.Account, confidence float64) *models.Account {
-	defaultIdx := 0
-	if detectedAccount != nil {
-		for i, acc := range accounts {
-			if acc.ID == detectedAccount.ID {
-				defaultIdx = i
-				break
+// showAccountOrExternalMenuInteractive displays arrow-key account selection plus External / Unassigned.
+func showAccountOrExternalMenuInteractive(accounts []models.Account, detectedAccount *models.Account, confidence float64, explicitDefaultIdx int) (*models.Account, bool, error) {
+	defaultIdx := explicitDefaultIdx
+	if defaultIdx < 0 {
+		defaultIdx = 0
+		if detectedAccount != nil {
+			for i, acc := range accounts {
+				if acc.ID == detectedAccount.ID {
+					defaultIdx = i
+					break
+				}
 			}
 		}
 	}
 
-	msg := "Select account for clone:"
+	msg := "Select account or External / Unassigned:"
 	if detectedAccount != nil && confidence > 0 {
-		msg = fmt.Sprintf("Select account (↑↓ arrows, Enter to confirm) — Recommended: %s (%.0f%%):", detectedAccount.Name, confidence*100)
+		msg = fmt.Sprintf("Select account (↑↓ arrows, Enter to confirm) — Suggested: %s (%.0f%%):", detectedAccount.Name, confidence*100)
 	}
 
-	selected, err := SelectAccount(accounts, msg, defaultIdx)
+	selected, chooseExternal, err := SelectAccountOrExternal(accounts, msg, defaultIdx)
 	if err != nil {
-		// Fallback to first or detected
-		if detectedAccount != nil {
-			return detectedAccount
+		if IsInterrupt(err) {
+			return nil, false, err
 		}
-		return &accounts[0]
+		return nil, false, err
+	}
+	if chooseExternal {
+		return nil, true, nil
 	}
 
 	fmt.Printf("\n✅ Selected: %s <%s>\n", selected.Name, selected.Email)
-	return selected
+	return selected, false, nil
 }

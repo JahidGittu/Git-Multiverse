@@ -422,9 +422,11 @@ type CloneEntry struct {
 }
 
 type DetectResult struct {
-	Account    models.AccountResponse `json:"account"`
-	PatternStr string                 `json:"pattern"`
-	Confidence float64                `json:"confidence"`
+	Account        models.AccountResponse `json:"account"`
+	PatternStr     string                 `json:"pattern"`
+	Confidence     float64                `json:"confidence"`
+	RemoteOwner    string                 `json:"remoteOwner,omitempty"`
+	IsFallbackOnly bool                   `json:"isFallbackOnly,omitempty"`
 }
 
 type RepoStatusOverview struct {
@@ -1393,9 +1395,15 @@ func (a *App) DetectAccount(url string) (*DetectResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	parsed := pkgGit.ParseURL(url)
+	ownerMatchesAccount := parsed.Owner != "" &&
+		(strings.EqualFold(parsed.Owner, account.Username) || strings.EqualFold(parsed.Owner, account.Name))
+	isFallbackOnly := pattern == nil && !ownerMatchesAccount && parsed.Owner != ""
 	result := &DetectResult{
-		Account:    account.ToResponse(),
-		Confidence: confidence,
+		Account:        account.ToResponse(),
+		Confidence:     confidence,
+		RemoteOwner:    parsed.Owner,
+		IsFallbackOnly: isFallbackOnly,
 	}
 	if pattern != nil {
 		result.PatternStr = fmt.Sprintf("%s: %s", pattern.PatternType, pattern.Pattern)
@@ -1443,6 +1451,15 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 	}
 
 	interceptor := services.NewGitInterceptor(a.db, a.cfg)
+	if strings.EqualFold(strings.TrimSpace(accountName), "__external__") {
+		if err := interceptor.CloneUnassigned(url, targetPath, nil); err != nil {
+			return "", err
+		}
+		if targetPath != "" {
+			return fmt.Sprintf("Cloned into %s (external / unassigned)", targetPath), nil
+		}
+		return fmt.Sprintf("Successfully cloned %s (external / unassigned)", url), nil
+	}
 	if accountName != "" {
 		user, err := a.getGuestUser()
 		if err != nil {

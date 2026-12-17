@@ -109,6 +109,8 @@ export interface DetectResult {
   account: Account;
   pattern: string;
   confidence: number;
+  remoteOwner?: string;
+  isFallbackOnly?: boolean;
 }
 
 export interface RepoScanResult {

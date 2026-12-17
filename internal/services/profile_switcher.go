@@ -90,6 +90,7 @@ func ApplyAccountToRepoConfig(repoDir string, account *models.Account, localConf
 	if err := setOrFail("gitmultiverse.account", account.Name); err != nil {
 		return "", "", err
 	}
+	unsetKey("gitmultiverse.external")
 	if err := setOrFail("credential.namespace", "gitmultiverse:"+safeName); err != nil {
 		return "", "", err
 	}

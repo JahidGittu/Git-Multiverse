@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -364,5 +365,79 @@ func TestP1_DeviceTrustRegistryLifecycleAndTamperQuarantine(t *testing.T) {
 	}
 	if slices.Contains(CollectTrustedDeviceAgeRecipients(), peerRecip2) {
 		t.Fatalf("revoked device must remain excluded after re-sync")
+	}
+}
+
+func TestStage0_ExternalUnassignedCloneAndPromoteLifecycle(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	setIsolatedDeviceHome(t, tmpHome)
+	ctx := context.Background()
+
+	if err := repository.NewAccountRepository(db).Create(ctx, &models.Account{
+		UserID:      userID,
+		Name:        "solo",
+		DisplayName: "Solo Dev",
+		Username:    "solo-dev",
+		Email:       "solo@real.dev",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypePersonal,
+		IsDefault:   true,
+	}); err != nil {
+		t.Fatalf("create solo account: %v", err)
+	}
+
+	interceptor := NewGitInterceptor(db, config.NewConfig())
+
+	// 1. Single-account unmatched remote owner resolves cleanly as external unassigned (no identity lock!)
+	acc, _, useExternal, err := interceptor.resolveSafeFallbackAccountForClone("https://github.com/torvalds/linux.git")
+	if err != nil || !useExternal || acc != nil {
+		t.Fatalf("expected single-account unmatched remote URL to resolve useExternal=true & acc=nil, got acc=%v useExternal=%v err=%v", acc, useExternal, err)
+	}
+
+	// 2. CloneUnassigned sets gitmultiverse.external=true without local user.name/email/account
+	srcRepo := filepath.Join(tmpHome, "Projects", "src-ext")
+	initSimpleGitRepoForSecurityTest(t, srcRepo)
+
+	scanRoot := filepath.Join(tmpHome, "Cloned")
+	_ = os.MkdirAll(scanRoot, 0755)
+	dstRepo := filepath.Join(scanRoot, "thirdparty-repo")
+	if err := interceptor.CloneUnassigned(srcRepo, dstRepo, nil); err != nil {
+		t.Fatalf("CloneUnassigned failed: %v", err)
+	}
+
+	extMarker, _ := exec.Command("git", "-C", dstRepo, "config", "--local", "--get", "gitmultiverse.external").Output()
+	if strings.TrimSpace(string(extMarker)) != "true" {
+		t.Fatalf("expected gitmultiverse.external=true, got %q", string(extMarker))
+	}
+	for _, key := range []string{"gitmultiverse.account", "user.email", "user.name"} {
+		out, _ := exec.Command("git", "-C", dstRepo, "config", "--local", "--get", key).Output()
+		if strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("expected local %s unset on CloneUnassigned, got %q", key, string(out))
+		}
+	}
+
+	// 3. Scanner classifies it as external & clean (no false Missing Email issue!)
+	scanned, sErr := ScanRepositories(db, ctx, scanRoot)
+	if sErr != nil || len(scanned) != 1 {
+		t.Fatalf("ScanRepositories failed: %+v err=%v", scanned, sErr)
+	}
+	if !scanned[0].IsExternalOrigin || scanned[0].OriginOwnership != "external" || scanned[0].OwnerAccount != "" || scanned[0].HasIssue {
+		t.Fatalf("expected clean unassigned external classification, got %+v", scanned[0])
+	}
+
+	// 4. Binding an account later clears gitmultiverse.external and promotes to bound!
+	if _, swErr := SwitchProfile(db, ctx, userID, "solo", ScopeLocal, dstRepo); swErr != nil {
+		t.Fatalf("SwitchProfile promote failed: %v", swErr)
+	}
+	extAfter, _ := exec.Command("git", "-C", dstRepo, "config", "--local", "--get", "gitmultiverse.external").Output()
+	if strings.TrimSpace(string(extAfter)) != "" {
+		t.Fatalf("expected gitmultiverse.external unset after binding account, got %q", string(extAfter))
+	}
+	promoted, pErr := ScanRepositories(db, ctx, scanRoot)
+	if pErr != nil || len(promoted) != 1 {
+		t.Fatalf("ScanRepositories after promote failed: %+v err=%v", promoted, pErr)
+	}
+	if promoted[0].IsExternalOrigin || promoted[0].OriginOwnership != "bound" || promoted[0].OwnerAccount != "solo" {
+		t.Fatalf("expected promoted bound solo repo, got %+v", promoted[0])
 	}
 }

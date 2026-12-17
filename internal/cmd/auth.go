@@ -106,7 +106,7 @@ func runAuthLoginWizard() error {
 	if err != nil {
 		return err
 	}
-	uiBanner("GitMultiverse Sign-In", "Connect a GitHub or GitLab account for zero-403 push isolation")
+	uiBanner("GitMultiverse Sign-In", "Connect a GitHub or GitLab account for isolated push identity & credential protection")
 	acc, err := connectAccountInteractiveCLI(ctx, db, user, "", "")
 	if err != nil {
 		if IsInterrupt(err) {
@@ -164,7 +164,7 @@ func runAuth(cmd *cobra.Command, provider string) error {
 		if provider == "gitlab" {
 			hostHint = "gitlab.com"
 		}
-		uiBanner("GitMultiverse Sign-In", fmt.Sprintf("Connect your %s account for zero-403 push isolation", provider))
+		uiBanner("GitMultiverse Sign-In", fmt.Sprintf("Connect your %s account for isolated push identity & credential protection", provider))
 		acc, err := connectAccountInteractiveCLI(ctx, db, user, hostHint, "")
 		if err != nil {
 			if IsInterrupt(err) {
