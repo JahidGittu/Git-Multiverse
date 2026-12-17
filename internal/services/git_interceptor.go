@@ -369,11 +369,6 @@ func (gi *GitInterceptor) resolveSafeFallbackAccountForClone(url string) (*model
 	return nil, 0, fmt.Errorf("no account rule matched %s — choose explicitly via 'gitm clone %s --account <name>' or add an auto-switch rule", url, url)
 }
 
-// detectAccountInternal uses unified pkg/git URL parsing and pkg/detection scoring.
-func (gi *GitInterceptor) detectAccountInternal(url string) (*models.Account, *models.Pattern, float64, error) {
-	return gi.detectAccountInternalForUser(uuid.Nil, url)
-}
-
 func (gi *GitInterceptor) detectAccountInternalForUser(userID uuid.UUID, url string) (*models.Account, *models.Pattern, float64, error) {
 	parsed := pkgGit.ParseURL(url)
 	if !parsed.IsValid {

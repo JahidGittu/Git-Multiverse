@@ -27,6 +27,7 @@ func TestV262_OrgRepoHookBlocksWrongEmailAndEmptyForceEnvAborts(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("GITM_CONFIG_DIR", cfgDir)
 	t.Setenv("GITM_NONINTERACTIVE", "1")
+	t.Setenv("GITM_SYNC_FOREGROUND", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 

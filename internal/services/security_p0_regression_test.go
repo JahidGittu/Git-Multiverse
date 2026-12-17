@@ -246,13 +246,13 @@ func TestP1_DeviceTrustRegistryLifecycleAndTamperQuarantine(t *testing.T) {
 		t.Fatalf("EnsureLocalEnvIdentity: %v", err)
 	}
 
-	id1, err := age.GenerateX25519Identity()
+	id1, err := age.GenerateHybridIdentity()
 	if err != nil {
-		t.Fatalf("GenerateX25519Identity #1: %v", err)
+		t.Fatalf("GenerateHybridIdentity #1: %v", err)
 	}
-	id2, err := age.GenerateX25519Identity()
+	id2, err := age.GenerateHybridIdentity()
 	if err != nil {
-		t.Fatalf("GenerateX25519Identity #2: %v", err)
+		t.Fatalf("GenerateHybridIdentity #2: %v", err)
 	}
 	peerRecip1 := id1.Recipient().String()
 	peerRecip2 := id2.Recipient().String()

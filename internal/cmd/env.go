@@ -321,7 +321,7 @@ var envShareCmd = &cobra.Command{
 			return fmt.Errorf("invalid --expires duration %q (use e.g. 10m, 1h)", envShareExpires)
 		}
 		var payload []byte
-		if services.IsVerifiedEncryptedVaultFile(src) {
+		if services.HasEncryptedVaultStructureFile(src) {
 			entries, eol, dek, dErr := services.DecryptVaultEntries(src, nil)
 			if dErr != nil {
 				return dErr

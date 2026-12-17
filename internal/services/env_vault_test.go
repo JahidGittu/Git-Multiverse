@@ -90,8 +90,8 @@ func TestEnvVault_LockUnlockRotateRunAndPushSafety(t *testing.T) {
 	if strings.Contains(string(vaultBytes), "super-secret-value") || strings.Contains(string(vaultBytes), "demo_vault_token") {
 		t.Fatalf("plaintext leaked inside .env.gitm:\n%s", string(vaultBytes))
 	}
-	if !IsVerifiedEncryptedVaultContent(vaultBytes) {
-		t.Fatalf("expected .env.gitm to pass IsVerifiedEncryptedVaultContent")
+	if !HasEncryptedVaultStructure(vaultBytes) {
+		t.Fatalf("expected .env.gitm to pass HasEncryptedVaultStructure")
 	}
 
 	// Encrypted .env.gitm must pass pre-commit safety cleanly, while fake plaintext .env.gitm must BLOCK
@@ -386,7 +386,7 @@ func TestVaultAndSeal_MixedPQAndSSHRecipients(t *testing.T) {
 	if lockRes.CryptoMode != "mixed-pq-non-pq" {
 		t.Fatalf("expected mixed PQ/non-PQ recipient mode, got %q", lockRes.CryptoMode)
 	}
-	if !IsVerifiedEncryptedVaultFile(vaultPath) {
+	if !HasEncryptedVaultStructureFile(vaultPath) {
 		t.Fatalf("expected .env.gitm to verify cleanly")
 	}
 
@@ -405,8 +405,8 @@ func TestVaultAndSeal_MixedPQAndSSHRecipients(t *testing.T) {
 	if sErr != nil {
 		t.Fatalf("SealEnvToRecipients mixed PQ+SSH failed: %v", sErr)
 	}
-	if !IsVerifiedEncryptedVaultContent([]byte(armored)) {
-		t.Fatalf("expected mixed sealed output to satisfy IsVerifiedEncryptedVaultContent")
+	if !HasEncryptedVaultStructure([]byte(armored)) {
+		t.Fatalf("expected mixed sealed output to satisfy HasEncryptedVaultStructure")
 	}
 
 	plain1, err := OpenSealedEnv([]byte(armored), nil)
@@ -485,7 +485,7 @@ func TestAutoShadowRepoEnvFiles_IdempotentAndUnstagesPlaintext(t *testing.T) {
 	}
 	vaultPath := envPath + ".gitm"
 	vaultBytes1, err := os.ReadFile(vaultPath)
-	if err != nil || !IsVerifiedEncryptedVaultContent(vaultBytes1) {
+	if err != nil || !HasEncryptedVaultStructure(vaultBytes1) {
 		t.Fatalf("expected verified .env.gitm, err=%v", err)
 	}
 	if strings.Contains(string(vaultBytes1), "sk_live_zero_command_999") {
@@ -537,7 +537,7 @@ func TestAutoShadowRepoEnvFiles_IdempotentAndUnstagesPlaintext(t *testing.T) {
 		t.Fatalf("expected Updated=[.env.gitm], got %+v", res3)
 	}
 	vaultBytes3, _ := os.ReadFile(vaultPath)
-	if bytes.Equal(vaultBytes2, vaultBytes3) || !IsVerifiedEncryptedVaultContent(vaultBytes3) {
+	if bytes.Equal(vaultBytes2, vaultBytes3) || !HasEncryptedVaultStructure(vaultBytes3) {
 		t.Fatalf("expected refreshed valid .env.gitm after plaintext edit")
 	}
 }

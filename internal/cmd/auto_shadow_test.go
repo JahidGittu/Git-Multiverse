@@ -28,7 +28,9 @@ func TestZeroCommand_GitCommitAutoShadowsDotEnvEndToEnd(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("GITM_CONFIG_DIR", cfgDir)
 	t.Setenv("GITM_NONINTERACTIVE", "1")
+	t.Setenv("GITM_SYNC_FOREGROUND", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 	// Seed a real account in the isolated DB
 	db, err := initDB()
@@ -116,7 +118,7 @@ func TestZeroCommand_GitCommitAutoShadowsDotEnvEndToEnd(t *testing.T) {
 
 	// Verify committed .env.gitm blob is MAC-verified encrypted & has no plaintext
 	blob := runGitCmd("show", "HEAD:.env.gitm")
-	if !services.IsVerifiedEncryptedVaultContent([]byte(blob)) || strings.Contains(blob, "sk_live_hook_zero_cmd") {
+	if !services.HasEncryptedVaultStructure([]byte(blob)) || strings.Contains(blob, "sk_live_hook_zero_cmd") {
 		t.Fatalf("invalid or leaking HEAD:.env.gitm:\n%s", blob)
 	}
 

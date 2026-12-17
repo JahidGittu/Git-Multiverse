@@ -2312,7 +2312,7 @@ func isShadowCandidateEnvFile(name string) bool {
 // PlaintextMatchesLocalVault decrypts a local .env*.gitm vault with this machine's keys
 // and compares its secret contents against srcRaw/srcEntries without mutating disk state.
 func PlaintextMatchesLocalVault(vaultPath string, srcRaw []byte, srcEntries []EnvEntry) (matches bool, readable bool) {
-	if !IsVerifiedEncryptedVaultFile(vaultPath) {
+	if !HasEncryptedVaultStructureFile(vaultPath) {
 		return false, false
 	}
 	decEntries, _, decDEK, fmtMeta, err := decryptVaultEntriesWithFormat(vaultPath, nil)
@@ -2350,7 +2350,7 @@ func CheckRepoEnvDrift(repoDir string) (driftFiles []string, hasVault bool) {
 		name := ent.Name()
 		existing[name] = true
 		low := strings.ToLower(name)
-		if (low == ".env.gitm" || (strings.HasPrefix(low, ".env.") && strings.HasSuffix(low, ".gitm"))) && IsVerifiedEncryptedVaultFile(filepath.Join(root, name)) {
+		if (low == ".env.gitm" || (strings.HasPrefix(low, ".env.") && strings.HasSuffix(low, ".gitm"))) && HasEncryptedVaultStructureFile(filepath.Join(root, name)) {
 			hasVault = true
 		}
 	}
