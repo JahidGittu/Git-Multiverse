@@ -66,7 +66,8 @@ Every release must separate **verified automated checks** from **manual multi-de
 ### Release Candidate `v3.0.0` Final Checks
 - [x] Verified rendered `v3.0.0` Workbench UI in Chrome at 1280×800 (`Overview`, `EnvPanel` metadata/tier badges, `DevicesSyncView` sub-tabs & preview, `WorkspacesPanel` Simple + Advanced Stage 2/4/5/7 panels, `Refresh Trust & Manifest` & `Scan Health & Cleaner`, `v3.0.0` footer, 0 app console errors in isolated clean context, zero horizontal overflow)
 - [x] Complete `v3.0.0` local build (`tsc && vite build` `2.73s`, `go vet ./...`, `.\scripts\build.ps1`), all 6 tested Go packages (`8m25s`: `cmd/GitMultiverse` 75.091s, `internal/cmd` 62.739s, `internal/handlers` 0.211s, `internal/services` 254.197s, `pkg/detection` 0.501s, `pkg/git` 1.279s), and 5 fuzz smoke targets (`FuzzParseURL`, `FuzzValidateUntrustedArchivePath`, `FuzzInspectVaultMetadataHeader`, `FuzzVerifySignedWorkspaceManifestJSON`, `FuzzSanitizeAllowedSyncDestinations`) passed on `v3.0.0` sources
-- [ ] Verify GitHub Actions CI (`5/5`), CodeQL (`3/3`), and `Release` workflow assets on `v3.0.0` commit/tag
+- [x] Verify GitHub Actions CI (`5/5`: run `50076462343`), CodeQL (`3/3`: run `50076460880`), `Release` workflow (`7/7`: run `50078011195`, 18 published assets + `checksums.txt`), and `Publish Docker Image (GHCR)` (`1/1`: run `50078011498`) on `v3.0.0` commit `f156ec2` / tag `v3.0.0`
+- [x] Sync `packaging/` (`winget/3.0.0`, `chocolatey`, `aur`), `scripts/submit-winget-pr.ps1`, and `docs/DISTRIBUTION.md` to verified `v3.0.0` SHA-256 digests (`microsoft/winget-pkgs#506114` remains `OPEN` awaiting moderator approval for initial `2.5.7` listing)
 
 ### Manual / Live Provider & Multi-Device Checks (Outstanding Human QA)
 - [ ] Multi-account live GitHub/GitLab push verification over both HTTPS (`!gitm credential`) and SSH (`core.sshCommand`) remotes

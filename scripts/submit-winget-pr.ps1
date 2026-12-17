@@ -5,7 +5,7 @@
 #   2. Run from repository root:
 #        .\scripts\submit-winget-pr.ps1
 param(
-    [string]$Version = "2.5.7"
+    [string]$Version = "3.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,11 +70,13 @@ try {
     Write-Host "[4/5] Copying manifests and pushing branch '$branch'..." -ForegroundColor Cyan
     $destDir = "manifests\j\JahidGittu\GitMultiverse\$Version"
     git sparse-checkout add "manifests/j/JahidGittu" 2>$null
+    $prPrefix = if (Test-Path "manifests\j\JahidGittu\GitMultiverse") { "New version" } else { "New package" }
+    $prTitle = "${prPrefix}: JahidGittu.GitMultiverse version $Version"
     New-Item -ItemType Directory -Path $destDir -Force | Out-Null
     Copy-Item (Join-Path $PSScriptRoot "..\$manifestRel\*") -Destination $destDir -Force
 
     git add --sparse $destDir
-    git commit -m "New package: JahidGittu.GitMultiverse version $Version"
+    git commit -m $prTitle
     if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
     git push -u origin $branch --force
     if ($LASTEXITCODE -ne 0) { throw "git push failed" }
@@ -92,7 +94,7 @@ Adds **GitMultiverse** (``gitm`` CLI) v$Version (portable x64 & arm64 archives w
         --repo microsoft/winget-pkgs `
         --head "${ghUser}:${branch}" `
         --base master `
-        --title "New package: JahidGittu.GitMultiverse version $Version" `
+        --title $prTitle `
         --body $prBody
     if ($LASTEXITCODE -ne 0) { throw "gh pr create failed" }
 } finally {
