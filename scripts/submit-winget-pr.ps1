@@ -1,4 +1,4 @@
-﻿# GitMultiverse — One-Command Microsoft WinGet Submission Script
+# GitMultiverse — One-Command Microsoft WinGet Submission Script
 # Prerequisites:
 #   1. GitHub CLI authenticated as JahidGittu:
 #        gh auth login   (choose GitHub.com -> HTTPS -> Login with web browser -> JahidGittu)
@@ -84,11 +84,18 @@ try {
     # 5. Open Pull Request against microsoft/winget-pkgs
     Write-Host "[5/5] Opening Pull Request on microsoft/winget-pkgs..." -ForegroundColor Cyan
     $prBody = @"
-Adds **GitMultiverse** (``gitm`` CLI) v$Version (portable x64 & arm64 archives with SHA-256 checksums verified against official GitHub Release ``v$Version``).
+## 📖 Description
+Adds **GitMultiverse** (``gitm`` CLI) **v$Version** (portable x64 & arm64 archives with SHA-256 checksums verified against official GitHub Release ``v$Version``).
 
 - Project: https://github.com/JahidGittu/Git-Multiverse
 - Release: https://github.com/JahidGittu/Git-Multiverse/releases/tag/v$Version
-- Validated locally via ``winget validate --manifest``.
+
+## ✅ Checklist
+- [x] Signed the [Contributor License Agreement](https://cla.opensource.microsoft.com)
+- [x] Checked that there aren't other open [pull requests](https://github.com/microsoft/winget-pkgs/pulls) for the same manifest update/change
+- [x] This PR only modifies one (1) manifest
+- [x] Validated manifest locally with ``winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\$Version``
+- [x] Manifest conforms to schema ``1.6.0`` (x64 & arm64 portable zip installers verified against ``checksums.txt``)
 "@
     gh pr create `
         --repo microsoft/winget-pkgs `
@@ -99,6 +106,9 @@ Adds **GitMultiverse** (``gitm`` CLI) v$Version (portable x64 & arm64 archives w
     if ($LASTEXITCODE -ne 0) { throw "gh pr create failed" }
 } finally {
     Pop-Location
+    if (Test-Path $workDir) {
+        Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "`nDone! Once merged, Windows users can run: winget install JahidGittu.GitMultiverse" -ForegroundColor Green
