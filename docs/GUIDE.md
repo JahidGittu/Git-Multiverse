@@ -4,7 +4,7 @@
 
 > Stop switching identities manually. Start shipping with confidence.
 >
-> **Video Walkthrough (Bangla):** [Watch in Main README](../README.md#video-walkthrough-bangla) · [Download 1080p Full HD](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Demo-BN-1080p.mp4)
+> **Intro Video (Bangla):** [Watch in Main README](../README.md#intro-video-bangla) · [Download 1080p Full HD](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4)
 
 ---
 

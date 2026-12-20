@@ -61,4 +61,4 @@ jobs:
 
 ---
 
-See the main [GitMultiverse repository](https://github.com/JahidGittu/Git-Multiverse) and [Bangla Video Walkthrough](https://github.com/JahidGittu/Git-Multiverse#video-walkthrough-bangla) for full multi-account Git workflow & `.env` vault documentation.
+See the main [GitMultiverse repository](https://github.com/JahidGittu/Git-Multiverse) and [Bangla Intro Video](https://github.com/JahidGittu/Git-Multiverse#intro-video-bangla) for full multi-account Git workflow & `.env` vault documentation.

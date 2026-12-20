@@ -2,9 +2,9 @@
 
 Official Chocolatey package definition for the **GitMultiverse (`gitm`)** Windows CLI archive, pinned to release SHA-256 verification.
 
-## Demo Video (Bangla)
+## Intro Video (Bangla)
 
-https://github.com/user-attachments/assets/d8a22ead-249c-47b3-afdb-d86ba8c29442
+https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
 ## Quick Pack & Local Test (Windows)
 

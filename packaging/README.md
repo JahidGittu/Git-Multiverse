@@ -2,11 +2,11 @@
 
 This directory contains native package-manager manifests for **GitMultiverse (`gitm`)** synchronized to verified GitHub Release SHA-256 checksums.
 
-## Demo Video (Bangla)
+## Intro Video (Bangla)
 
-https://github.com/user-attachments/assets/d8a22ead-249c-47b3-afdb-d86ba8c29442
+https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
-[Download 1080p Full HD (`GitMultiverse-Demo-BN-1080p.mp4`)](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Demo-BN-1080p.mp4)
+[Download 1080p Full HD (`GitMultiverse-Intro-BN-1080p.mp4`)](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4)
 
 ## Package Channels
 
