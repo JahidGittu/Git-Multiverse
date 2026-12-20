@@ -58,3 +58,7 @@ jobs:
     allowed-emails: 'dev@company.com,ci@company.com'
     require-signing: 'true'
 ```
+
+---
+
+See the main [GitMultiverse repository](https://github.com/JahidGittu/Git-Multiverse) and [Bangla Video Walkthrough](https://github.com/JahidGittu/Git-Multiverse#video-walkthrough-bangla) for full multi-account Git workflow & `.env` vault documentation.

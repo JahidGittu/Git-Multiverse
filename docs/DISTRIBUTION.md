@@ -2,6 +2,8 @@
 
 GitMultiverse is distributed across Windows, macOS, and Linux so developers can install and update `gitm` (CLI) and `GitMultiverse` (Desktop Workbench) from their preferred ecosystem with SHA-256 verification.
 
+> **Video Walkthrough (Bangla):** [Inline Player in README](../README.md#video-walkthrough-bangla) · [1080p Full HD (`GitMultiverse-Demo-BN-1080p.mp4`)](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Demo-BN-1080p.mp4)
+
 ---
 
 ## Live Channels (Auto-Published on Every `v*` Release)

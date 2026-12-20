@@ -16,6 +16,14 @@ Isolate multi-account Git identities to reduce wrong-account and identity collis
 
 ---
 
+## Video Walkthrough (Bangla)
+
+https://github.com/user-attachments/assets/d8a22ead-249c-47b3-afdb-d86ba8c29442
+
+> **Full HD (1080p):** [Download / Watch `GitMultiverse-Demo-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Demo-BN-1080p.mp4) · High-level product walkthrough in Bangla — see [Feature Status (`v3.0.0`)](#feature-status-v300) and [Security Claim Boundaries](#security-claim-boundaries) below for exact current capabilities and limits.
+
+---
+
 ## 10-Second Quick Start
 
 Only **Git** (`2.25+`) is required — no external `gh` CLI, Go, or Node runtime needed.
