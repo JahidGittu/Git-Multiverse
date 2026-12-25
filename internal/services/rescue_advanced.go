@@ -111,10 +111,10 @@ func DiagnoseExtendedGitErrors(trimmed, lowerTrim string) []RescueDiagnosis {
 			Severity:    "critical",
 			Title:       "Push to .github/workflows refused — missing 'workflow' scope",
 			RootCause:   "Your saved GitHub token does not include the 'workflow' permission required to push CI workflow files.",
-			Explanation: "Re-authenticate via 'gitm auth github' or generate a classic PAT with both 'repo' and 'workflow' scopes.",
+			Explanation: "Upgrade token permissions directly via 'gitm auth refresh -s workflow' (or open Accounts & Rules -> Permissions in the desktop app).",
 			FixID:       "bind-account-https",
 			FixLabel:    "Update Token With Workflow Scope",
-			FixCommand:  "gitm auth github",
+			FixCommand:  "gitm auth refresh -s workflow",
 		})
 	}
 

@@ -1220,6 +1220,98 @@ func (a *App) CompleteGitHubDeviceFlow(clientID string, deviceResp services.Devi
 	return res, iErr
 }
 
+// GetGitHubScopeCatalog returns the curated permission catalog with safety annotations.
+func (a *App) GetGitHubScopeCatalog() []services.GitHubScopeInfo {
+	return services.DefaultGitHubScopeCatalog()
+}
+
+// StartGitHubDeviceFlowWithScopes launches browser Device Flow with explicit validated OAuth scopes.
+func (a *App) StartGitHubDeviceFlowWithScopes(clientID string, scopes []string) (*services.DeviceCodeResponse, error) {
+	resp, _, err := services.StartGitHubDeviceFlowWithScopes(clientID, scopes)
+	return resp, err
+}
+
+// BuildGitHubPATPermissionURL constructs a pre-filled Classic PAT creation URL for an account and scope set.
+func (a *App) BuildGitHubPATPermissionURL(accountID string, scopes []string) (string, error) {
+	desc := "GitMultiverse"
+	if uid, err := uuid.Parse(strings.TrimSpace(accountID)); err == nil {
+		if ctx := a.safeCtx(); ctx != nil {
+			if user, uErr := a.getGuestUser(); uErr == nil {
+				if acc, aErr := repository.NewAccountRepository(a.db).FindByID(ctx, uid); aErr == nil && acc.UserID == user.ID && strings.TrimSpace(acc.Username) != "" {
+					desc = "GitMultiverse (" + acc.Username + ")"
+				}
+			}
+		}
+	}
+	return services.BuildGitHubNewPATURL(scopes, desc)
+}
+
+// BuildGHRefreshCLIHint builds a copy-ready standalone `gh auth refresh` command for the selected scopes.
+func (a *App) BuildGHRefreshCLIHint(scopes []string) (string, error) {
+	_, cmdStr, err := services.BuildGHRefreshCommand(scopes)
+	return cmdStr, err
+}
+
+// GetAccountPermissionStatus inspects cached (live=false) or live GitHub (live=true) permissions for an account.
+func (a *App) GetAccountPermissionStatus(accountID string, live bool) (*services.AccountPermissionStatus, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	uid, err := uuid.Parse(strings.TrimSpace(accountID))
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID: %w", err)
+	}
+	return services.InspectAccountPermissionStatus(a.db, ctx, user.ID, uid, live)
+}
+
+// RefreshAccountPermissionsWithDeviceFlow completes browser OAuth Device Flow for a specific target account,
+// enforcing identity match before updating the encrypted vault credential and cached scopes.
+func (a *App) RefreshAccountPermissionsWithDeviceFlow(
+	accountID, clientID string,
+	scopes []string,
+	deviceResp services.DeviceCodeResponse,
+) (*services.TokenPermissionRefreshResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	uid, err := uuid.Parse(strings.TrimSpace(accountID))
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID: %w", err)
+	}
+	tok, err := services.PollGitHubDeviceToken(ctx, clientID, &deviceResp)
+	if err != nil {
+		return nil, err
+	}
+	res, err := services.ApplyRefreshedGitHubToken(a.db, ctx, user.ID, uid, scopes, tok.AccessToken, "oauth")
+	if err == nil {
+		a.maybeRegisterDeviceRingAsync(user.ID)
+	}
+	return res, err
+}
+
+// RefreshAccountPermissionsWithPAT validates and saves a regenerated GitHub PAT onto the target account,
+// enforcing identity match and persisting live granted scopes.
+func (a *App) RefreshAccountPermissionsWithPAT(accountID string, scopes []string, pat string) (*services.TokenPermissionRefreshResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	uid, err := uuid.Parse(strings.TrimSpace(accountID))
+	if err != nil {
+		return nil, fmt.Errorf("invalid account ID: %w", err)
+	}
+	res, err := services.ApplyRefreshedGitHubToken(a.db, ctx, user.ID, uid, scopes, pat, "pat")
+	if err == nil {
+		a.maybeRegisterDeviceRingAsync(user.ID)
+	}
+	return res, err
+}
+
 func (a *App) AuthGitHub(clientID, clientSecret, token string) (*services.ImportResult, error) {
 	ctx := a.safeCtx()
 	user, err := a.getGuestUser()

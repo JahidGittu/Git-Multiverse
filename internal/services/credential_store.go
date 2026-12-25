@@ -188,6 +188,11 @@ func getOrCreateDeviceMasterKey() (string, error) {
 
 // StorePAT encrypts and upserts a Personal Access Token or OAuth token for an account.
 func StorePAT(db *gorm.DB, ctx context.Context, userID, accountID uuid.UUID, provider, username, token, tokenType string) error {
+	return StorePATWithScopes(db, ctx, userID, accountID, provider, username, token, tokenType, "")
+}
+
+// StorePATWithScopes encrypts and upserts a Personal Access Token or OAuth token along with normalized scope metadata.
+func StorePATWithScopes(db *gorm.DB, ctx context.Context, userID, accountID uuid.UUID, provider, username, token, tokenType, scopes string) error {
 	if db == nil {
 		return errors.New("database is required")
 	}
@@ -225,6 +230,7 @@ func StorePAT(db *gorm.DB, ctx context.Context, userID, accountID uuid.UUID, pro
 		return fmt.Errorf("encrypt token: %w", err)
 	}
 
+	normalizedScopes := strings.Join(ParseGitHubScopes(scopes), ", ")
 	cred := models.AccountCredential{
 		ID:             uuid.New(),
 		AccountID:      accountID,
@@ -234,6 +240,7 @@ func StorePAT(db *gorm.DB, ctx context.Context, userID, accountID uuid.UUID, pro
 		EncryptedToken: encrypted,
 		Salt:           hex.EncodeToString(salt),
 		TokenType:      tokenType,
+		Scopes:         normalizedScopes,
 	}
 
 	return db.WithContext(ctx).
@@ -246,6 +253,7 @@ func StorePAT(db *gorm.DB, ctx context.Context, userID, accountID uuid.UUID, pro
 				"encrypted_token",
 				"salt",
 				"token_type",
+				"scopes",
 				"updated_at",
 			}),
 		}).

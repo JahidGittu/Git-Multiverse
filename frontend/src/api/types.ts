@@ -511,6 +511,56 @@ export interface TokenHealthResult {
   message: string;
 }
 
+export interface GitHubScopeInfo {
+  scope: string;
+  label: string;
+  description: string;
+  category: 'core' | 'workflow' | 'ssh' | 'extended' | 'dangerous' | string;
+  recommended: boolean;
+  sensitive: boolean;
+}
+
+export interface AccountPermissionStatus {
+  accountId: string;
+  accountName: string;
+  username: string;
+  provider: string;
+  hasToken: boolean;
+  tokenKind: string;
+  tokenType: string;
+  masked?: string;
+  cachedScopes: string[];
+  liveScopes?: string[];
+  effectiveScopes: string[];
+  missingCore?: string[];
+  sensitiveGranted?: string[];
+  liveChecked: boolean;
+  valid: boolean;
+  fineGrained: boolean;
+  expiresAt?: string;
+  authenticatedAs?: string;
+  usernameMatch: boolean;
+  message: string;
+}
+
+export interface TokenPermissionRefreshResult {
+  accountId: string;
+  accountName: string;
+  username: string;
+  authenticatedAs: string;
+  tokenKind: string;
+  beforeScopes: string[];
+  requestedScopes: string[];
+  grantedScopes: string[];
+  addedScopes: string[];
+  missingScopes?: string[];
+  sensitiveGranted?: string[];
+  fineGrained: boolean;
+  expiresAt?: string;
+  masked: string;
+  message: string;
+}
+
 export interface SupportBundleResult {
   summaryText: string;
   createdAt: string;

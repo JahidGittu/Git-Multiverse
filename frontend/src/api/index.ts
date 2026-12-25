@@ -33,6 +33,9 @@ import type {
   WorkbenchUIState,
   RepoAuthTestResult,
   TokenHealthResult,
+  GitHubScopeInfo,
+  AccountPermissionStatus,
+  TokenPermissionRefreshResult,
   SupportBundleResult,
   UpdateCheckResult,
   UpdateApplyResult,
@@ -990,6 +993,80 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'UploadSSHKeyToAccountGitHub': {
       return undefined as T;
+    }
+    case 'GetGitHubScopeCatalog': {
+      return [
+        { scope: 'repo', label: 'Full Repository Access', description: 'Clone, commit, push, and manage public and private repositories.', category: 'core', recommended: true, sensitive: false },
+        { scope: 'read:user', label: 'Read User Profile', description: 'Verify your GitHub handle and display name safely.', category: 'core', recommended: true, sensitive: false },
+        { scope: 'user:email', label: 'Read Verified Emails', description: 'Auto-match verified commit author email addresses.', category: 'core', recommended: true, sensitive: false },
+        { scope: 'read:org', label: 'Read Organizations', description: 'Discover and route GitHub organization workspaces.', category: 'core', recommended: true, sensitive: false },
+        { scope: 'workflow', label: 'GitHub Actions Workflows', description: 'Required by GitHub to push changes under .github/workflows/.', category: 'workflow', recommended: false, sensitive: false },
+        { scope: 'admin:public_key', label: 'Manage SSH Public Keys', description: 'Allows one-click SSH key upload from Accounts & Rules -> SSH Keys.', category: 'ssh', recommended: false, sensitive: false },
+        { scope: 'gist', label: 'Gists', description: 'Create and read GitHub Gists from CLI tools and integrations.', category: 'extended', recommended: false, sensitive: false },
+        { scope: 'delete_repo', label: 'Delete Repositories', description: 'Opt-in only: permits permanent repository deletion. Off by default for safety.', category: 'dangerous', recommended: false, sensitive: true },
+      ] satisfies GitHubScopeInfo[] as T;
+    }
+    case 'BuildGitHubPATPermissionURL': {
+      const scopes = Array.isArray(args[1]) && args[1].length > 0 ? args[1].join(',') : 'repo,read:user,user:email,read:org';
+      return `https://github.com/settings/tokens/new?description=GitMultiverse&scopes=${encodeURIComponent(scopes)}` as T;
+    }
+    case 'BuildGHRefreshCLIHint': {
+      const scopes = Array.isArray(args[0]) && args[0].length > 0 ? args[0].join(',') : 'repo,read:user,user:email,read:org';
+      return `gh auth refresh -h github.com -s ${scopes}` as T;
+    }
+    case 'GetAccountPermissionStatus': {
+      const id = String(args[0] || '');
+      const live = Boolean(args[1]);
+      const acc = previewState.accounts.find((a) => a.id === id);
+      const scopes = acc?.has_token ? ['repo', 'read:user', 'user:email', 'read:org'] : [];
+      return {
+        accountId: acc?.id || id,
+        accountName: acc?.name || 'preview',
+        username: acc?.username || 'preview-user',
+        provider: acc?.provider || 'github',
+        hasToken: Boolean(acc?.has_token),
+        tokenKind: acc?.has_token ? 'oauth' : 'none',
+        tokenType: acc?.has_token ? 'oauth' : '',
+        masked: acc?.has_token ? 'gho_••••mock' : '',
+        cachedScopes: scopes,
+        liveScopes: live ? scopes : undefined,
+        effectiveScopes: scopes,
+        liveChecked: live,
+        valid: Boolean(acc?.has_token),
+        fineGrained: false,
+        authenticatedAs: live ? acc?.username : undefined,
+        usernameMatch: true,
+        message: acc?.has_token ? (live ? 'Token active on GitHub (preview)' : 'Cached permissions (4 scope(s))') : 'No token stored for this account',
+      } satisfies AccountPermissionStatus as T;
+    }
+    case 'StartGitHubDeviceFlowWithScopes': {
+      return {
+        device_code: 'preview_dev_code',
+        user_code: 'GMV-4821',
+        verification_uri: 'https://github.com/login/device',
+        expires_in: 900,
+        interval: 5,
+      } satisfies DeviceCodeResponse as T;
+    }
+    case 'RefreshAccountPermissionsWithDeviceFlow':
+    case 'RefreshAccountPermissionsWithPAT': {
+      const id = String(args[0] || '');
+      const scopes = Array.isArray(args[1]) ? (args[1] as string[]) : Array.isArray(args[2]) ? (args[2] as string[]) : ['repo', 'read:user'];
+      const acc = previewState.accounts.find((a) => a.id === id);
+      return {
+        accountId: acc?.id || id,
+        accountName: acc?.name || 'preview',
+        username: acc?.username || 'preview-user',
+        authenticatedAs: acc?.username || 'preview-user',
+        tokenKind: 'oauth',
+        beforeScopes: ['repo', 'read:user', 'user:email', 'read:org'],
+        requestedScopes: scopes,
+        grantedScopes: scopes,
+        addedScopes: scopes.filter((s) => !['repo', 'read:user', 'user:email', 'read:org'].includes(s)),
+        fineGrained: false,
+        masked: 'gho_••••9f2a',
+        message: `Updated token permissions for ${acc?.name || 'account'}`,
+      } satisfies TokenPermissionRefreshResult as T;
     }
     case 'ExportSupportBundle': {
       return {
@@ -2018,6 +2095,31 @@ export const setScanRoots = (roots: string[]) => callGo<void>('SetScanRoots', ro
 export const testRepoAuth = (repoPath: string) => callGo<RepoAuthTestResult>('TestRepoAuth', repoPath);
 export const checkAccountTokenHealth = (accountID: string) =>
   callGo<TokenHealthResult>('CheckAccountTokenHealth', accountID);
+export const getGitHubScopeCatalog = () =>
+  asList(callGo<GitHubScopeInfo[]>('GetGitHubScopeCatalog'));
+export const getAccountPermissionStatus = (accountID: string, live = false) =>
+  callGo<AccountPermissionStatus>('GetAccountPermissionStatus', accountID, live);
+export const buildGitHubPATPermissionURL = (accountID: string, scopes: string[]) =>
+  callGo<string>('BuildGitHubPATPermissionURL', accountID, scopes);
+export const buildGHRefreshCLIHint = (scopes: string[]) =>
+  callGo<string>('BuildGHRefreshCLIHint', scopes);
+export const startGitHubDeviceFlowWithScopes = (clientID: string, scopes: string[]) =>
+  callGo<DeviceCodeResponse>('StartGitHubDeviceFlowWithScopes', clientID, scopes);
+export const refreshAccountPermissionsWithDeviceFlow = (
+  accountID: string,
+  clientID: string,
+  scopes: string[],
+  deviceResp: DeviceCodeResponse,
+) =>
+  callGo<TokenPermissionRefreshResult>(
+    'RefreshAccountPermissionsWithDeviceFlow',
+    accountID,
+    clientID,
+    scopes,
+    deviceResp,
+  );
+export const refreshAccountPermissionsWithPAT = (accountID: string, scopes: string[], pat: string) =>
+  callGo<TokenPermissionRefreshResult>('RefreshAccountPermissionsWithPAT', accountID, scopes, pat);
 export const uploadSSHKeyToAccountGitHub = (accountID: string, keyID: string) =>
   callGo<void>('UploadSSHKeyToAccountGitHub', accountID, keyID);
 export const exportSupportBundle = (repoPath = '') =>

@@ -293,6 +293,6 @@ func init() {
 		cmd.Flags().Bool("device-flow", false, "Use GitHub Device Flow OAuth (no client secret needed)")
 	}
 
-	authCmd.AddCommand(authLoginCmd, authStatusCmd, authGitHubCmd, authGitLabCmd)
+	authCmd.AddCommand(authLoginCmd, authStatusCmd, authGitHubCmd, authGitLabCmd, authRefreshCmd)
 	RootCmd.AddCommand(authCmd)
 }

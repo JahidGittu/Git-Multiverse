@@ -37,18 +37,28 @@ import {
   removeAccountCompletely,
   setDefaultAccount,
   startGitHubDeviceFlow,
+  buildGHRefreshCLIHint,
+  buildGitHubPATPermissionURL,
+  getAccountPermissionStatus,
+  getGitHubScopeCatalog,
+  refreshAccountPermissionsWithDeviceFlow,
+  refreshAccountPermissionsWithPAT,
+  startGitHubDeviceFlowWithScopes,
   storeAccountCredential,
   updateAccount,
   uploadSSHKeyToAccountGitHub,
 } from '../api';
 import type {
   Account,
+  AccountPermissionStatus,
   DeviceCodeResponse,
   DirectoryRule,
+  GitHubScopeInfo,
   Pattern,
   SetupAccountSelection,
   SSHKey,
   TokenHealthResult,
+  TokenPermissionRefreshResult,
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
@@ -156,6 +166,125 @@ export default function AccountsView({
   const [busyKey, setBusyKey] = useState('');
   const [tokenHealthMap, setTokenHealthMap] = useState<Record<string, TokenHealthResult>>({});
   const [checkingTokenId, setCheckingTokenId] = useState<string | null>(null);
+
+  // GitHub Permission & Scope Manager
+  const [scopeCatalog, setScopeCatalog] = useState<GitHubScopeInfo[]>([]);
+  const [permStatusMap, setPermStatusMap] = useState<Record<string, AccountPermissionStatus>>({});
+  const [permAccount, setPermAccount] = useState<Account | null>(null);
+  const [permLoading, setPermLoading] = useState(false);
+  const [permSelectedScopes, setPermSelectedScopes] = useState<string[]>([]);
+  const [permSensitiveAck, setPermSensitiveAck] = useState(false);
+  const [permClientID, setPermClientID] = useState('');
+  const [permShowCustomClient, setPermShowCustomClient] = useState(false);
+  const [permDeviceResp, setPermDeviceResp] = useState<DeviceCodeResponse | null>(null);
+  const [permPAT, setPermPAT] = useState('');
+  const [permPATSectionOpen, setPermPATSectionOpen] = useState(false);
+  const [permGHHint, setPermGHHint] = useState('');
+  const [permLastResult, setPermLastResult] = useState<TokenPermissionRefreshResult | null>(null);
+  const [sshPermFixNeeded, setSshPermFixNeeded] = useState<{ accountId: string; message: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ghTokenAccounts = accounts.filter((a) => a.provider === 'github' && a.has_token);
+    getGitHubScopeCatalog()
+      .then((cat) => {
+        if (!cancelled) setScopeCatalog(cat);
+      })
+      .catch(() => {});
+
+    if (ghTokenAccounts.length > 0) {
+      Promise.all(
+        ghTokenAccounts.map((acc) =>
+          getAccountPermissionStatus(acc.id, false)
+            .then((st) => [acc.id, st] as const)
+            .catch(() => null),
+        ),
+      ).then((entries) => {
+        if (cancelled) return;
+        setPermStatusMap((prev) => {
+          const next = { ...prev };
+          for (const item of entries) {
+            if (item) next[item[0]] = item[1];
+          }
+          return next;
+        });
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [accounts]);
+
+  const DEFAULT_SAFE_SCOPES = ['repo', 'read:user', 'user:email', 'read:org'];
+
+  const openPermissionsModal = async (acc: Account, presetExtraScopes: string[] = []) => {
+    setOpenMenuId(null);
+    setPermAccount(acc);
+    setPermDeviceResp(null);
+    setPermPAT('');
+    setPermPATSectionOpen(false);
+    setPermSensitiveAck(false);
+    setPermLastResult(null);
+    setPermShowCustomClient(false);
+
+    let catalog = scopeCatalog;
+    if (catalog.length === 0) {
+      try {
+        catalog = await getGitHubScopeCatalog();
+        setScopeCatalog(catalog);
+      } catch {
+        // fallback handled gracefully below
+      }
+    }
+
+    const baseFromCache = permStatusMap[acc.id]?.effectiveScopes || [];
+    const initial = Array.from(
+      new Set([
+        ...(baseFromCache.length > 0 ? baseFromCache : DEFAULT_SAFE_SCOPES),
+        ...presetExtraScopes,
+      ]),
+    );
+    setPermSelectedScopes(initial);
+
+    if (acc.has_token) {
+      setPermLoading(true);
+      try {
+        const liveStatus = await getAccountPermissionStatus(acc.id, false);
+        setPermStatusMap((prev) => ({ ...prev, [acc.id]: liveStatus }));
+        const current = liveStatus.effectiveScopes || [];
+        if (current.length > 0 || presetExtraScopes.length > 0) {
+          setPermSelectedScopes(
+            Array.from(
+              new Set([
+                ...(current.length > 0 ? current : DEFAULT_SAFE_SCOPES),
+                ...presetExtraScopes,
+              ]),
+            ),
+          );
+        }
+      } catch {
+        // non-blocking
+      } finally {
+        setPermLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!permAccount || permSelectedScopes.length === 0) {
+      setPermGHHint('');
+      return;
+    }
+    let cancelled = false;
+    buildGHRefreshCLIHint(permSelectedScopes)
+      .then((cmd) => {
+        if (!cancelled) setPermGHHint(cmd);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [permAccount, permSelectedScopes]);
 
   const githubPATAccounts = accounts.filter((a) => a.provider === 'github' && a.has_token);
 
@@ -484,6 +613,20 @@ export default function AccountsView({
                           label={tokenHealthMap[acc.id].message}
                         />
                       )}
+                      {acc.provider === 'github' && permStatusMap[acc.id] && (
+                        permStatusMap[acc.id].fineGrained ? (
+                          <span className="pill-muted">Fine-grained PAT</span>
+                        ) : permStatusMap[acc.id].effectiveScopes.length > 0 ? (
+                          <span
+                            className={`pill-muted font-mono ${
+                              permStatusMap[acc.id].sensitiveGranted?.length ? 'border-app-warn/40 text-app-warn' : ''
+                            }`}
+                            title={`Scopes (${permStatusMap[acc.id].liveChecked ? 'live verified' : 'cached'}): ${permStatusMap[acc.id].effectiveScopes.join(', ')}`}
+                          >
+                            Scopes: {permStatusMap[acc.id].effectiveScopes.join(', ')}
+                          </span>
+                        ) : null
+                      )}
                     </div>
                     <div className="text-xs font-mono text-app-muted truncate">
                       {acc.display_name || acc.username} &lt;{acc.email}&gt; · @{acc.username}
@@ -553,6 +696,15 @@ export default function AccountsView({
                               Make App Default
                             </button>
                           )}
+                          {acc.provider === 'github' && (
+                            <button
+                              type="button"
+                              onClick={() => void openPermissionsModal(acc)}
+                              className="w-full px-3 py-1.5 text-left text-app-accent-soft hover:bg-app-hover font-medium"
+                            >
+                              Permissions &amp; Scopes...
+                            </button>
+                          )}
                           {acc.has_token && (
                             <button
                               type="button"
@@ -561,8 +713,16 @@ export default function AccountsView({
                                 setOpenMenuId(null);
                                 setCheckingTokenId(acc.id);
                                 try {
-                                  const res = await checkAccountTokenHealth(acc.id);
+                                  const [res, permRes] = await Promise.all([
+                                    checkAccountTokenHealth(acc.id),
+                                    acc.provider === 'github'
+                                      ? getAccountPermissionStatus(acc.id, true).catch(() => null)
+                                      : Promise.resolve(null),
+                                  ]);
                                   setTokenHealthMap((prev) => ({ ...prev, [acc.id]: res }));
+                                  if (permRes) {
+                                    setPermStatusMap((prev) => ({ ...prev, [acc.id]: permRes }));
+                                  }
                                   toast(res.message, res.valid ? 'success' : 'warning');
                                 } catch (err) {
                                   toast(String(err), 'error');
@@ -707,7 +867,12 @@ export default function AccountsView({
                                 await uploadSSHKeyToAccountGitHub(targetAcct, k.id);
                                 toast(`Uploaded '${k.name}' public key to GitHub`, 'success');
                               } catch (err) {
-                                toast(String(err), 'error');
+                                const msg = String(err);
+                                toast(msg, 'error');
+                                const targetId = uploadAcctByKey[k.id] || githubPATAccounts[0]?.id || '';
+                                if (targetId && (msg.includes('403') || msg.includes('404') || msg.includes('admin:public_key') || msg.includes('Resource not accessible'))) {
+                                  setSshPermFixNeeded({ accountId: targetId, message: msg });
+                                }
                               } finally {
                                 setUploadingKeyId('');
                               }
@@ -749,6 +914,34 @@ export default function AccountsView({
               })
             )}
           </div>
+          {sshPermFixNeeded && (
+            <div className="p-3 rounded-lg bg-app-warn/10 border border-app-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold text-app-warn">
+                  GitHub token may need <code className="font-mono">admin:public_key</code> permission
+                </div>
+                <div className="text-app-muted truncate">{sshPermFixNeeded.message}</div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = accounts.find((a) => a.id === sshPermFixNeeded.accountId);
+                    if (target) {
+                      setSshPermFixNeeded(null);
+                      void openPermissionsModal(target, ['admin:public_key']);
+                    }
+                  }}
+                  className="btn-primary py-1"
+                >
+                  Grant admin:public_key...
+                </button>
+                <button type="button" onClick={() => setSshPermFixNeeded(null)} className="btn-ghost py-1">
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1206,6 +1399,420 @@ export default function AccountsView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: GitHub Permission & Scope Manager */}
+      <Modal
+        open={Boolean(permAccount)}
+        onClose={() => {
+          setPermAccount(null);
+          setPermDeviceResp(null);
+        }}
+        title={`GitHub Permissions & Scopes: ${permAccount?.name || ''}`}
+        width="max-w-2xl"
+      >
+        {permAccount && (() => {
+          const st = permStatusMap[permAccount.id];
+          const currentScopes = st?.effectiveScopes || [];
+          const addedScopes = permSelectedScopes.filter((s) => !currentScopes.includes(s));
+          const sensitiveSelected = scopeCatalog.filter((item) => item.sensitive && permSelectedScopes.includes(item.scope));
+          const needsSensitiveAck = sensitiveSelected.some((item) => !currentScopes.includes(item.scope)) && !permSensitiveAck;
+
+          const toggleScope = (scope: string) => {
+            setPermSelectedScopes((prev) =>
+              prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
+            );
+            setPermSensitiveAck(false);
+          };
+
+          return (
+            <div className="space-y-4 text-xs">
+              {/* Current status header */}
+              <div className="p-3 rounded-lg bg-app-input border border-app-border space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-app-text">
+                      {permAccount.name} <span className="font-mono text-app-muted">@{permAccount.username}</span>
+                    </div>
+                    <div className="text-app-muted">
+                      {permLoading
+                        ? 'Checking stored token status...'
+                        : st?.message || (permAccount.has_token ? 'Token encrypted in vault' : 'No token saved yet')}
+                    </div>
+                  </div>
+                  {permAccount.has_token && (
+                    <button
+                      type="button"
+                      disabled={permLoading}
+                      onClick={async () => {
+                        setPermLoading(true);
+                        try {
+                          const fresh = await getAccountPermissionStatus(permAccount.id, true);
+                          setPermStatusMap((prev) => ({ ...prev, [permAccount.id]: fresh }));
+                          if (fresh.effectiveScopes?.length) {
+                            setPermSelectedScopes((prev) => Array.from(new Set([...fresh.effectiveScopes, ...prev.filter((s) => !DEFAULT_SAFE_SCOPES.includes(s))])));
+                          }
+                          toast(fresh.message, fresh.valid ? 'success' : 'warning');
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setPermLoading(false);
+                        }
+                      }}
+                      className="btn-secondary py-1 shrink-0"
+                    >
+                      {permLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Verify Live on GitHub
+                    </button>
+                  )}
+                </div>
+                {st?.hasToken && !st.usernameMatch && st.authenticatedAs && (
+                  <div className="p-2 rounded bg-app-err/10 border border-app-err/30 text-app-err">
+                    Mismatch: saved token currently authenticates as <code className="font-mono">@{st.authenticatedAs}</code> instead of <code className="font-mono">@{permAccount.username}</code>.
+                  </div>
+                )}
+                {st?.effectiveScopes?.length ? (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <span className="text-app-muted mr-1">Currently granted:</span>
+                    {st.effectiveScopes.map((s) => (
+                      <span key={s} className="pill-muted font-mono">
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Scope checklist */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-app-text">Choose Permissions to Request</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPermSelectedScopes(DEFAULT_SAFE_SCOPES);
+                      setPermSensitiveAck(false);
+                    }}
+                    className="btn-ghost py-0.5 px-1.5 text-[11px]"
+                  >
+                    Reset to Safe Defaults
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {scopeCatalog.map((item) => {
+                    const checked = permSelectedScopes.includes(item.scope);
+                    const alreadyHas = currentScopes.includes(item.scope);
+                    return (
+                      <label
+                        key={item.scope}
+                        className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                          item.sensitive && checked
+                            ? 'bg-app-warn/10 border-app-warn/40'
+                            : checked
+                            ? 'bg-app-accent/10 border-app-accent/40'
+                            : 'bg-app-surface border-app-border hover:border-app-border-strong'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleScope(item.scope)}
+                          className="mt-0.5 accent-[var(--color-app-accent)]"
+                        />
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <code className="font-mono font-semibold text-app-text">{item.scope}</code>
+                            {alreadyHas && <span className="pill-ok text-[10px] py-0">Active</span>}
+                            {item.sensitive && <span className="pill-warn text-[10px] py-0">Opt-in</span>}
+                          </div>
+                          <div className="text-[11px] text-app-muted leading-snug">{item.description}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Delta + Sensitive Confirmation */}
+              {addedScopes.length > 0 && (
+                <div className="p-2.5 rounded-md bg-app-surface border border-app-border flex flex-wrap items-center gap-1.5">
+                  <span className="text-app-muted">Adding:</span>
+                  {addedScopes.map((s) => (
+                    <span key={s} className="pill-info font-mono">
+                      +{s}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {sensitiveSelected.some((item) => !currentScopes.includes(item.scope)) && (
+                <label className="flex items-start gap-2 p-2.5 rounded-md bg-app-warn/10 border border-app-warn/30 text-app-warn cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={permSensitiveAck}
+                    onChange={(e) => setPermSensitiveAck(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I understand granting <code className="font-mono font-semibold">{sensitiveSelected.map((s) => s.scope).join(', ')}</code> permits destructive GitHub repository actions for <code className="font-mono">@{permAccount.username}</code>.
+                  </span>
+                </label>
+              )}
+
+              {/* Primary Path: Native Browser OAuth Device Flow */}
+              <div className="p-3 rounded-lg bg-app-surface border border-app-border space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="font-semibold text-app-text">Authorize via Browser (GitHub OAuth)</div>
+                    <div className="text-[11px] text-app-muted">
+                      Ensure your browser is signed into GitHub as <code className="font-mono">@{permAccount.username}</code> — wrong accounts are blocked safely before saving.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'perm-oauth-start' || permSelectedScopes.length === 0 || needsSensitiveAck}
+                    onClick={async () => {
+                      setBusyKey('perm-oauth-start');
+                      try {
+                        const resp = await startGitHubDeviceFlowWithScopes(permClientID.trim(), permSelectedScopes);
+                        setPermDeviceResp(resp);
+                        toast(`Browser opened — enter code ${resp.user_code} as @${permAccount.username}`, 'info');
+                        setTimeout(() => {
+                          document.getElementById('perm-device-code-card')?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'nearest',
+                          });
+                        }, 60);
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setBusyKey('');
+                      }
+                    }}
+                    className="btn-primary shrink-0"
+                  >
+                    {busyKey === 'perm-oauth-start' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Authorize in Browser
+                  </button>
+                </div>
+
+                {permDeviceResp && (
+                  <div
+                    id="perm-device-code-card"
+                    className="p-2.5 rounded-md bg-app-input border border-app-border space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-[11px] text-app-muted">One-time verification code:</div>
+                        <div className="font-mono font-bold text-base text-app-accent-soft tracking-wider">{permDeviceResp.user_code}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(permDeviceResp.user_code);
+                              toast('Verification code copied', 'success');
+                            } catch {
+                              // ignore clipboard error
+                            }
+                          }}
+                          className="btn-secondary py-1"
+                        >
+                          <Copy className="w-3 h-3" /> Copy Code
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openExternalURL(permDeviceResp.verification_uri).catch(() => {})}
+                          className="btn-secondary py-1"
+                        >
+                          Open GitHub
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === 'perm-oauth-finish'}
+                          onClick={async () => {
+                            setBusyKey('perm-oauth-finish');
+                            try {
+                              const res = await refreshAccountPermissionsWithDeviceFlow(
+                                permAccount.id,
+                                permClientID.trim(),
+                                permSelectedScopes,
+                                permDeviceResp,
+                              );
+                              setPermLastResult(res);
+                              setPermDeviceResp(null);
+                              toast(res.message, 'success');
+                              const refreshedStatus = await getAccountPermissionStatus(permAccount.id, false).catch(() => null);
+                              if (refreshedStatus) {
+                                setPermStatusMap((prev) => ({ ...prev, [permAccount.id]: refreshedStatus }));
+                              }
+                              await onRefresh();
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setBusyKey('');
+                            }
+                          }}
+                          className="btn-primary py-1"
+                        >
+                          {busyKey === 'perm-oauth-finish' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          I Approved It — Save Token
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setPermShowCustomClient((v) => !v)}
+                    className="btn-ghost px-0 py-0 text-[11px] text-app-muted"
+                  >
+                    {permShowCustomClient ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                    Optional Custom OAuth Client ID
+                  </button>
+                  {permShowCustomClient && (
+                    <input
+                      value={permClientID}
+                      onChange={(e) => setPermClientID(e.target.value)}
+                      placeholder="Leave empty for built-in GitMultiverse OAuth App"
+                      className="input font-mono mt-1.5"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Alternative Path: Pre-filled Classic PAT URL */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setPermPATSectionOpen((v) => !v)}
+                  className="btn-ghost px-0 py-0.5 text-xs text-app-muted hover:text-app-text"
+                >
+                  {permPATSectionOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  Prefer a Pre-filled Classic PAT instead?
+                </button>
+                {permPATSectionOpen && (
+                  <div className="p-3 rounded-lg bg-app-input border border-app-border space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-app-muted">Opens GitHub with selected scopes pre-checked:</span>
+                      <button
+                        type="button"
+                        disabled={permSelectedScopes.length === 0 || needsSensitiveAck}
+                        onClick={async () => {
+                          try {
+                            const url = await buildGitHubPATPermissionURL(permAccount.id, permSelectedScopes);
+                            await openExternalURL(url);
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          }
+                        }}
+                        className="btn-secondary py-1 shrink-0"
+                      >
+                        Open Pre-filled Token Page
+                      </button>
+                    </div>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!permPAT.trim() || busyKey === 'perm-pat-save' || needsSensitiveAck) return;
+                        setBusyKey('perm-pat-save');
+                        try {
+                          const res = await refreshAccountPermissionsWithPAT(
+                            permAccount.id,
+                            permSelectedScopes,
+                            permPAT.trim(),
+                          );
+                          setPermLastResult(res);
+                          setPermPAT('');
+                          toast(res.message, 'success');
+                          const refreshedStatus = await getAccountPermissionStatus(permAccount.id, false).catch(() => null);
+                          if (refreshedStatus) {
+                            setPermStatusMap((prev) => ({ ...prev, [permAccount.id]: refreshedStatus }));
+                          }
+                          await onRefresh();
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusyKey('');
+                        }
+                      }}
+                      className="flex gap-2"
+                    >
+                      <input
+                        id="perm-pat-input"
+                        name="githubPat"
+                        autoComplete="off"
+                        type="password"
+                        value={permPAT}
+                        onChange={(e) => setPermPAT(e.target.value)}
+                        placeholder={TOKEN_PLACEHOLDERS.github}
+                        className="input font-mono flex-1"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!permPAT.trim() || busyKey === 'perm-pat-save' || needsSensitiveAck}
+                        className="btn-primary shrink-0"
+                      >
+                        {busyKey === 'perm-pat-save' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Verify &amp; Save PAT
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+
+              {permLastResult && (
+                <div className="p-2.5 rounded-md bg-app-ok/10 border border-app-ok/30 text-app-ok space-y-1">
+                  <div className="font-semibold">{permLastResult.message}</div>
+                  {permLastResult.grantedScopes?.length ? (
+                    <div className="font-mono text-[11px]">
+                      Granted: {permLastResult.grantedScopes.join(', ')}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              {permGHHint && (
+                <div className="p-2.5 rounded-md bg-app-input border border-app-border space-y-1 text-[11px] text-app-muted">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Optional standalone <code className="font-mono">gh</code> CLI equivalent:</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(permGHHint);
+                          toast('Copied gh CLI command', 'success');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="btn-ghost py-0.5 px-1.5 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" /> Copy
+                    </button>
+                  </div>
+                  <div className="font-mono text-app-text break-all">{permGHHint}</div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPermAccount(null);
+                    setPermDeviceResp(null);
+                  }}
+                  className="btn-secondary"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Confirmations */}

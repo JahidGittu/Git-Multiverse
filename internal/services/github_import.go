@@ -61,10 +61,11 @@ type ImportResult struct {
 func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token string) (*ImportResult, error) {
 	result := &ImportResult{}
 
-	user, err := githubGet[GitHubUser](token, "https://api.github.com/user")
+	user, headers, err := githubGetWithHeaders[GitHubUser](token, "https://api.github.com/user")
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch GitHub profile: %w", err)
 	}
+	grantedScopes := strings.Join(ParseGitHubScopes(headers.Get("X-OAuth-Scopes")), ", ")
 
 	emails, _ := githubGetList[GitHubEmail](token, "https://api.github.com/user/emails")
 	for _, e := range emails {
@@ -136,7 +137,7 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		result.PrimaryAccountName = existing.Name
 	}
 	if existing.ID != uuid.Nil && token != "" {
-		if err := StorePAT(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth"); err != nil {
+		if err := StorePATWithScopes(db, ctx, userID, existing.ID, "github", user.Login, token, "oauth", grantedScopes); err != nil {
 			return nil, fmt.Errorf("save GitHub token for %s: %w", existing.Name, err)
 		}
 	}
@@ -181,7 +182,7 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 			}
 		}
 		if orgAccount.ID != uuid.Nil && token != "" {
-			if err := StorePAT(db, ctx, userID, orgAccount.ID, "github", user.Login, token, "oauth"); err != nil {
+			if err := StorePATWithScopes(db, ctx, userID, orgAccount.ID, "github", user.Login, token, "oauth", grantedScopes); err != nil {
 				return nil, fmt.Errorf("save GitHub org token for %s: %w", orgAccount.Name, err)
 			}
 		}
@@ -436,30 +437,30 @@ func RedactURLCredentials(text string) string {
 	return b.String()
 }
 
-func githubGet[T any](token, url string) (*T, error) {
+func githubGetWithHeaders[T any](token, url string) (*T, http.Header, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
+		return nil, nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
+		return nil, nil, fmt.Errorf("%s", RedactSecretsFromText(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, RedactSecretsFromText(strings.TrimSpace(string(body)), token))
+		return nil, nil, fmt.Errorf("API error %d: %s", resp.StatusCode, RedactSecretsFromText(strings.TrimSpace(string(body)), token))
 	}
 
 	var result T
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &result, nil
+	return &result, resp.Header.Clone(), nil
 }
 
 func githubGetList[T any](token, url string) ([]T, error) {
