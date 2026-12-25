@@ -587,6 +587,25 @@ func fixSSHKeyPermissions() error {
 
 func fixGitCredentialHelper() error {
 	gitBin := resolveRealGitBinary()
+	if rawGlobal, err := HiddenCmd(gitBin, "config", "--global", "--list", "-z").Output(); err == nil {
+		var helpers []string
+		useHTTPPath := ""
+		for _, rec := range strings.Split(string(rawGlobal), "\x00") {
+			if rec == "" {
+				continue
+			}
+			k, v := splitGitConfigKeyValue(rec)
+			switch strings.ToLower(k) {
+			case "credential.helper":
+				helpers = append(helpers, strings.TrimSpace(v))
+			case "credential.usehttppath":
+				useHTTPPath = strings.TrimSpace(v)
+			}
+		}
+		if len(helpers) == 2 && helpers[0] == "" && helpers[1] == "!gitm credential" && strings.EqualFold(useHTTPPath, "true") {
+			return nil
+		}
+	}
 	_ = HiddenCmd(gitBin, "config", "--global", "--unset-all", "credential.helper").Run()
 	if out, err := HiddenCmd(gitBin, "config", "--global", "--add", "credential.helper", "").CombinedOutput(); err != nil {
 		return fmt.Errorf("reset credential.helper: %s (%w)", strings.TrimSpace(string(out)), err)

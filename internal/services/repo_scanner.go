@@ -416,68 +416,92 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	var credHelpers []string
 	var sshCmd, acctHint, remotePushURL string
 	var ignoreMismatch, allowAccount, ignoreWrongFolder string
-	var isMarkedExternal bool
+	var commitGPGSign, gpgFormat string
+	var isMarkedExternal, localUserEmailSet bool
 	var allRemoteURLs []string
 
 	runCtx := ctx
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	cctx, cancel := context.WithTimeout(runCtx, 2500*time.Millisecond)
+	cctx, cancel := context.WithTimeout(runCtx, 8*time.Second)
 	defer cancel()
 
-	cmd := HiddenCmdCtx(cctx, "git", "-C", repoPath, "config", "--list", "-z")
+	processConfigEntry := func(scope, key, val string) {
+		switch key {
+		case "remote.origin.url":
+			result.RemoteURL = val
+			if val != "" {
+				allRemoteURLs = append(allRemoteURLs, val)
+			}
+		case "remote.origin.pushurl":
+			remotePushURL = val
+			if val != "" {
+				allRemoteURLs = append(allRemoteURLs, val)
+			}
+		case "user.name":
+			result.UserName = val
+		case "user.email":
+			result.UserEmail = val
+			if (scope == "local" || scope == "worktree") && strings.TrimSpace(val) != "" {
+				localUserEmailSet = true
+			}
+		case "credential.namespace":
+			result.Namespace = val
+		case "gitmultiverse.account":
+			acctHint = val
+		case "credential.helper":
+			credHelpers = append(credHelpers, val)
+		case "core.sshcommand":
+			sshCmd = val
+		case "commit.gpgsign":
+			commitGPGSign = val
+		case "gpg.format":
+			gpgFormat = val
+		case "gitmultiverse.ignoremismatch":
+			ignoreMismatch = val
+		case "gitmultiverse.allowaccount":
+			allowAccount = val
+		case "gitmultiverse.ignorewrongfolder":
+			ignoreWrongFolder = val
+		case "gitmultiverse.external":
+			isMarkedExternal = strings.EqualFold(val, "true")
+		default:
+			if strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
+				if result.RemoteURL == "" {
+					result.RemoteURL = val
+				}
+				allRemoteURLs = append(allRemoteURLs, val)
+			}
+		}
+	}
+
+	cmd := HiddenCmdCtx(cctx, "git", "-C", repoPath, "config", "--show-scope", "--list", "-z")
 	if outBytes, err := cmd.Output(); err == nil {
-		out := string(outBytes)
-		for _, rec := range strings.Split(out, "\x00") {
-			if rec == "" {
+		tokens := strings.Split(string(outBytes), "\x00")
+		for i := 0; i < len(tokens); {
+			if tokens[i] == "" {
+				i++
 				continue
 			}
-			parts := strings.SplitN(rec, "\n", 2)
-			key := strings.ToLower(strings.TrimSpace(parts[0]))
-			val := ""
-			if len(parts) > 1 {
-				val = strings.TrimSpace(parts[1])
+			var scope, keyVal string
+			if strings.Contains(tokens[i], "\t") && strings.IndexByte(tokens[i], '\t') < 24 {
+				parts := strings.SplitN(tokens[i], "\t", 2)
+				i++
+				if len(parts) < 2 {
+					continue
+				}
+				scope = strings.TrimSpace(parts[0])
+				keyVal = parts[1]
+			} else if i+1 < len(tokens) {
+				scope = strings.TrimSpace(tokens[i])
+				keyVal = tokens[i+1]
+				i += 2
+			} else {
+				break
 			}
-			switch key {
-			case "remote.origin.url":
-				result.RemoteURL = val
-				if val != "" {
-					allRemoteURLs = append(allRemoteURLs, val)
-				}
-			case "remote.origin.pushurl":
-				remotePushURL = val
-				if val != "" {
-					allRemoteURLs = append(allRemoteURLs, val)
-				}
-			case "user.name":
-				result.UserName = val
-			case "user.email":
-				result.UserEmail = val
-			case "credential.namespace":
-				result.Namespace = val
-			case "gitmultiverse.account":
-				acctHint = val
-			case "credential.helper":
-				credHelpers = append(credHelpers, val)
-			case "core.sshcommand":
-				sshCmd = val
-			case "gitmultiverse.ignoremismatch":
-				ignoreMismatch = val
-			case "gitmultiverse.allowaccount":
-				allowAccount = val
-			case "gitmultiverse.ignorewrongfolder":
-				ignoreWrongFolder = val
-			case "gitmultiverse.external":
-				isMarkedExternal = strings.EqualFold(val, "true")
-			default:
-				if strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url") && val != "" {
-					if result.RemoteURL == "" {
-						result.RemoteURL = val
-					}
-					allRemoteURLs = append(allRemoteURLs, val)
-				}
-			}
+			key, val := splitGitConfigKeyValue(keyVal)
+			processConfigEntry(scope, strings.ToLower(key), strings.TrimSpace(val))
 		}
 	} else {
 		result.RemoteURL = getPrimaryOrAnyRemoteURL(repoPath)
@@ -496,6 +520,10 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 			}
 		}
 		sshCmd = readGitConfigValue(repoPath, "core.sshCommand")
+		commitGPGSign = readGitConfigValue(repoPath, "commit.gpgsign")
+		if strings.EqualFold(commitGPGSign, "true") {
+			gpgFormat = readGitConfigValue(repoPath, "gpg.format")
+		}
 		ignoreMismatch = readGitConfigValue(repoPath, "gitmultiverse.ignoreMismatch")
 		allowAccount = readGitConfigValue(repoPath, "gitmultiverse.allowAccount")
 		ignoreWrongFolder = readGitConfigValue(repoPath, "gitmultiverse.ignoreWrongFolder")
@@ -576,7 +604,7 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	}
 	isMismatchIgnored := strings.EqualFold(strings.TrimSpace(ignoreMismatch), "true") ||
 		(allowAccount != "" && matchedAccount != nil && strings.EqualFold(allowAccount, matchedAccount.Name))
-	identityScope := detectEffectiveIdentitySource(cctx, repoPath, acctHint, nsSlug, isMismatchIgnored, result.UserEmail)
+	identityScope := detectEffectiveIdentitySourceWithLocalFlag(cctx, repoPath, acctHint, nsSlug, isMismatchIgnored, result.UserEmail, localUserEmailSet)
 	result.IdentitySource = identityScope
 
 	classifyRepoOriginOwnership(
@@ -694,6 +722,9 @@ func scanSingleRepoWithDetector(ctx context.Context, repoPath string, accounts [
 	if parsedRemote.IsValid && parsedRemote.Protocol != "" {
 		result.Protocol = parsedRemote.Protocol
 	}
+	if strings.EqualFold(commitGPGSign, "true") && strings.EqualFold(gpgFormat, "ssh") {
+		result.SSHSigningEnabled = true
+	}
 	expectedAuthorEmail := result.UserEmail
 	if matchedAccount != nil && strings.TrimSpace(matchedAccount.Email) != "" {
 		expectedAuthorEmail = matchedAccount.Email
@@ -743,16 +774,15 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 	if locked, _, _, _ := CheckRepoIndexLock(repoPath); locked {
 		result.HasIndexLock = true
 	}
-	if readGitConfigValue(repoPath, "commit.gpgsign") == "true" && readGitConfigValue(repoPath, "gpg.format") == "ssh" {
-		result.SSHSigningEnabled = true
-	}
 	if driftFiles, hasVault := CheckRepoEnvDrift(repoPath); hasVault || len(driftFiles) > 0 {
 		result.HasEnvVault = hasVault
 		result.EnvDriftFiles = driftFiles
 		result.EnvDriftCount = len(driftFiles)
 	}
 
-	if bOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+	if branch := fastReadBranchFromGitHEAD(repoPath); branch != "" {
+		result.Branch = branch
+	} else if bOut, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
 		b := strings.TrimSpace(string(bOut))
 		if b != "" && b != "HEAD" {
 			result.Branch = b
@@ -811,6 +841,42 @@ func readRepoLiveTelemetry(ctx context.Context, repoPath, expectedEmail string, 
 	}
 }
 
+func fastReadBranchFromGitHEAD(repoPath string) string {
+	dotGit := filepath.Join(repoPath, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		return ""
+	}
+	gitDir := dotGit
+	if !info.IsDir() {
+		rawPtr, rErr := os.ReadFile(dotGit)
+		if rErr != nil {
+			return ""
+		}
+		line := strings.TrimSpace(string(rawPtr))
+		if !strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+			return ""
+		}
+		target := strings.TrimSpace(line[len("gitdir:"):])
+		if target == "" {
+			return ""
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(repoPath, target)
+		}
+		gitDir = filepath.Clean(target)
+	}
+	headBytes, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return ""
+	}
+	head := strings.TrimSpace(string(headBytes))
+	if strings.HasPrefix(head, "ref: refs/heads/") {
+		return strings.TrimPrefix(head, "ref: refs/heads/")
+	}
+	return ""
+}
+
 func hasSystemCredentialHelper() bool {
 	sysOut, _ := HiddenCmd("git", "config", "--system", "--get-all", "credential.helper").Output()
 	return strings.TrimSpace(string(sysOut)) != ""
@@ -820,6 +886,11 @@ func hasSystemCredentialHelper() bool {
 // places GitMultiverse's helper cleanly before any leaking system/manager fallback.
 func IsCredentialHelperChainIsolated(helpers []string) bool {
 	return isCredentialHelperChainIsolated(helpers)
+}
+
+// IsCredentialHelperChainIsolatedWithSystem checks credential helper isolation using a pre-checked system helper flag.
+func IsCredentialHelperChainIsolatedWithSystem(helpers []string, sysHasHelper bool) bool {
+	return isCredentialHelperChainIsolatedWithSystem(helpers, sysHasHelper)
 }
 
 func isCredentialHelperChainIsolated(helpers []string) bool {
@@ -889,11 +960,8 @@ func hasMultiKeySSHConflict(accounts []models.Account) bool {
 	return len(seen) > 1
 }
 
-func detectEffectiveIdentitySource(ctx context.Context, repoPath, acctHint, nsSlug string, isMismatchIgnored bool, effectiveEmail string) string {
-	if acctHint != "" || nsSlug != "" || isMismatchIgnored {
-		return "local"
-	}
-	if out, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "config", "--local", "--get", "user.email").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+func detectEffectiveIdentitySourceWithLocalFlag(ctx context.Context, repoPath, acctHint, nsSlug string, isMismatchIgnored bool, effectiveEmail string, localUserEmailSet bool) string {
+	if acctHint != "" || nsSlug != "" || isMismatchIgnored || localUserEmailSet {
 		return "local"
 	}
 	if fastID := FastReadRepoIdentity(repoPath); fastID != nil {
@@ -903,6 +971,9 @@ func detectEffectiveIdentitySource(ctx context.Context, repoPath, acctHint, nsSl
 		if fastID.Scope == "global" && fastID.UserEmail != "" {
 			return "global"
 		}
+	}
+	if out, err := HiddenCmdCtx(ctx, "git", "-C", repoPath, "config", "--local", "--get", "user.email").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return "local"
 	}
 	if strings.TrimSpace(effectiveEmail) != "" {
 		return "global"

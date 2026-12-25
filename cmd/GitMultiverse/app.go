@@ -22,6 +22,32 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	gitVersionMu    sync.RWMutex
+	cachedGitVerStr string
+)
+
+func resolveCachedGitVersion() string {
+	gitVersionMu.RLock()
+	cached := cachedGitVerStr
+	gitVersionMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	out, err := services.HiddenCmd("git", "--version").Output()
+	if err != nil {
+		return "Not installed"
+	}
+	ver := strings.TrimSpace(string(out))
+	if ver == "" {
+		return "Not installed"
+	}
+	gitVersionMu.Lock()
+	cachedGitVerStr = ver
+	gitVersionMu.Unlock()
+	return ver
+}
+
 type App struct {
 	ctx             context.Context
 	db              *gorm.DB
@@ -529,12 +555,75 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 	var cloneCount int64
 	a.db.Model(&models.CloneHistory{}).Where("user_id = ?", user.ID).Count(&cloneCount)
 
-	gitVer := "Not installed"
-	if out, err := services.HiddenCmd("git", "--version").Output(); err == nil {
-		gitVer = strings.TrimSpace(string(out))
+	gitVer := resolveCachedGitVersion()
+
+	var effName, effEmail, effAcc string
+	var credActive bool
+	if outBytes, cfgErr := pkgGit.SafeReadOnly("", "config", "--show-scope", "--list", "-z").Output(); cfgErr == nil {
+		var ns string
+		var credHelpers []string
+		sysHasHelper := false
+		tokens := strings.Split(string(outBytes), "\x00")
+		for i := 0; i < len(tokens); {
+			if tokens[i] == "" {
+				i++
+				continue
+			}
+			var scope, keyVal string
+			if strings.Contains(tokens[i], "\t") && strings.IndexByte(tokens[i], '\t') < 24 {
+				parts := strings.SplitN(tokens[i], "\t", 2)
+				i++
+				if len(parts) < 2 {
+					continue
+				}
+				scope = strings.TrimSpace(parts[0])
+				keyVal = parts[1]
+			} else if i+1 < len(tokens) {
+				scope = strings.TrimSpace(tokens[i])
+				keyVal = tokens[i+1]
+				i += 2
+			} else {
+				break
+			}
+			var key, val string
+			if nl := strings.IndexByte(keyVal, '\n'); nl >= 0 {
+				key, val = keyVal[:nl], keyVal[nl+1:]
+			} else if eq := strings.IndexByte(keyVal, '='); eq >= 0 {
+				key, val = keyVal[:eq], keyVal[eq+1:]
+			} else {
+				key, val = keyVal, "true"
+			}
+			lk := strings.ToLower(strings.TrimSpace(key))
+			if strings.EqualFold(scope, "system") && lk == "credential.helper" && strings.TrimSpace(val) != "" {
+				sysHasHelper = true
+			}
+			switch lk {
+			case "user.name":
+				effName = strings.TrimSpace(val)
+			case "user.email":
+				effEmail = strings.TrimSpace(val)
+			case "gitmultiverse.account":
+				effAcc = strings.TrimSpace(val)
+			case "credential.namespace":
+				ns = strings.TrimSpace(val)
+			case "credential.helper":
+				credHelpers = append(credHelpers, strings.TrimSpace(val))
+			}
+		}
+		if effAcc == "" && ns != "" {
+			effAcc = strings.TrimPrefix(ns, "gitmultiverse:")
+		}
+		credActive = services.IsCredentialHelperChainIsolatedWithSystem(credHelpers, sysHasHelper)
+	} else {
+		effName, effEmail, effAcc = services.GetCurrentIdentity()
+		helperOut, _ := services.HiddenCmd("git", "config", "--get-all", "credential.helper").Output()
+		var credHelpers []string
+		for _, h := range strings.Split(strings.ReplaceAll(string(helperOut), "\r\n", "\n"), "\n") {
+			credHelpers = append(credHelpers, strings.TrimSpace(h))
+		}
+		credActive = services.IsCredentialHelperChainIsolated(credHelpers)
 	}
 
-	effName, effEmail, effAcc := services.GetCurrentIdentity()
 	activeAccount := "None"
 	activeEmail := effEmail
 	if effAcc != "" || effEmail != "" {
@@ -552,13 +641,6 @@ func (a *App) GetDashboardStats() (*DashboardStats, error) {
 			}
 		}
 	}
-
-	helperOut, _ := services.HiddenCmd("git", "config", "--get-all", "credential.helper").Output()
-	var credHelpers []string
-	for _, h := range strings.Split(strings.ReplaceAll(string(helperOut), "\r\n", "\n"), "\n") {
-		credHelpers = append(credHelpers, strings.TrimSpace(h))
-	}
-	credActive := services.IsCredentialHelperChainIsolated(credHelpers)
 
 	accountsByType := map[string]int{}
 	for _, acc := range accounts {
@@ -1809,10 +1891,7 @@ func (a *App) GetCloneHistory() ([]CloneEntry, error) {
 // --- System Info ---
 
 func (a *App) GetSystemInfo() (*SystemInfo, error) {
-	gitVer := "Not installed"
-	if out, err := services.HiddenCmd("git", "--version").Output(); err == nil {
-		gitVer = strings.TrimSpace(string(out))
-	}
+	gitVer := resolveCachedGitVersion()
 	home, _ := os.UserHomeDir()
 	return &SystemInfo{
 		OS:           runtime.GOOS,

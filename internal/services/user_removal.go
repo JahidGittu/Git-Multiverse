@@ -540,13 +540,6 @@ func clearWindowsCredentials(email, username, provider string, extraHosts ...str
 		}
 	}
 
-	for _, h := range hosts {
-		addTarget("git:https://" + h)
-		if h == "github.com" {
-			addTarget("github.com")
-		}
-	}
-
 	if out, err := HiddenCmd("cmdkey", "/list").Output(); err == nil {
 		for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
 			t := strings.TrimSpace(line)
@@ -565,6 +558,14 @@ func clearWindowsCredentials(email, username, provider string, extraHosts ...str
 				if strings.HasPrefix(low, "git:https://"+h) || low == h {
 					addTarget(target)
 				}
+			}
+		}
+	} else {
+		// Defensive fallback only if cmdkey enumeration itself failed.
+		for _, h := range hosts {
+			addTarget("git:https://" + h)
+			if h == "github.com" {
+				addTarget("github.com")
 			}
 		}
 	}

@@ -217,6 +217,30 @@ func AddWatchedRepoToSyncConfig(repoDir string) error {
 	return SaveSyncConfig(cfg)
 }
 
+// RemoveWatchedRepoFromSyncConfig removes repoDir from cfg.WatchedRepos if present and returns whether any entry was removed.
+func RemoveWatchedRepoFromSyncConfig(repoDir string) (bool, error) {
+	cleanDir, err := ValidateSafeDirectoryPath(repoDir)
+	if err != nil {
+		return false, err
+	}
+	cfg := LoadSyncConfig()
+	key := normalizeWatchedRepoKey(cleanDir)
+	kept := make([]string, 0, len(cfg.WatchedRepos))
+	removed := false
+	for _, existing := range cfg.WatchedRepos {
+		if normalizeWatchedRepoKey(existing) == key {
+			removed = true
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	if !removed {
+		return false, nil
+	}
+	cfg.WatchedRepos = kept
+	return true, SaveSyncConfig(cfg)
+}
+
 // FolderSnapshotSummary describes an encrypted `.gmshelf` snapshot sitting inside a mapped cloud folder.
 type FolderSnapshotSummary struct {
 	FileName   string    `json:"fileName"`

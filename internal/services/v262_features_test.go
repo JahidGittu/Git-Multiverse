@@ -427,3 +427,78 @@ func TestLocalMatchAnnotation_And_TriggerAutoOnCommitSync(t *testing.T) {
 		t.Fatalf("expected rapid repeat within debounce window skipped, got synced=%v err=%v", synced2, err2)
 	}
 }
+
+func TestFastBranchReadAndIdempotentAccountSwitch(t *testing.T) {
+	db, userID, _ := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	accA := models.Account{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Name:        "acctA",
+		DisplayName: "Author A",
+		Username:    "author-a",
+		Email:       "a@example.com",
+		Provider:    models.ProviderGitHub,
+		IsDefault:   true,
+		IsActive:    true,
+	}
+	accB := models.Account{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Name:        "acctB",
+		DisplayName: "Author B",
+		Username:    "author-b",
+		Email:       "b@example.com",
+		Provider:    models.ProviderGitHub,
+		IsActive:    true,
+	}
+	if err := db.Create(&accA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&accB).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "fast-repo")
+	_ = os.MkdirAll(repoDir, 0755)
+	runGitTestCmd(t, "", "init", "-b", "feature/fast-qa", repoDir)
+	runGitTestCmd(t, repoDir, "remote", "add", "origin", "https://github.com/author-a/fast-repo.git")
+	runGitTestCmd(t, repoDir, "-c", "user.name=Init", "-c", "user.email=a@example.com", "commit", "--allow-empty", "-m", "init")
+
+	if gotBranch := fastReadBranchFromGitHEAD(repoDir); gotBranch != "feature/fast-qa" {
+		t.Fatalf("fastReadBranchFromGitHEAD = %q, want feature/fast-qa", gotBranch)
+	}
+	if gotEmpty := fastReadBranchFromGitHEAD(root); gotEmpty != "" {
+		t.Fatalf("fastReadBranchFromGitHEAD on non-git dir = %q, want empty", gotEmpty)
+	}
+
+	if _, err := SwitchProfile(db, ctx, userID, "acctA", ScopeLocal, repoDir); err != nil {
+		t.Fatalf("SwitchProfile acctA #1: %v", err)
+	}
+	// Idempotent re-apply must preserve exact local config and fixGitCredentialHelper chain
+	if _, err := SwitchProfile(db, ctx, userID, "acctA", ScopeLocal, repoDir); err != nil {
+		t.Fatalf("SwitchProfile acctA #2 (idempotent): %v", err)
+	}
+	if err := fixGitCredentialHelper(); err != nil {
+		t.Fatalf("fixGitCredentialHelper idempotent pass: %v", err)
+	}
+
+	results, err := ScanRepositories(db, ctx, root)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("ScanRepositories failed: len=%d err=%v", len(results), err)
+	}
+	if results[0].Branch != "feature/fast-qa" || results[0].IdentitySource != "local" || results[0].AccountName != "acctA" {
+		t.Fatalf("unexpected scan result after idempotent switch: %+v", results[0])
+	}
+
+	// Switch to acctB and verify clean atomic overwrite
+	if _, err := SwitchProfile(db, ctx, userID, "acctB", ScopeLocal, repoDir); err != nil {
+		t.Fatalf("SwitchProfile acctB: %v", err)
+	}
+	name, email, acct := GetCurrentIdentityInDir(repoDir)
+	if name != "Author B" || email != "b@example.com" || acct != "acctB" {
+		t.Fatalf("GetCurrentIdentityInDir after switching to acctB = (%q, %q, %q)", name, email, acct)
+	}
+}

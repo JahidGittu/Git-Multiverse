@@ -20,6 +20,7 @@ var shelfCmd = &cobra.Command{
 	Long: `Share repositories cleanly across laptops without raw folder leaks or split-brain overwrites:
   gitm shelf sync [dir]           Sync current/all local repos via LAN or private GitHub vault
   gitm shelf pull [repo] [dir]    List, preview, or resume encrypted work from other devices
+  gitm shelf watch [dir]          Approve a repository for selective multi-device sync (--list / --remove)
   gitm shelf export               Export compact encrypted .gmshelf snapshot (valid .git only)
   gitm shelf import <file> [dir]  Dry-run preview (default) or --apply unpack of .gmshelf
   gitm shelf inbox                List snapshots waiting inside mapped sync folder
@@ -49,6 +50,8 @@ var (
 	shelfSyncHookMode     bool
 	shelfSyncAll          bool
 	shelfSyncQuiet        bool
+	shelfWatchList        bool
+	shelfWatchRemove      bool
 	shelfConflictStrategy string
 )
 
@@ -545,6 +548,92 @@ var shelfDevicesCmd = &cobra.Command{
 	},
 }
 
+func resolveWatchTargetRepoRoot(args []string) (string, error) {
+	target := "."
+	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+		target = args[0]
+	}
+	root, ok := pkgGit.ResolveGitWorktreeRoot(target)
+	if !ok {
+		abs, aErr := filepath.Abs(target)
+		if aErr != nil {
+			abs = target
+		}
+		return "", fmt.Errorf("refusing non-Git folder %q (only valid .git repositories can be watched for sync)", abs)
+	}
+	return services.ValidateSafeDirectoryPath(root)
+}
+
+var shelfWatchCmd = &cobra.Command{
+	Use:   "watch [repo-dir]",
+	Short: "Approve or manage repositories included in selective multi-device sync",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if shelfWatchList && len(args) == 0 && !shelfWatchRemove {
+			cfg := services.LoadSyncConfig()
+			fmt.Printf("\n  Sync scope: %s (%d approved repo(s))\n", cfg.SyncScope, len(cfg.WatchedRepos))
+			for _, w := range cfg.WatchedRepos {
+				fmt.Printf("  • %s\n", w)
+			}
+			fmt.Println()
+			return nil
+		}
+		root, err := resolveWatchTargetRepoRoot(args)
+		if err != nil {
+			return err
+		}
+		if shelfWatchRemove {
+			removed, rErr := services.RemoveWatchedRepoFromSyncConfig(root)
+			if rErr != nil {
+				return rErr
+			}
+			if removed {
+				fmt.Printf("  ✓ Removed %s from approved sync projects\n", root)
+			} else {
+				fmt.Printf("  %s was not in the approved sync list\n", root)
+			}
+			return nil
+		}
+		if err := services.AddWatchedRepoToSyncConfig(root); err != nil {
+			return err
+		}
+		cfg := services.LoadSyncConfig()
+		if !strings.EqualFold(cfg.SyncScope, "selected") {
+			cfg.SyncScope = "selected"
+			if err := services.SaveSyncConfig(cfg); err != nil {
+				return err
+			}
+		}
+		fmt.Printf("  ✓ Approved %s for selective device sync (total: %d)\n", root, len(cfg.WatchedRepos))
+		if cfg.Policy == services.RoutingPolicyPaused {
+			fmt.Println("  Note: Sync routing policy is still paused; run 'gitm shelf policy auto' when ready to enable transfers.")
+		}
+		return nil
+	},
+}
+
+var shelfUnwatchCmd = &cobra.Command{
+	Use:   "unwatch [repo-dir]",
+	Short: "Remove a repository from the approved multi-device sync list",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		root, err := resolveWatchTargetRepoRoot(args)
+		if err != nil {
+			return err
+		}
+		removed, rErr := services.RemoveWatchedRepoFromSyncConfig(root)
+		if rErr != nil {
+			return rErr
+		}
+		if removed {
+			fmt.Printf("  ✓ Removed %s from approved sync projects\n", root)
+		} else {
+			fmt.Printf("  %s was not in the approved sync list\n", root)
+		}
+		return nil
+	},
+}
+
 func listPairedDevicesCLI() error {
 	devs, err := services.ListPairedDevices()
 	if err != nil {
@@ -597,6 +686,9 @@ func init() {
 	shelfPullCmd.Flags().StringVar(&shelfConflictStrategy, "conflict", "", "Conflict handling: abort-safe | keep-both | overwrite-checkpoint")
 	shelfPullCmd.Flags().StringVar(&shelfPassphrase, "passphrase", "", "Decryption passphrase if set on sender")
 
-	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
+	shelfWatchCmd.Flags().BoolVar(&shelfWatchList, "list", false, "List approved repositories in sync scope")
+	shelfWatchCmd.Flags().BoolVar(&shelfWatchRemove, "remove", false, "Remove repository from approved sync list")
+
+	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfWatchCmd, shelfUnwatchCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
 	RootCmd.AddCommand(shelfCmd)
 }

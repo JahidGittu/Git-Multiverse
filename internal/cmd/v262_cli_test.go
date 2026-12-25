@@ -289,3 +289,74 @@ func TestV262_PostCommitHookSyncAndCloneAutoShadow(t *testing.T) {
 	}
 }
 
+func TestShelfWatchAndUnwatchCommands(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	cfgDir := filepath.Join(home, ".config", "gitmultiverse")
+	_ = os.MkdirAll(cfgDir, 0755)
+	_ = os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\tname = Watch Dev\n\temail = watch@dev.local\n"), 0644)
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("GITM_CONFIG_DIR", cfgDir)
+	t.Setenv("GITM_NONINTERACTIVE", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	gitmBin := buildTestGitmBinary(t)
+	repoA := filepath.Join(tmp, "repo-a")
+	repoB := filepath.Join(tmp, "repo-b")
+	plainDir := filepath.Join(tmp, "not-a-repo")
+	for _, d := range []string{repoA, repoB, plainDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "init", repoA).CombinedOutput(); err != nil {
+		t.Fatalf("git init repoA: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command("git", "init", repoB).CombinedOutput(); err != nil {
+		t.Fatalf("git init repoB: %v\n%s", err, string(out))
+	}
+
+	// Non-git folder must be refused cleanly
+	if out, err := exec.Command(gitmBin, "shelf", "watch", plainDir).CombinedOutput(); err == nil {
+		t.Fatalf("expected shelf watch to refuse non-Git folder %s; output:\n%s", plainDir, string(out))
+	}
+
+	// Watch repoA -> enables selected scope and adds repoA
+	if out, err := exec.Command(gitmBin, "shelf", "watch", repoA).CombinedOutput(); err != nil {
+		t.Fatalf("shelf watch repoA failed: %v\n%s", err, string(out))
+	}
+	cfg := services.LoadSyncConfig()
+	if cfg.SyncScope != "selected" || !services.IsRepoWatchedForSync(cfg, repoA) {
+		t.Fatalf("expected repoA watched under selected scope, got %+v", cfg)
+	}
+
+	// Watch repoB + verify --list shows both
+	if out, err := exec.Command(gitmBin, "shelf", "watch", repoB).CombinedOutput(); err != nil {
+		t.Fatalf("shelf watch repoB failed: %v\n%s", err, string(out))
+	}
+	listOut, err := exec.Command(gitmBin, "shelf", "watch", "--list").CombinedOutput()
+	if err != nil {
+		t.Fatalf("shelf watch --list failed: %v\n%s", err, string(listOut))
+	}
+	if !strings.Contains(string(listOut), "repo-a") || !strings.Contains(string(listOut), "repo-b") {
+		t.Fatalf("expected both repos in shelf watch --list output:\n%s", string(listOut))
+	}
+
+	// Remove repoA via `--remove` and repoB via `unwatch`
+	if out, err := exec.Command(gitmBin, "shelf", "watch", "--remove", repoA).CombinedOutput(); err != nil {
+		t.Fatalf("shelf watch --remove repoA failed: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(gitmBin, "shelf", "unwatch", repoB).CombinedOutput(); err != nil {
+		t.Fatalf("shelf unwatch repoB failed: %v\n%s", err, string(out))
+	}
+	cfgAfter := services.LoadSyncConfig()
+	if services.IsRepoWatchedForSync(cfgAfter, repoA) || services.IsRepoWatchedForSync(cfgAfter, repoB) {
+		t.Fatalf("expected both repos removed from WatchedRepos, got %+v", cfgAfter)
+	}
+}
+

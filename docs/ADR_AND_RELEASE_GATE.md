@@ -74,11 +74,25 @@ Every release must separate **verified automated checks** from **manual multi-de
 - [x] Removed `InitializeDB()` fallback from `config.OpenDBReadOnlyIfExists` ([`internal/config/config.go`](../internal/config/config.go)) and wired `gitm agent signal` ([`internal/cmd/agent.go`](../internal/cmd/agent.go)) strictly read-only across empty SQLite, `:memory:`, and non-SQLite (`postgres`) configs (PR `#5` `f186c94`, merged as `3966578`; PR CI `50093712988` `5/5`, PR CodeQL `50093707295` `3/3`, merged `main` CI `50100364290` `5/5` `success` & CodeQL `50100362638` `3/3` `success`)
 - [x] Executed post-merge uncached local Windows verification on `3966578`: `go vet ./...`, `TestCLI_AgentSignalReadOnlyNoSideEffects` (`/sqlite-memory` & `/postgres`, `13.09s`), `cmd/GitMultiverse` (`174.117s`), `internal/cmd` (`131.972s`), `internal/handlers` (`0.458s`), `internal/services` (`-timeout 900s`, `560.741s`), `pkg/detection` (`2.513s`), and `pkg/git` (`10.551s`) — all `ok`
 
+### Post-d1c4e44 Live QA, Latency Optimization & Shelf Watch Remediation
+- [x] **Isolated Live GitHub QA (`465b807` baseline -> remediated on `main`):**
+  - Multi-account GitHub push & 403 rescue verified with private dummy repositories across `JahidGittu` (`HTTPS` & `SSH`, plus wrong-key recovery) and `PTTABD` (`HTTPS` intentional `JahidGittu` mismatch -> `gitm rescue --error` detection -> pre-push wrong-email auto-reauthor -> live push).
+  - Portable encrypted `.gmshelf` handoff verified across isolated configs (`devA`/`devB`) including `--include-env`, fail-closed wrong-passphrase rejection, `abort-safe` checkpoint protection, `keep-both` sidecar preservation without `.env` conflict leak, and fail-closed `sync --all` / single-repo allowlist enforcement.
+  - Zero-write fresh onboarding baseline verified (`0` files written on `status`/`whoami`/`auth status` before setup; fresh token onboarding -> `gitm init` -> `gitm doctor --fix` -> commit & push; isolated `--setup` Step 1 window rendered).
+- [x] **Remediation & Latency Fixes Implemented:**
+  - Added real [`gitm shelf watch`](../internal/cmd/shelf.go) (`--list`, `--remove`), `unwatch`, and `RemoveWatchedRepoFromSyncConfig` ([`internal/services/sync_router.go`](../internal/services/sync_router.go)) refusing non-Git directories (`TestShelfWatchAndUnwatchCommands` pass).
+  - Raised [`repo_scanner.go`](../internal/services/repo_scanner.go) per-repo deadline `2.5s -> 8s`, consolidated `git config --show-scope --list -z` reads, added fast `.git/HEAD` branch resolution (`fastReadBranchFromGitHEAD`), deduplicated subprocess spawns across [`rescue.go`](../internal/services/rescue.go), [`profile_switcher.go`](../internal/services/profile_switcher.go), [`config_doctor.go`](../internal/services/config_doctor.go), [`app.go`](../cmd/GitMultiverse/app.go) (`TestFastBranchReadAndIdempotentAccountSwitch` pass), fixed `clearCached` host propagation + `cmdkey /list`-scoped deletion in [`user_removal.go`](../internal/services/user_removal.go), and aligned [`wails.json`](../wails.json) `productVersion` to `3.0.0`.
+- [x] **Post-Edit Local Build, Lint & Full Sequential Verification:**
+  - `go vet ./...` (`exit 0`), `golangci-lint` across CI packages (`0 issues`), `.\scripts\build.ps1` (`tsc && vite build` `6.63s` + Windows CLI & Desktop binaries).
+  - Full Windows sequential suite `go test -p 1 -count=1 -timeout 900s ./...`: `cmd/GitMultiverse` (`77.192s`), `internal/cmd` (`90.479s`), `internal/handlers` (`0.467s`), `internal/services` (`463.091s`), `pkg/detection` (`1.755s`), `pkg/git` (`8.632s`) — all `ok`.
+  - Live rebuilt CLI + `GitMultiverse.exe` UIA & visual verification with signed-in accounts (`4` accounts) and `octocat/Spoon-Knife`: `gitm rescue --json` dropped `2313ms/2104ms -> 670ms/690ms`, `External / Cloned` showed `Repo Author: The Octocat <octocat@nowhere.com>` on initial load, `Bind Account` UI resolution improved `10883ms -> 4258ms`, and all main tabs & sub-tabs switched cleanly without crash.
+
 ### Manual / Live Provider & Multi-Device Checks (Outstanding Human QA)
-- [ ] Multi-account live GitHub/GitLab push verification over both HTTPS (`!gitm credential`) and SSH (`core.sshCommand`) remotes
-- [ ] GitHub Organization repository SSO / token-scope / branch-protection HTTP 403 messaging check
-- [ ] Real two-laptop physical test: `ApproveTrustedDevice` approval banner, `TamperAlert` alert rendering on key swap, and multi-device snapshot resume conflict handling
-- [ ] Live installed desktop session test with signed-in `Saved Accounts` covering `Overview > External / Cloned` account filter & `Bind Account` workflow (`local test profile checked so far had 0 saved accounts`)
+- [x] GitHub multi-account HTTPS (`JahidGittu`, `PTTABD`) & SSH (`JahidGittu`) push/rescue + `403` wrong-account recovery verified in isolated QA (`GitLab` & separate 2nd SSH account repo still untested)
+- [ ] GitLab multi-account live push and GitHub Organization repository SSO / token-scope / branch-protection HTTP 403 messaging check
+- [ ] Real two-laptop physical test: `ApproveTrustedDevice` approval banner, `TamperAlert` alert rendering on key swap, and multi-device snapshot resume conflict handling (dual-config `.gmshelf` CLI conflict modes already verified)
+- [x] Live desktop session test with signed-in `Saved Accounts` (`4` accounts) covering `Overview > External / Cloned` (`Repo Author` display), `Bind Account`, and navigation across all top-level and Workspace sub-tabs
+- [ ] Dedicated fresh Windows local user account full interactive `Install-GitMultiverse.bat` UAC + GitHub Device Flow browser click-through (isolated CLI onboarding & `--setup` launch verified)
 
 ---
 

@@ -71,13 +71,23 @@ func ApplyAccountToRepoConfig(repoDir string, account *models.Account, localConf
 	authorName := account.AuthorName()
 	safeName := safeProfileFilenameSlug(account.Name)
 
+	existingSingle, existingCounts, hasExistingCfg := readScopedGitConfigMap(repoDir, localConfigScope)
+
 	setOrFail := func(key, val string) error {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		if hasExistingCfg && existingCounts[lk] == 1 && existingSingle[lk] == val {
+			return nil
+		}
 		if out, cErr := runGitCombinedInDir(repoDir, "config", localConfigScope, key, val); cErr != nil {
 			return fmt.Errorf("set %s: %s (%w)", key, out, cErr)
 		}
 		return nil
 	}
 	unsetKey := func(key string) {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		if hasExistingCfg && existingCounts[lk] == 0 {
+			return
+		}
 		_, _ = runGitCombinedInDir(repoDir, "config", localConfigScope, "--unset-all", key)
 	}
 
@@ -236,14 +246,21 @@ func SwitchProfile(db *gorm.DB, ctx context.Context, userID uuid.UUID, accountNa
 		}
 	default:
 		result.Scope = string(ScopeLocal)
-		if _, err := runGitInDir(absDir, "rev-parse", "--git-dir"); err != nil {
-			return nil, fmt.Errorf("directory '%s' is not a git repository (use --scope dir or --scope global instead)", absDir)
-		}
-		// Linked worktree safety: use --worktree config if inside a secondary worktree so sibling worktrees aren't overwritten.
-		if isLinkedWorktree(absDir) {
-			if _, wErr := runGitCombinedInDir(absDir, "config", "extensions.worktreeConfig", "true"); wErr == nil {
-				localConfigScope = "--worktree"
+		// Fast regular `.git` dir check avoids 2+ rev-parse subprocesses in standard repos.
+		dotInfo, dotErr := os.Lstat(filepath.Join(absDir, ".git"))
+		isStdRepoDir := dotErr == nil && dotInfo.IsDir()
+		if !isStdRepoDir {
+			if _, err := runGitInDir(absDir, "rev-parse", "--git-dir"); err != nil {
+				return nil, fmt.Errorf("directory '%s' is not a git repository (use --scope dir or --scope global instead)", absDir)
 			}
+			// Linked worktree safety: use --worktree config if inside a secondary worktree so sibling worktrees aren't overwritten.
+			if isLinkedWorktree(absDir) {
+				if _, wErr := runGitCombinedInDir(absDir, "config", "extensions.worktreeConfig", "true"); wErr == nil {
+					localConfigScope = "--worktree"
+				}
+			}
+		} else if !git.IsValidGitWorktree(absDir) {
+			return nil, fmt.Errorf("directory '%s' is not a git repository (use --scope dir or --scope global instead)", absDir)
 		}
 		result.Directory = absDir
 		sshAlias, gpgKey, applyErr := ApplyAccountToRepoConfig(absDir, &account, localConfigScope)
@@ -287,13 +304,41 @@ func runGitCombinedInDir(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+func readScopedGitConfigMap(repoDir, scopeFlag string) (map[string]string, map[string]int, bool) {
+	args := []string{"config", scopeFlag, "--list", "-z"}
+	if repoDir != "" {
+		args = append([]string{"-C", repoDir}, args...)
+	}
+	outBytes, err := HiddenCmd("git", args...).Output()
+	if err != nil {
+		return nil, nil, false
+	}
+	vals := make(map[string]string)
+	counts := make(map[string]int)
+	for _, rec := range strings.Split(string(outBytes), "\x00") {
+		if rec == "" {
+			continue
+		}
+		k, v := splitGitConfigKeyValue(rec)
+		lk := strings.ToLower(k)
+		if lk == "" {
+			continue
+		}
+		vals[lk] = v
+		counts[lk]++
+	}
+	return vals, counts, true
+}
+
 func isLinkedWorktree(dir string) bool {
-	gitDir, err1 := runGitInDir(dir, "rev-parse", "--path-format=absolute", "--git-dir")
-	commonDir, err2 := runGitInDir(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err1 != nil || err2 != nil || gitDir == "" || commonDir == "" {
+	if info, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && info.IsDir() {
 		return false
 	}
-	return !pathsEqualOS(gitDir, commonDir)
+	info, err := git.ResolveGitDir(dir)
+	if err != nil || info == nil {
+		return false
+	}
+	return info.IsLinkedWorktree
 }
 
 func hasLocalUserConfig(dir string) bool {
@@ -502,6 +547,29 @@ func GetCurrentIdentity() (name, email, account string) {
 
 // GetCurrentIdentityInDir returns the effective git identity for dir (or cwd if empty).
 func GetCurrentIdentityInDir(dir string) (name, email, account string) {
+	if outBytes, err := git.SafeReadOnly(dir, "config", "--list", "-z").Output(); err == nil {
+		var ns string
+		for _, rec := range strings.Split(string(outBytes), "\x00") {
+			if rec == "" {
+				continue
+			}
+			k, v := splitGitConfigKeyValue(rec)
+			switch strings.ToLower(k) {
+			case "user.name":
+				name = strings.TrimSpace(v)
+			case "user.email":
+				email = strings.TrimSpace(v)
+			case "gitmultiverse.account":
+				account = strings.TrimSpace(v)
+			case "credential.namespace":
+				ns = strings.TrimSpace(v)
+			}
+		}
+		if account == "" && ns != "" {
+			account = strings.TrimPrefix(ns, "gitmultiverse:")
+		}
+		return name, email, account
+	}
 	name = readGitConfigValue(dir, "user.name")
 	email = readGitConfigValue(dir, "user.email")
 	account = readGitConfigValue(dir, "gitmultiverse.account")

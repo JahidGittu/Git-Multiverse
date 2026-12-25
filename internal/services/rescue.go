@@ -153,22 +153,32 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	if out.IsGitRepo {
 		cfgDir = out.RepoPath
 	}
+	var cfgValues map[string]string
+	var sysHasHelper bool
+	parsedCfgOK := false
 	if rawCfg, err := pkgGit.SafeReadOnly(cfgDir, "config", "--show-origin", "--show-scope", "--list", "-z").Output(); err == nil {
-		parseConfigWaterfall(string(rawCfg), out)
+		cfgValues, sysHasHelper = parseConfigWaterfallFull(string(rawCfg), out)
+		parsedCfgOK = true
 	}
 
-	dirForQuery := ""
-	if out.IsGitRepo {
-		dirForQuery = out.RepoPath
+	readCfgCached := func(key string) string {
+		if parsedCfgOK {
+			if v, exists := cfgValues[strings.ToLower(strings.TrimSpace(key))]; exists {
+				return strings.TrimSpace(v)
+			}
+			return ""
+		}
+		return readGitConfigValue(cfgDir, key)
 	}
-	out.EffectiveName = readGitConfigValue(dirForQuery, "user.name")
-	out.EffectiveEmail = readGitConfigValue(dirForQuery, "user.email")
-	out.EffectiveNamespace = readGitConfigValue(dirForQuery, "credential.namespace")
-	out.EffectiveCredUsername = readGitConfigValue(dirForQuery, "credential.username")
-	out.UseHttpPath = strings.EqualFold(readGitConfigValue(dirForQuery, "credential.useHttpPath"), "true")
+
+	out.EffectiveName = readCfgCached("user.name")
+	out.EffectiveEmail = readCfgCached("user.email")
+	out.EffectiveNamespace = readCfgCached("credential.namespace")
+	out.EffectiveCredUsername = readCfgCached("credential.username")
+	out.UseHttpPath = strings.EqualFold(readCfgCached("credential.useHttpPath"), "true")
 
 	// Resolve ActiveAccount cleanly: gitmultiverse.account -> credential.namespace slug -> email match
-	acctHint := readGitConfigValue(dirForQuery, "gitmultiverse.account")
+	acctHint := readCfgCached("gitmultiverse.account")
 	nsSlug := strings.TrimSpace(strings.TrimPrefix(out.EffectiveNamespace, "gitmultiverse:"))
 	for i := range accounts {
 		if acctHint != "" && strings.EqualFold(accounts[i].Name, acctHint) {
@@ -194,7 +204,7 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	}
 
 	// Detect wrong-folder git init (respecting optional local trust override)
-	if out.IsGitRepo && !strings.EqualFold(strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.ignoreWrongFolder")), "true") {
+	if out.IsGitRepo && !strings.EqualFold(readCfgCached("gitmultiverse.ignoreWrongFolder"), "true") {
 		out.WrongFolder = detectWrongFolderInit(out.RepoPath)
 		if out.WrongFolder.Detected {
 			out.Issues = append(out.Issues, RescueDiagnosis{
@@ -222,17 +232,33 @@ func InspectRepoConfig(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoP
 	analyzeRemotes(out, accounts, hasPATMap)
 
 	// Detect remote vs active account mismatch cleanly (syncs Explorer warning with Workspace fix card)
-	detectRemoteAccountMismatch(out, accounts)
+	detectRemoteAccountMismatchWithConfig(out, accounts, cfgValues, parsedCfgOK)
 
 	// Check credential helper health for HTTPS push
-	detectCredentialHelperRisks(out, accounts, hasPATMap)
+	if parsedCfgOK {
+		detectCredentialHelperRisksWithSystem(out, accounts, hasPATMap, sysHasHelper)
+	} else {
+		detectCredentialHelperRisks(out, accounts, hasPATMap)
+	}
 
 	return out, nil
 }
 
-func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
+func splitGitConfigKeyValue(keyVal string) (key, val string) {
+	if nl := strings.IndexByte(keyVal, '\n'); nl >= 0 {
+		return strings.TrimSpace(keyVal[:nl]), keyVal[nl+1:]
+	}
+	if eq := strings.IndexByte(keyVal, '='); eq >= 0 {
+		return strings.TrimSpace(keyVal[:eq]), keyVal[eq+1:]
+	}
+	return strings.TrimSpace(keyVal), "true"
+}
+
+func parseConfigWaterfallFull(raw string, out *RepoConfigInspection) (map[string]string, bool) {
+	cfgValues := make(map[string]string)
+	sysHasHelper := false
 	if raw == "" {
-		return
+		return cfgValues, false
 	}
 	profDirSlash := strings.ToLower(filepath.ToSlash(getProfilesDir()))
 
@@ -273,19 +299,12 @@ func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
 			break
 		}
 
-		var key, val string
-		if nl := strings.IndexByte(keyVal, '\n'); nl >= 0 {
-			key = keyVal[:nl]
-			val = keyVal[nl+1:]
-		} else if eq := strings.IndexByte(keyVal, '='); eq >= 0 {
-			key = keyVal[:eq]
-			val = keyVal[eq+1:]
-		} else {
-			key = keyVal
-			val = "true"
-		}
-		key = strings.TrimSpace(key)
+		key, val := splitGitConfigKeyValue(keyVal)
 		lk := strings.ToLower(key)
+		cfgValues[lk] = val
+		if strings.EqualFold(scope, "system") && lk == "credential.helper" && strings.TrimSpace(val) != "" {
+			sysHasHelper = true
+		}
 		if strings.HasPrefix(lk, "includeif.") && strings.HasSuffix(lk, ".path") && val != "" {
 			normInc := strings.ToLower(filepath.ToSlash(filepath.Clean(val)))
 			if exp, err := expandHomePath(val); err == nil {
@@ -343,6 +362,7 @@ func parseConfigWaterfall(raw string, out *RepoConfigInspection) {
 	for i := len(orderedEntries) - 1; i >= 0; i-- {
 		out.Waterfall = append(out.Waterfall, orderedEntries[i])
 	}
+	return cfgValues, sysHasHelper
 }
 
 func detectWaterfallOverrides(out *RepoConfigInspection, accounts []models.Account) {
@@ -442,14 +462,17 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	if info, err := os.Lstat(filepath.Join(repoRoot, ".git")); err == nil && !info.IsDir() {
 		return WrongFolderWarning{}
 	}
-	if superOut, err := pkgGit.SafeReadOnly(repoRoot, "rev-parse", "--show-superproject-working-tree").Output(); err == nil && strings.TrimSpace(string(superOut)) != "" {
-		return WrongFolderWarning{}
-	}
 	base := strings.ToLower(filepath.Base(repoRoot))
 	assetDirs := map[string]bool{
 		"images": true, "img": true, "assets": true, "css": true, "styles": true,
 		"js": true, "scripts": true, "fonts": true, "media": true, "icons": true,
 		"static": true, "public": true, "resources": true, "uploads": true, "docs": true,
+	}
+	if !assetDirs[base] {
+		return WrongFolderWarning{}
+	}
+	if superOut, err := pkgGit.SafeReadOnly(repoRoot, "rev-parse", "--show-superproject-working-tree").Output(); err == nil && strings.TrimSpace(string(superOut)) != "" {
+		return WrongFolderWarning{}
 	}
 	parent := filepath.Dir(repoRoot)
 	if parent == "" || parent == repoRoot {
@@ -460,9 +483,6 @@ func detectWrongFolderInit(repoRoot string) WrongFolderWarning {
 	}
 	// Parent already has .git -> intentional submodule/nested repo? Do not flag.
 	if _, err := os.Stat(filepath.Join(parent, ".git")); err == nil {
-		return WrongFolderWarning{}
-	}
-	if !assetDirs[base] {
 		return WrongFolderWarning{}
 	}
 
@@ -625,7 +645,7 @@ func analyzeRemotes(out *RepoConfigInspection, accounts []models.Account, hasPAT
 	}
 }
 
-func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Account) {
+func detectRemoteAccountMismatchWithConfig(out *RepoConfigInspection, accounts []models.Account, cfgValues map[string]string, parsedCfgOK bool) {
 	if !out.IsGitRepo || len(accounts) == 0 || isPlaceholderEmail(out.EffectiveEmail) {
 		return
 	}
@@ -660,10 +680,18 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 		}
 	}
 
-	if strings.EqualFold(strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.ignoreMismatch")), "true") {
+	var ignoreMismatchVal, allowAccountVal string
+	if parsedCfgOK {
+		ignoreMismatchVal = cfgValues["gitmultiverse.ignoremismatch"]
+		allowAccountVal = cfgValues["gitmultiverse.allowaccount"]
+	} else {
+		ignoreMismatchVal = readGitConfigValue(out.RepoPath, "gitmultiverse.ignoreMismatch")
+		allowAccountVal = readGitConfigValue(out.RepoPath, "gitmultiverse.allowAccount")
+	}
+	if strings.EqualFold(strings.TrimSpace(ignoreMismatchVal), "true") {
 		return
 	}
-	allowAccount := strings.TrimSpace(readGitConfigValue(out.RepoPath, "gitmultiverse.allowAccount"))
+	allowAccount := strings.TrimSpace(allowAccountVal)
 	if allowAccount != "" && emailOwner != nil && strings.EqualFold(allowAccount, emailOwner.Name) {
 		return
 	}
@@ -714,6 +742,10 @@ func detectRemoteAccountMismatch(out *RepoConfigInspection, accounts []models.Ac
 }
 
 func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool) {
+	detectCredentialHelperRisksWithSystem(out, accounts, hasPAT, hasSystemCredentialHelper())
+}
+
+func detectCredentialHelperRisksWithSystem(out *RepoConfigInspection, accounts []models.Account, hasPAT map[uuid.UUID]bool, sysHasHelper bool) {
 	hasHTTPSRemote := false
 	hasBypassRisk := false
 	bypassOwner := ""
@@ -732,7 +764,7 @@ func detectCredentialHelperRisks(out *RepoConfigInspection, accounts []models.Ac
 	}
 
 	distinctHostLogins := countDistinctHostLogins(accounts, primaryHTTPSHost)
-	credIsolated := isCredentialHelperChainIsolated(out.CredentialHelpers)
+	credIsolated := isCredentialHelperChainIsolatedWithSystem(out.CredentialHelpers, sysHasHelper)
 	joinedHelpers := strings.Join(out.CredentialHelpers, ",")
 	if hasHTTPSRemote && !credIsolated && (distinctHostLogins > 1 || hasBypassRisk) {
 		desc := "Shared Windows/OS login across multiple accounts can unexpectedly block pushes."
@@ -1101,7 +1133,7 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 			res.ActionsTaken = append(res.ActionsTaken, fmt.Sprintf("Auto-imported %d token(s) from signed-in GitHub CLI (gh)", importedCount))
 		}
 		if params != nil && params["clearCached"] == "true" {
-			clearGitCredentialsForAccount("", "", "")
+			clearGitCredentialsForAccount("", "", "", "github.com", "gitlab.com", "bitbucket.org", "dev.azure.com")
 			res.ActionsTaken = append(res.ActionsTaken, "Cleared cached global OS Git logins across Git hosts")
 		}
 		if len(missingPATAccounts) > 0 {
@@ -1167,13 +1199,26 @@ func ApplyRescueFix(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath
 		}
 		forceHelper := params != nil && params["forceHelper"] == "true"
 		if params != nil && params["clearCached"] == "true" {
-			clearGitCredentialsForAccount("", "", "")
+			var extraHosts []string
+			if absPath != "" {
+				if rURL := getPrimaryOrAnyRemoteURL(absPath); rURL != "" {
+					if parsed := pkgGit.ParseURL(rURL); parsed.Host != "" {
+						extraHosts = append(extraHosts, parsed.Host)
+					}
+				}
+			}
+			if len(extraHosts) == 0 {
+				extraHosts = []string{"github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"}
+			}
+			clearGitCredentialsForAccount("", "", "", extraHosts...)
 			res.ActionsTaken = append(res.ActionsTaken, "Cleared conflicting cached global OS Git logins")
 		}
-		if hasTokenNow || forceHelper {
+		if (hasTokenNow || forceHelper) && (swRes == nil || !swRes.CredentialHelper) {
 			if err := fixGitCredentialHelper(); err == nil {
 				res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
 			}
+		} else if hasTokenNow && swRes != nil && swRes.CredentialHelper {
+			res.ActionsTaken = append(res.ActionsTaken, "Enabled !gitm credential + empty reset + useHttpPath=true")
 		}
 		if forceHelper && !hasTokenNow {
 			res.Summary = fmt.Sprintf("Switched to %s and enabled Separate Logins (add a token in Accounts or use SSH if push prompts).", accountName)
