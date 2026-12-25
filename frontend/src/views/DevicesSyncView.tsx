@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,13 +12,19 @@ import {
   FolderOpen,
   Laptop,
   Loader2,
+  Lock,
   PackageOpen,
+  Plus,
   Radio,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
+  Upload,
   Wifi,
   WifiOff,
+  XCircle,
 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
@@ -58,14 +65,16 @@ import type {
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
+export type DevicesSubTab = 'overview' | 'devices' | 'scope' | 'transfers' | 'shelf';
+
 interface DevicesSyncViewProps {
   activeRepoPath: string;
   seedRepos: RepoScanResult[];
+  subTab?: DevicesSubTab;
+  onSubTabChange?: (tab: DevicesSubTab) => void;
   onImportedRepo: (repoDir: string) => Promise<void>;
   onRefreshShell?: () => Promise<void>;
 }
-
-type DevicesSubTab = 'sync' | 'devices' | 'transfers';
 
 const SYNC_METHOD_OPTIONS: {
   id: Exclude<SyncRoutingPolicy, 'paused'>;
@@ -99,11 +108,19 @@ const SYNC_METHOD_OPTIONS: {
 export default function DevicesSyncView({
   activeRepoPath,
   seedRepos,
+  subTab: controlledSub,
+  onSubTabChange,
   onImportedRepo,
   onRefreshShell,
 }: DevicesSyncViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<DevicesSubTab>('sync');
+  const [internalSub, setInternalSub] = useState<DevicesSubTab>('overview');
+  const subTab = controlledSub ?? internalSub;
+  const setSubTab = (next: DevicesSubTab) => {
+    setInternalSub(next);
+    onSubTabChange?.(next);
+  };
+
   const [syncCfg, setSyncCfg] = useState<SyncConfig>({ policy: 'paused', syncFolder: '' });
   const [preferredMethod, setPreferredMethod] = useState<Exclude<SyncRoutingPolicy, 'paused'>>('auto');
   const [devices, setDevices] = useState<DeviceTrustRecord[]>([]);
@@ -117,7 +134,6 @@ export default function DevicesSyncView({
   const [pairPin, setPairPin] = useState('');
   const [busy, setBusy] = useState('');
   const [editingProjects, setEditingProjects] = useState(false);
-  const [showAdvancedSync, setShowAdvancedSync] = useState(false);
   const [showLANAdvanced, setShowLANAdvanced] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<DeviceTrustRecord | null>(null);
@@ -128,6 +144,14 @@ export default function DevicesSyncView({
     dest: string;
     result: ShelfImportResult;
   } | null>(null);
+
+  // Design spec UI states
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [transferFilter, setTransferFilter] = useState<'all' | 'vault' | 'folder'>('all');
+  const [transferSearch, setTransferSearch] = useState('');
+  const [shelfSearch, setShelfSearch] = useState('');
+  const [selectedShelfKey, setSelectedShelfKey] = useState<string>('');
 
   const loadAll = useCallback(async () => {
     try {
@@ -159,6 +183,89 @@ export default function DevicesSyncView({
     Boolean(activeRepoPath) &&
     approvedRepos.some((p) => normalizeRepoPathKey(p) === normalizeRepoPathKey(activeRepoPath));
 
+  const pendingDevices = useMemo(
+    () => devices.filter((d) => !d.isSelf && d.trustStatus === 'pending'),
+    [devices]
+  );
+  const trustedDevices = useMemo(
+    () => devices.filter((d) => d.isSelf || d.trustStatus === 'trusted'),
+    [devices]
+  );
+  const revokedDevices = useMemo(
+    () => devices.filter((d) => !d.isSelf && d.trustStatus === 'revoked'),
+    [devices]
+  );
+  const selfDevice = useMemo(
+    () => devices.find((d) => d.isSelf) || devices[0] || null,
+    [devices]
+  );
+  const selectedDevice = useMemo(
+    () => devices.find((d) => d.deviceId === selectedDeviceId) || trustedDevices[0] || devices[0] || null,
+    [devices, selectedDeviceId, trustedDevices]
+  );
+  const filteredDevices = useMemo(() => {
+    const q = deviceSearch.trim().toLowerCase();
+    if (!q) return [...pendingDevices, ...trustedDevices];
+    return [...pendingDevices, ...trustedDevices].filter(
+      (d) =>
+        (d.deviceName || '').toLowerCase().includes(q) ||
+        d.deviceId.toLowerCase().includes(q) ||
+        d.source.toLowerCase().includes(q)
+    );
+  }, [deviceSearch, pendingDevices, trustedDevices]);
+
+  const combinedShelfPackages = useMemo(() => {
+    const list: {
+      key: string;
+      kind: 'vault' | 'folder';
+      title: string;
+      subtitle: string;
+      branch: string;
+      sizeLabel: string;
+      statusLabel: string;
+      rawVault?: GitHubVaultSnapshotSummary;
+      rawFolder?: FolderSnapshotSummary;
+    }[] = [];
+    for (const v of vaultInbox) {
+      list.push({
+        key: `v:${v.snapshotPath}`,
+        kind: 'vault',
+        title: v.manifest.repoName,
+        subtitle: `From ${v.manifest.deviceName} · ${v.accountName}`,
+        branch: v.manifest.branch || 'main',
+        sizeLabel: `${(v.sizeBytes / 1024).toFixed(1)} KB`,
+        statusLabel: v.localMatchPath ? 'Ready to resume' : 'Review required',
+        rawVault: v,
+      });
+    }
+    for (const f of inbox) {
+      list.push({
+        key: `f:${f.path}`,
+        kind: 'folder',
+        title: f.repoName,
+        subtitle: `Sync Folder · #${f.snapshotId}`,
+        branch: 'snapshot',
+        sizeLabel: `${(f.sizeBytes / 1024).toFixed(1)} KB`,
+        statusLabel: 'Saved locally',
+        rawFolder: f,
+      });
+    }
+    return list;
+  }, [vaultInbox, inbox]);
+
+  const filteredShelf = useMemo(() => {
+    const q = shelfSearch.trim().toLowerCase();
+    if (!q) return combinedShelfPackages;
+    return combinedShelfPackages.filter(
+      (p) => p.title.toLowerCase().includes(q) || p.subtitle.toLowerCase().includes(q) || p.branch.toLowerCase().includes(q)
+    );
+  }, [combinedShelfPackages, shelfSearch]);
+
+  const selectedPackage = useMemo(
+    () => combinedShelfPackages.find((p) => p.key === selectedShelfKey) || combinedShelfPackages[0] || null,
+    [combinedShelfPackages, selectedShelfKey]
+  );
+
   const persistConfig = async (
     nextCfg: SyncConfig,
     successMsg?: string
@@ -187,12 +294,14 @@ export default function DevicesSyncView({
       return;
     }
     if (approvedRepos.length === 0) {
+      setSubTab('scope');
       setEditingProjects(true);
-      toast('Select at least one project before enabling sync', 'info');
+      toast('Select at least one approved project before enabling sync', 'info');
       return;
     }
     const targetMethod = preferredMethod;
     if (targetMethod === 'folder' && !syncCfg.syncFolder?.trim()) {
+      setSubTab('scope');
       toast('Choose a Sync Folder destination before enabling Sync Folder mode', 'warning');
       return;
     }
@@ -211,399 +320,280 @@ export default function DevicesSyncView({
     );
   };
 
-  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    const order: DevicesSubTab[] = ['sync', 'devices', 'transfers'];
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      setSubTab(order[(idx + 1) % order.length]);
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setSubTab(order[(idx - 1 + order.length) % order.length]);
+  const refreshRing = async () => {
+    setBusy('refresh');
+    try {
+      await syncGitHubDeviceRing().catch(() => 0);
+      await loadAll();
+    } finally {
+      setBusy('');
     }
   };
 
-  const pendingDevices = devices.filter((d) => !d.isSelf && d.trustStatus === 'pending');
-  const trustedDevices = devices.filter((d) => d.isSelf || d.trustStatus === 'trusted');
-  const revokedDevices = devices.filter((d) => !d.isSelf && d.trustStatus === 'revoked');
+  const exportActiveRepoShelf = async () => {
+    if (!activeRepoPath) {
+      toast('Open a project in Projects first to package its uncommitted work.', 'info');
+      return;
+    }
+    const out = await saveFileDialog(
+      'Export Encrypted Project Snapshot',
+      `${activeRepoPath.split(/[\\/]/).pop() || 'repo'}.gmshelf`
+    );
+    if (!out) return;
+    setBusy('export');
+    try {
+      const res = await exportRepoShelfBundle(activeRepoPath, out, passphrase, includeEnv);
+      toast(`Exported ${res.manifest.repoName} cleanly`, 'success');
+      await loadAll();
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
 
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-app-border">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-lg font-semibold text-app-text tracking-tight">Devices &amp; Sync</h1>
-            <StatusPill
-              tone={syncEnabled ? 'ok' : 'muted'}
-              label={syncEnabled ? `Active · ${syncCfg.policy}` : 'Paused'}
-            />
-            {pendingDevices.length > 0 && (
-              <StatusPill tone="warn" label={`${pendingDevices.length} Device Pending Approval`} />
-            )}
-          </div>
-          <p className="text-xs text-app-muted">
-            Choose approved projects, manage trusted devices, and transfer encrypted work cleanly.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={async () => {
-            setBusy('refresh');
-            try {
-              await syncGitHubDeviceRing().catch(() => 0);
-              await loadAll();
-            } finally {
-              setBusy('');
-            }
-          }}
-          disabled={Boolean(busy)}
-          className="btn-secondary shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
-          Refresh Status
-        </button>
-      </div>
-
-      {/* 3 Accessible Top-Level Sections (Zero nested modals or tab rows) */}
-      <div
-        role="tablist"
-        aria-label="Devices and sync sections"
-        className="inline-flex p-1 rounded-lg bg-app-surface border border-app-border"
-      >
-        {(
-          [
-            ['sync', 'Sync & Permissions'],
-            ['devices', `Devices (${trustedDevices.length}${pendingDevices.length > 0 ? ` · ${pendingDevices.length} pending` : ''})`],
-            ['transfers', `Transfers${vaultInbox.length + inbox.length > 0 ? ` (${vaultInbox.length + inbox.length})` : ''}`],
-          ] as const
-        ).map(([id, label], idx) => (
-          <button
-            key={id}
-            role="tab"
-            type="button"
-            aria-selected={subTab === id}
-            onKeyDown={(e) => handleTabKeyDown(e, idx)}
-            onClick={() => setSubTab(id)}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              subTab === id
-                ? 'bg-app-selected text-app-selected-text'
-                : 'text-app-muted hover:text-app-text'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* TAB 1: SYNC & PERMISSIONS */}
-      {subTab === 'sync' && (
-        <div className="space-y-4">
-          {/* Primary Sync Status Control */}
-          <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-app-text">
-                {syncEnabled ? 'Sync across devices is On' : 'Sync is currently Off (Paused)'}
-              </div>
-              <p className="text-xs text-app-muted">
-                {syncEnabled
-                  ? `Syncing ${approvedRepos.length} approved project(s) via ${syncCfg.policy}.`
-                  : 'Nothing leaves this device automatically. Choose approved projects and a destination before turning sync on.'}
+    <div className="p-6 max-w-[1320px] mx-auto space-y-5">
+      {/* SUB-VIEW 1: OVERVIEW (Design Spec download (14).svg) */}
+      {subTab === 'overview' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Devices &amp; Sync</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Connect trusted computers, control sync scope and transfer work safely across devices.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              {syncEnabled && (
+              <button type="button" onClick={refreshRing} disabled={Boolean(busy)} className="btn-secondary">
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
+                Check sync
+              </button>
+              <button type="button" onClick={() => setSubTab('devices')} className="btn-primary">
+                <Plus className="w-3.5 h-3.5" /> Manage devices
+              </button>
+            </div>
+          </div>
+
+          {pendingDevices.length > 0 && (
+            <div className="banner-warn items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>{pendingDevices.length} peer device{pendingDevices.length > 1 ? 's' : ''}</strong> waiting for your fingerprint approval before receiving encrypted snapshots.
+                </span>
+              </div>
+              <button type="button" onClick={() => setSubTab('devices')} className="btn-secondary py-1 text-xs">
+                Review Devices →
+              </button>
+            </div>
+          )}
+
+          {/* 4 KPI Cards (download (14).svg) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <button type="button" onClick={() => setSubTab('devices')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Trusted devices</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-app-text">{String(trustedDevices.length).padStart(2, '0')}</span>
+                <span className="text-xs text-app-muted">connected locally</span>
+              </div>
+            </button>
+            <button type="button" onClick={() => setSubTab('scope')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Sync status</div>
+              <div className="mt-1">
+                <StatusPill tone={syncEnabled ? 'ok' : 'muted'} label={syncEnabled ? `Active · ${syncCfg.policy}` : 'Paused'} />
+              </div>
+              <div className="text-[11px] text-app-muted">
+                {syncEnabled ? 'Auto-sync enabled for allowlist' : 'Manual encrypted transfers only'}
+              </div>
+            </button>
+            <button type="button" onClick={() => setSubTab('scope')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Approved projects</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-app-text">{String(approvedRepos.length).padStart(2, '0')}</span>
+                <span className="text-xs text-app-muted">in sync allowlist</span>
+              </div>
+            </button>
+            <button type="button" onClick={() => setSubTab('transfers')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Incoming packages</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-app-text">{String(combinedShelfPackages.length).padStart(2, '0')}</span>
+                <span className="text-xs text-app-muted">ready to inspect</span>
+              </div>
+            </button>
+          </div>
+
+          {/* 2x2 Summary Grid Matching download (14).svg */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <section className="surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Your devices</h2>
+                  <p className="text-[11px] text-app-muted">Authorized machines in your encrypted trust ring.</p>
+                </div>
+                <button type="button" onClick={() => setSubTab('devices')} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                  Manage all →
+                </button>
+              </div>
+              <div className="divide-y divide-app-border border border-app-border rounded-[9px]">
+                {devices.length === 0 ? (
+                  <div className="p-4 text-xs text-app-muted">This local computer is active.</div>
+                ) : (
+                  devices.slice(0, 3).map((d) => (
+                    <div key={d.deviceId} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Laptop className="w-4 h-4 text-app-accent shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-app-text truncate">{d.deviceName || d.deviceId}</div>
+                          <div className="text-[11px] font-mono text-app-dim truncate">{d.fingerprint || d.source}</div>
+                        </div>
+                      </div>
+                      <StatusPill
+                        tone={d.isSelf || d.trustStatus === 'trusted' ? 'ok' : d.trustStatus === 'pending' ? 'warn' : 'muted'}
+                        label={d.isSelf ? 'This device' : d.trustStatus === 'trusted' ? 'Trusted' : d.trustStatus}
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            <section className="surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Sync overview</h2>
+                  <p className="text-[11px] text-app-muted">Fail-closed per-project synchronization boundary.</p>
+                </div>
+                <button type="button" onClick={() => setSubTab('scope')} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                  Edit scope →
+                </button>
+              </div>
+              <div className="p-4 rounded-[9px] bg-app-input border border-app-border flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold text-app-text">
+                    {syncEnabled ? `Active via ${syncCfg.policy}` : 'Sync is paused on this device'}
+                  </div>
+                  <div className="text-app-muted">
+                    {approvedRepos.length} approved repository{approvedRepos.length === 1 ? '' : 's'}
+                  </div>
+                </div>
                 <button
                   type="button"
                   disabled={Boolean(busy)}
-                  onClick={async () => {
-                    setBusy('sync-all');
-                    try {
-                      const s = await autoSyncAllDevices(false);
-                      const synced = s.syncedRepos?.length ?? 0;
-                      const errs = s.errors?.length ?? 0;
-                      if (errs > 0) {
-                        toast(`Synced ${synced} repo(s); ${s.errors?.[0]}`, 'warning');
-                      } else {
-                        toast(
-                          synced > 0
-                            ? `Synced ${synced} approved project(s)`
-                            : 'All approved projects are already up to date',
-                          'success'
-                        );
-                      }
-                      await loadAll();
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    } finally {
-                      setBusy('');
-                    }
-                  }}
-                  className="btn-primary"
+                  onClick={() => void handleToggleSyncEnabled()}
+                  className={syncEnabled ? 'btn-secondary' : 'btn-primary'}
                 >
-                  {busy === 'sync-all' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  Sync Approved Projects
+                  {syncEnabled ? 'Pause Sync' : 'Enable Sync'}
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={() => void handleToggleSyncEnabled()}
-                className={syncEnabled ? 'btn-secondary' : 'btn-primary'}
-              >
-                {syncEnabled ? 'Pause Sync' : 'Enable Sync'}
-              </button>
-            </div>
-          </div>
+              </div>
+            </section>
 
-          {/* Step 1: Approved Projects (Inline drill-in — zero nested modal) */}
-          <div className="surface p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <div className="text-sm font-semibold text-app-text flex items-center gap-2">
-                  <FolderGit2 className="w-4 h-4 text-app-accent-soft" />
-                  1. Approved Projects ({approvedRepos.length})
+            <section className="surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Recent transfers</h2>
+                  <p className="text-[11px] text-app-muted">Encrypted <code className="font-mono">.gmshelf</code> snapshots waiting on Vault or Folder.</p>
                 </div>
-                <p className="text-xs text-app-muted">
-                  Only the repositories listed below are permitted to sync automatically or on commit.
-                </p>
+                <button type="button" onClick={() => setSubTab('transfers')} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                  Transfer center →
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={() => setEditingProjects((v) => !v)}
-                className="btn-secondary shrink-0"
-              >
-                {editingProjects ? 'Hide Project Picker' : approvedRepos.length > 0 ? 'Manage Projects' : 'Choose Projects'}
-              </button>
-            </div>
-
-            {editingProjects ? (
-              <div className="pt-2 border-t border-app-border">
-                <ProjectSelectionPanel
-                  active={editingProjects}
-                  initialWatchedRepos={approvedRepos}
-                  initialAutoWatchNewRepos={Boolean(syncCfg.autoWatchNewRepos)}
-                  seedRepos={seedRepos}
-                  onCancel={() => setEditingProjects(false)}
-                  onSaveSelection={async (watchedRepos, autoWatchNewRepos) => {
-                    const nextPolicy: SyncRoutingPolicy =
-                      watchedRepos.length === 0 ? 'paused' : syncCfg.policy;
-                    await persistConfig(
-                      {
-                        ...syncCfg,
-                        policy: nextPolicy,
-                        syncScope: 'selected',
-                        watchedRepos,
-                        autoWatchNewRepos,
-                      },
-                      watchedRepos.length > 0
-                        ? `Saved ${watchedRepos.length} approved project(s)`
-                        : 'Cleared approved project list — sync paused cleanly'
-                    );
-                  }}
-                />
-              </div>
-            ) : approvedRepos.length === 0 ? (
-              <div className="p-3 rounded-md bg-app-input/70 border border-app-border text-xs text-app-muted">
-                No projects selected yet. Click <strong>Choose Projects</strong> to pick which repositories may sync.
-              </div>
-            ) : (
-              <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40 max-h-44 overflow-y-auto">
-                {approvedRepos.map((repoPath) => {
-                  const name = repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath;
-                  return (
-                    <div key={repoPath} className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-app-text">{name}</span>
-                      <span className="font-mono text-app-dim truncate">{repoPath}</span>
+              {combinedShelfPackages.length === 0 ? (
+                <div className="p-4 rounded-[9px] bg-app-input border border-app-border text-xs text-app-muted">
+                  No incoming encrypted snapshots queued yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-app-border border border-app-border rounded-[9px]">
+                  {combinedShelfPackages.slice(0, 3).map((p) => (
+                    <div key={p.key} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-mono font-semibold text-app-text truncate">{p.title}</div>
+                        <div className="text-[11px] text-app-muted truncate">{p.subtitle}</div>
+                      </div>
+                      <StatusPill tone="info" withIcon={false} label={p.sizeLabel} />
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Device safety</h2>
+                  <p className="text-[11px] text-app-muted">Strict end-to-end recipient verification &amp; dry-run preview.</p>
+                </div>
+                <ShieldCheck className="w-4 h-4 text-app-ok" />
               </div>
-            )}
-          </div>
-
-          {/* Step 2: Sync Method & Destination (Preferences NEVER flip Paused -> Auto) */}
-          <div className="surface p-5 space-y-4">
-            <div className="space-y-0.5">
-              <div className="text-sm font-semibold text-app-text">2. Sync Method &amp; Destination</div>
-              <p className="text-xs text-app-muted">
-                Choose where encrypted snapshots should be stored. Changing destination keeps sync paused until you enable it.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {SYNC_METHOD_OPTIONS.map((opt) => {
-                const disabled = opt.id === 'lan-only' && !syncCfg.experimentalLanEnabled;
-                const selected = preferredMethod === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={Boolean(busy) || disabled}
-                    onClick={async () => {
-                      setPreferredMethod(opt.id);
-                      if (syncEnabled) {
-                        if (opt.id === 'folder' && !syncCfg.syncFolder?.trim()) {
-                          toast('Choose a Sync Folder path below before switching to Sync Folder mode', 'warning');
-                          return;
-                        }
-                        await persistConfig({ ...syncCfg, policy: opt.id }, `Sync method set to ${opt.title}`);
-                      }
-                    }}
-                    className={`p-3 rounded-lg border text-left space-y-1 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                      selected
-                        ? 'bg-app-selected/45 border-app-accent text-app-text'
-                        : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-app-text">{opt.title}</span>
-                      {opt.badge && <StatusPill tone="warn" withIcon={false} label={opt.badge} />}
-                    </div>
-                    <p className="text-xs text-app-muted leading-snug">{opt.summary}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <input
-                type="text"
-                readOnly
-                value={syncCfg.syncFolder || ''}
-                placeholder="Optional local sync folder (OneDrive / Google Drive / Dropbox)"
-                className="input flex-1 font-mono"
-              />
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={async () => {
-                  const dir = await selectDirectory('Choose Sync Folder');
-                  if (!dir) return;
-                  await persistConfig(
-                    { ...syncCfg, syncFolder: dir },
-                    'Updated sync folder path (policy state preserved)'
-                  );
-                }}
-                className="btn-secondary shrink-0"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                Choose Sync Folder
-              </button>
-            </div>
-          </div>
-
-          {/* Step 3: Advanced Preferences (Isolated — strictly never mutates policy!) */}
-          <div className="surface overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAdvancedSync((v) => !v)}
-              className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-app-hover/40 transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                {showAdvancedSync ? <ChevronDown className="w-4 h-4 text-app-muted" /> : <ChevronRight className="w-4 h-4 text-app-muted" />}
-                <span className="text-xs font-semibold text-app-text">Advanced Sync Options</span>
+              <div className="p-3.5 rounded-[9px] bg-app-input border border-app-border space-y-1.5 text-xs text-app-muted">
+                <div className="flex items-center gap-2 text-app-text font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-app-ok shrink-0" /> Plaintext <code className="font-mono">.env</code> files are never transferred raw
+                </div>
+                <div className="flex items-center gap-2 text-app-text font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-app-ok shrink-0" /> Unapproved devices cannot decrypt future keys
+                </div>
+                <div className="flex items-center gap-2 text-app-text font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-app-ok shrink-0" /> Incoming imports always preview diff before merge
+                </div>
               </div>
-              <span className="text-xs text-app-dim">Commit triggers, `.env` vault inclusion &amp; current project transfer</span>
-            </button>
-            {showAdvancedSync && (
-              <div className="px-5 py-4 border-t border-app-border space-y-3 text-xs">
-                <label className="flex items-center gap-2.5 text-app-text cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(syncCfg.autoIncludeEnv)}
-                    disabled={Boolean(busy)}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      void persistConfig(
-                        { ...syncCfg, autoIncludeEnv: next },
-                        next ? 'Encrypted environment vaults will be included in sync' : 'Excluded environment files from sync'
-                      );
-                    }}
-                    className="rounded border-app-border"
-                  />
-                  <span>Include encrypted <code className="font-mono">.env</code> vaults during automatic sync (never plaintexts)</span>
-                </label>
-
-                <label className="flex items-center gap-2.5 text-app-text cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(syncCfg.autoOnCommit)}
-                    disabled={Boolean(busy)}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      void persistConfig(
-                        { ...syncCfg, autoOnCommit: next },
-                        next ? 'Approved projects will sync automatically after commits' : 'Automatic post-commit sync disabled'
-                      );
-                    }}
-                    className="rounded border-app-border"
-                  />
-                  <span>Automatically sync approved projects after local commits (when sync is On)</span>
-                </label>
-
-                {activeRepoPath && (
-                  <div className="pt-2 border-t border-app-border flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-app-muted">
-                      Active Project: <strong className="text-app-text font-mono">{activeRepoPath.split(/[\\/]/).pop()}</strong>{' '}
-                      ({activeRepoIsApproved ? 'Approved' : 'Not in approved allowlist'})
-                    </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(busy) || !syncEnabled}
-                      onClick={async () => {
-                        if (!activeRepoIsApproved) {
-                          setOneOffConfirmOpen(true);
-                          return;
-                        }
-                        setBusy('smart-send');
-                        try {
-                          const r = await sendSmartSync(activeRepoPath, passphrase, '', Boolean(syncCfg.autoIncludeEnv));
-                          toast(`Synced via ${r.routeUsed}: ${r.detail}`, 'success');
-                          await loadAll();
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        } finally {
-                          setBusy('');
-                        }
-                      }}
-                      className="btn-secondary"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      Sync Current Project
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            </section>
           </div>
         </div>
       )}
 
-      {/* TAB 2: DEVICES & TRUST REGISTRY */}
+      {/* SUB-VIEW 2: DEVICES & TRUST REGISTRY (Design Spec download (15).svg) */}
       {subTab === 'devices' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Devices</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Manage registered computers and review their cryptographic trust status.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button type="button" onClick={refreshRing} disabled={Boolean(busy)} className="btn-secondary">
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
+                Sync Device Ring
+              </button>
+              <button type="button" onClick={() => setShowLANAdvanced((v) => !v)} className="btn-primary">
+                <Wifi className="w-3.5 h-3.5" /> LAN Pairing
+              </button>
+            </div>
+          </div>
+
+          {selfDevice && (
+            <div className="surface p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-[9px] well-indigo flex items-center justify-center shrink-0">
+                  <Laptop className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-app-text truncate">
+                    Current device · {selfDevice.deviceName || 'This computer'}
+                  </div>
+                  <div className="text-xs font-mono text-app-muted truncate">{selfDevice.fingerprint}</div>
+                </div>
+              </div>
+              <StatusPill tone="ok" label="This device is active locally" />
+            </div>
+          )}
+
           {pendingDevices.length > 0 && (
             <div className="surface p-4 border-app-warn/50 space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-app-warn">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 Devices Waiting for Your Approval ({pendingDevices.length})
               </div>
-              <p className="text-xs text-app-muted">
-                Newly discovered devices from your GitHub Vault cannot decrypt future snapshots or `.env` vaults until you verify their key fingerprint and click Approve.
-              </p>
               <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
                 {pendingDevices.map((d) => (
                   <div key={d.deviceId} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div className="space-y-0.5 min-w-0">
                       <div className="font-semibold text-app-text flex items-center gap-2">
-                        <Laptop className="w-3.5 h-3.5 text-app-warn shrink-0" />
                         <span>{d.deviceName || d.deviceId}</span>
                         <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
                       </div>
                       <div className="font-mono text-[11px] text-app-dim">Fingerprint: {d.fingerprint}</div>
-                      {d.tamperAlert && <div className="text-app-err">{d.tamperAlert}</div>}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
@@ -623,16 +613,10 @@ export default function DevicesSyncView({
                         }}
                         className="btn-primary py-1"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Approve Device
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Approve
                       </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={() => setRevokeTarget(d)}
-                        className="btn-danger py-1"
-                      >
-                        Reject &amp; Revoke
+                      <button type="button" onClick={() => setRevokeTarget(d)} className="btn-danger py-1">
+                        Reject
                       </button>
                     </div>
                   </div>
@@ -641,70 +625,140 @@ export default function DevicesSyncView({
             </div>
           )}
 
-          {/* Trusted Devices List */}
-          <div className="surface p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+          {/* Registered Devices Table + Selected Inspector (download (15).svg) */}
+          <div className="surface overflow-hidden">
+            <div className="px-5 py-4 border-b border-app-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-app-text">Trusted Devices ({trustedDevices.length})</h2>
-                <p className="text-xs text-app-muted">
-                  Only trusted devices below receive encrypted snapshot keys. Revoking stops future access (previously decrypted copies stay on that machine).
-                </p>
+                <h2 className="text-sm font-bold text-app-text">Registered devices ({trustedDevices.length})</h2>
+                <p className="text-[11px] text-app-muted">Device identity and trust are reviewed separately.</p>
+              </div>
+              <div className="relative min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={deviceSearch}
+                  onChange={(e) => setDeviceSearch(e.target.value)}
+                  placeholder="Search devices..."
+                  className="input pl-8 py-1 text-xs min-h-[32px]"
+                />
               </div>
             </div>
 
-            <div className="divide-y divide-app-border border border-app-border rounded-md">
-              {trustedDevices.map((d) => (
-                <div key={d.deviceId} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Laptop className="w-4 h-4 text-app-accent-soft shrink-0" />
-                      <span className="font-semibold text-app-text">{d.deviceName || d.deviceId}</span>
-                      {d.isSelf ? (
-                        <StatusPill tone="ok" label="This Device" />
-                      ) : (
-                        <StatusPill tone="ok" label={`Trusted · ${d.source}`} />
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-app-dim">
-                      <span>{d.fingerprint}</span>
-                      {d.fingerprint && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(d.fingerprint || '');
-                            setCopiedId(d.deviceId);
-                            window.setTimeout(() => setCopiedId(''), 1400);
-                          }}
-                          className="text-app-dim hover:text-app-text"
-                          title="Copy key fingerprint"
-                        >
-                          {copiedId === d.deviceId ? <Check className="w-3 h-3 text-app-ok" /> : <Copy className="w-3 h-3" />}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {!d.isSelf && (
-                    <button
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={() => setRevokeTarget(d)}
-                      className="btn-danger py-1"
-                    >
-                      Remove Access
-                    </button>
-                  )}
-                </div>
-              ))}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                    <th className="py-2.5 px-5">Device</th>
+                    <th className="py-2.5 px-3">Source</th>
+                    <th className="py-2.5 px-3">Registration</th>
+                    <th className="py-2.5 px-3">Trust</th>
+                    <th className="py-2.5 px-5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-app-border">
+                  {filteredDevices.map((d) => {
+                    const isSel = selectedDevice?.deviceId === d.deviceId;
+                    return (
+                      <tr
+                        key={d.deviceId}
+                        onClick={() => setSelectedDeviceId(d.deviceId)}
+                        className={`cursor-pointer transition-colors ${isSel ? 'bg-app-selected/35' : 'hover:bg-app-hover/50'}`}
+                      >
+                        <td className="py-3.5 px-5">
+                          <div className="font-semibold text-app-text">{d.deviceName || d.deviceId}</div>
+                          <div className="font-mono text-[11px] text-app-dim">{d.deviceId}</div>
+                        </td>
+                        <td className="py-3.5 px-3 text-app-muted capitalize">{d.source}</td>
+                        <td className="py-3.5 px-3">
+                          <span className="pill-accent">{d.isSelf ? 'Local' : 'Registered'}</span>
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <StatusPill
+                            tone={d.isSelf || d.trustStatus === 'trusted' ? 'ok' : d.trustStatus === 'pending' ? 'warn' : 'muted'}
+                            label={d.isSelf ? 'Trusted (Self)' : d.trustStatus === 'trusted' ? 'Verified' : d.trustStatus}
+                          />
+                        </td>
+                        <td className="py-3.5 px-5 text-right" onClick={(e) => e.stopPropagation()}>
+                          {!d.isSelf && (
+                            <button type="button" onClick={() => setRevokeTarget(d)} className="btn-danger py-1 px-2.5 min-h-[28px] text-[11px]">
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
 
-            {revokedDevices.length > 0 && (
-              <div className="pt-2 text-xs text-app-dim">
-                Revoked devices ({revokedDevices.length}): {revokedDevices.map((d) => `${d.deviceName} (${d.fingerprint})`).join(', ')}
+            {selectedDevice && (
+              <div className="m-4 p-4 rounded-[9px] bg-app-input border border-app-border space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-app-text">
+                    Selected device: {selectedDevice.deviceName || selectedDevice.deviceId}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {selectedDevice.fingerprint && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(selectedDevice.fingerprint || '');
+                          setCopiedId(selectedDevice.deviceId);
+                          window.setTimeout(() => setCopiedId(''), 1400);
+                        }}
+                        className="btn-secondary py-1 text-[11px]"
+                      >
+                        {copiedId === selectedDevice.deviceId ? <Check className="w-3 h-3 text-app-ok" /> : <Copy className="w-3 h-3" />}
+                        Copy Fingerprint
+                      </button>
+                    )}
+                    {!selectedDevice.isSelf && selectedDevice.trustStatus === 'pending' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await approveTrustedDevice(selectedDevice.deviceId);
+                          toast(`Approved ${selectedDevice.deviceName}`, 'success');
+                          await loadAll();
+                        }}
+                        className="btn-primary py-1 text-[11px]"
+                      >
+                        Approve Device
+                      </button>
+                    )}
+                    {!selectedDevice.isSelf && (
+                      <button type="button" onClick={() => setRevokeTarget(selectedDevice)} className="btn-danger py-1 text-[11px]">
+                        Revoke device
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
+                  <div>
+                    <div className="uppercase text-app-dim font-bold">Identifier</div>
+                    <div className="font-mono text-app-text mt-0.5 truncate">{selectedDevice.deviceId}</div>
+                  </div>
+                  <div>
+                    <div className="uppercase text-app-dim font-bold">Public Key Fingerprint</div>
+                    <div className="font-mono text-app-text mt-0.5 truncate">{selectedDevice.fingerprint || 'Not recorded'}</div>
+                  </div>
+                  <div>
+                    <div className="uppercase text-app-dim font-bold">Access Policy</div>
+                    <div className="text-app-text mt-0.5">
+                      {selectedDevice.isSelf ? 'Primary host session' : 'Explicit revocation required to remove future keys'}
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Direct LAN Connection (Experimental — tucked cleanly under disclosure) */}
+          {revokedDevices.length > 0 && (
+            <div className="text-xs text-app-dim">
+              Revoked devices ({revokedDevices.length}): {revokedDevices.map((d) => `${d.deviceName} (${d.fingerprint})`).join(', ')}
+            </div>
+          )}
+
+          {/* Direct LAN Pairing Disclosure */}
           <div className="surface overflow-hidden">
             <button
               type="button"
@@ -718,18 +772,16 @@ export default function DevicesSyncView({
                 <StatusPill tone="warn" withIcon={false} label="Experimental" />
               </div>
               <span className="text-xs text-app-dim">
-                {syncCfg.experimentalLanEnabled ? 'Enabled in this session' : 'Disabled by default'}
+                {syncCfg.experimentalLanEnabled ? 'Enabled in this session' : 'Requires GITM_EXPERIMENTAL_LAN=1'}
               </span>
             </button>
             {showLANAdvanced && (
               <div className="px-5 py-4 border-t border-app-border space-y-3 text-xs">
                 {!syncCfg.experimentalLanEnabled && (
                   <div className="p-3 rounded bg-app-input border border-app-border text-app-muted">
-                    Direct LAN listener &amp; peer pairing is experimental and disabled by default. Launch with{' '}
-                    <code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code> to enable direct same-Wi-Fi transfers without cloud/folder storage.
+                    Launch with <code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code> to enable direct same-Wi-Fi transfers without cloud/folder storage.
                   </div>
                 )}
-
                 <div className="flex flex-wrap items-center gap-2">
                   {lanStatus?.active ? (
                     <button
@@ -762,14 +814,12 @@ export default function DevicesSyncView({
                     </button>
                   )}
                 </div>
-
                 {lanStatus?.active && (
                   <div className="p-3 rounded bg-app-input border border-app-accent/40 flex flex-wrap items-center justify-between gap-2 font-mono">
                     <span>Address: <strong>{lanStatus.address}</strong></span>
                     <span>One-Time PIN: <strong className="text-app-accent-soft">{lanStatus.pairingPin}</strong></span>
                   </div>
                 )}
-
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
@@ -813,81 +863,238 @@ export default function DevicesSyncView({
         </div>
       )}
 
-      {/* TAB 3: TRANSFERS & WORK HANDOFF */}
-      {subTab === 'transfers' && (
-        <div className="space-y-4">
-          <div className="surface p-5 space-y-4">
-            <div className="space-y-0.5">
-              <h2 className="text-sm font-semibold text-app-text">Move Unfinished Work Safely</h2>
-              <p className="text-xs text-app-muted">
-                Create an encrypted <code className="font-mono">.gmshelf</code> snapshot to continue uncommitted changes on another laptop, or review an existing snapshot before applying it.
+      {/* SUB-VIEW 3: SYNC SCOPE (Design Spec download (16).svg) */}
+      {subTab === 'scope' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Sync scope</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Choose which repositories and categories may enter encrypted work transfers.
               </p>
             </div>
-
-            <div className="p-3 rounded-md bg-app-input/70 border border-app-border space-y-2.5 text-xs">
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeEnv}
-                  onChange={(e) => setIncludeEnv(e.target.checked)}
-                  className="mt-0.5 rounded border-app-border"
-                />
-                <div>
-                  <div className="font-medium text-app-text">Include encrypted environment files</div>
-                  <div className="text-app-muted">
-                    Off by default. Adds protected environment vault files to the transfer — raw plaintext <code className="font-mono">.env</code> files are never attached.
-                  </div>
-                </div>
-              </label>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowPassphrase((v) => !v)}
-                  className="text-app-accent-soft hover:underline text-xs"
-                >
-                  {showPassphrase ? 'Hide transfer passphrase' : '+ Add optional transfer passphrase (for unpaired devices)'}
-                </button>
-                {showPassphrase && (
-                  <input
-                    type="password"
-                    value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
-                    placeholder="Optional password to unlock this snapshot on any unpaired computer"
-                    className="input mt-2"
-                  />
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {activeRepoPath && (
+            <div className="flex items-center gap-2 shrink-0">
+              {syncEnabled && (
                 <button
                   type="button"
                   disabled={Boolean(busy)}
                   onClick={async () => {
-                    const out = await saveFileDialog(
-                      'Export Encrypted Project Snapshot',
-                      `${activeRepoPath.split(/[\\/]/).pop() || 'repo'}.gmshelf`
-                    );
-                    if (!out) return;
-                    setBusy('export');
+                    setBusy('sync-all');
                     try {
-                      const res = await exportRepoShelfBundle(activeRepoPath, out, passphrase, includeEnv);
-                      toast(`Exported ${res.manifest.repoName} cleanly`, 'success');
+                      const s = await autoSyncAllDevices(false);
+                      const synced = s.syncedRepos?.length ?? 0;
+                      toast(synced > 0 ? `Synced ${synced} approved project(s)` : 'Approved projects already up to date', 'success');
+                      await loadAll();
                     } catch (err) {
                       toast(String(err), 'error');
                     } finally {
                       setBusy('');
                     }
                   }}
-                  className="btn-primary"
+                  className="btn-secondary"
                 >
-                  {busy === 'export' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PackageOpen className="w-3.5 h-3.5" />}
-                  Export Project ({activeRepoPath.split(/[\\/]/).pop()})
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy === 'sync-all' ? 'animate-spin' : ''}`} />
+                  Sync Approved Now
                 </button>
               )}
+              <button type="button" disabled={Boolean(busy)} onClick={() => void handleToggleSyncEnabled()} className={syncEnabled ? 'btn-secondary' : 'btn-primary'}>
+                {syncEnabled ? 'Pause Sync' : 'Enable Sync'}
+              </button>
+            </div>
+          </div>
 
+          <div className="surface p-4 flex items-center justify-between gap-3 text-xs border-app-accent/35">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-app-text">Choose data deliberately</div>
+                <div className="text-app-muted">Sync scope strictly allows only explicit repositories; excluded secret categories stay blocked.</div>
+              </div>
+            </div>
+            <StatusPill tone="info" withIcon={false} label="Local-first configuration" />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left 7: Approved Projects + Data Categories + Route */}
+            <div className="lg:col-span-7 space-y-4">
+              <div className="surface p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-app-text flex items-center gap-2">
+                      <FolderGit2 className="w-4 h-4 text-app-accent" />
+                      Approved Projects ({approvedRepos.length})
+                    </h2>
+                    <p className="text-[11px] text-app-muted">Only repositories listed here may sync across devices.</p>
+                  </div>
+                  <button type="button" onClick={() => setEditingProjects((v) => !v)} className="btn-secondary py-1 text-xs">
+                    {editingProjects ? 'Hide Picker' : 'Manage Projects'}
+                  </button>
+                </div>
+
+                {editingProjects ? (
+                  <div className="pt-2 border-t border-app-border">
+                    <ProjectSelectionPanel
+                      active={editingProjects}
+                      initialWatchedRepos={approvedRepos}
+                      initialAutoWatchNewRepos={Boolean(syncCfg.autoWatchNewRepos)}
+                      seedRepos={seedRepos}
+                      onCancel={() => setEditingProjects(false)}
+                      onSaveSelection={async (watchedRepos, autoWatchNewRepos) => {
+                        const nextPolicy: SyncRoutingPolicy = watchedRepos.length === 0 ? 'paused' : syncCfg.policy;
+                        await persistConfig(
+                          { ...syncCfg, policy: nextPolicy, syncScope: 'selected', watchedRepos, autoWatchNewRepos },
+                          watchedRepos.length > 0 ? `Saved ${watchedRepos.length} approved project(s)` : 'Cleared allowlist — sync paused'
+                        );
+                        setEditingProjects(false);
+                      }}
+                    />
+                  </div>
+                ) : approvedRepos.length === 0 ? (
+                  <div className="p-3.5 rounded-[8px] bg-app-input border border-app-border text-xs text-app-muted">
+                    No repositories selected yet. Click <strong>Manage Projects</strong> to build your allowlist.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-app-border border border-app-border rounded-[8px] max-h-44 overflow-y-auto">
+                    {approvedRepos.map((rp) => (
+                      <div key={rp} className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-app-text">{rp.split(/[\\/]/).filter(Boolean).pop()}</span>
+                        <span className="font-mono text-app-dim truncate">{rp}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="surface p-5 space-y-3">
+                <h2 className="text-sm font-bold text-app-text">Sync method &amp; encrypted rules</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {SYNC_METHOD_OPTIONS.map((opt) => {
+                    const disabled = opt.id === 'lan-only' && !syncCfg.experimentalLanEnabled;
+                    const selected = preferredMethod === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={Boolean(busy) || disabled}
+                        onClick={async () => {
+                          setPreferredMethod(opt.id);
+                          if (syncEnabled) {
+                            if (opt.id === 'folder' && !syncCfg.syncFolder?.trim()) {
+                              toast('Choose a Sync Folder below first', 'warning');
+                              return;
+                            }
+                            await persistConfig({ ...syncCfg, policy: opt.id }, `Sync method set to ${opt.title}`);
+                          }
+                        }}
+                        className={`p-3 rounded-[9px] border text-left space-y-1 transition-colors disabled:opacity-45 ${
+                          selected ? 'bg-app-selected/45 border-app-accent' : 'bg-app-input border-app-border hover:bg-app-hover'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-app-text">{opt.title}</span>
+                          {opt.badge && <StatusPill tone="warn" withIcon={false} label={opt.badge} />}
+                        </div>
+                        <p className="text-[11px] text-app-muted leading-snug">{opt.summary}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    readOnly
+                    value={syncCfg.syncFolder || ''}
+                    placeholder="Optional local sync folder (OneDrive / Google Drive / Dropbox)"
+                    className="input font-mono flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dir = await selectDirectory('Choose Sync Folder');
+                      if (dir) await persistConfig({ ...syncCfg, syncFolder: dir }, 'Updated sync folder path');
+                    }}
+                    className="btn-secondary shrink-0"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Browse
+                  </button>
+                </div>
+                <div className="pt-2 space-y-2 text-xs">
+                  <label className="flex items-center gap-2 text-app-text cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(syncCfg.autoIncludeEnv)}
+                      onChange={(e) => void persistConfig({ ...syncCfg, autoIncludeEnv: e.target.checked })}
+                    />
+                    <span>Include encrypted <code className="font-mono">.env.gitm</code> vaults (never plaintext)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-app-text cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(syncCfg.autoOnCommit)}
+                      onChange={(e) => void persistConfig({ ...syncCfg, autoOnCommit: e.target.checked })}
+                    />
+                    <span>Auto-sync approved projects right after commits</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Right 5: Always Excluded Safety Column + Preview Summary (download (16).svg) */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="surface p-5 space-y-3">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Always excluded</h2>
+                  <p className="text-[11px] text-app-muted">These sensitive items are blocked by policy and never transferred unencrypted.</p>
+                </div>
+                <div className="space-y-2 text-xs">
+                  {[
+                    ['Private key files', 'SSH keys (~/.ssh) and master signing keys'],
+                    ['Raw environment secrets', 'Unprotected plaintext .env and secret files'],
+                    ['Tokens and credential stores', 'Cached provider credentials and local DB'],
+                    ['Ignored build and cache output', 'node_modules, build artifacts, temp files'],
+                  ].map(([title, sub]) => (
+                    <div key={title} className="p-3 rounded-[8px] border border-app-err/25 bg-app-err/5 flex items-start gap-2.5">
+                      <XCircle className="w-4 h-4 text-app-err shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-semibold text-app-text">{title}</div>
+                        <div className="text-[11px] text-app-muted">{sub}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="surface p-5 space-y-3 text-xs">
+                <div className="text-sm font-bold text-app-text">Transfer preview</div>
+                <div className="flex justify-between">
+                  <span className="text-app-muted">Approved repositories</span>
+                  <span className="font-semibold text-app-text">{approvedRepos.length} selected</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-app-muted">Sensitive exclusions</span>
+                  <span className="font-semibold text-app-text">4 protected classes</span>
+                </div>
+                <button type="button" onClick={() => setSubTab('transfers')} className="btn-primary w-full">
+                  Open Transfer Center <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-VIEW 4: TRANSFER CENTER (Design Spec download (17).svg + download (99).svg) */}
+      {subTab === 'transfers' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Transfer center</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Prepare, send and receive encrypted development work packages safely.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
                 type="button"
                 disabled={Boolean(busy)}
@@ -908,108 +1115,135 @@ export default function DevicesSyncView({
                 }}
                 className="btn-secondary"
               >
-                <Download className="w-3.5 h-3.5" />
-                Choose Snapshot to Import...
+                <Download className="w-3.5 h-3.5" /> Receive .gmshelf...
               </button>
+              {activeRepoPath && (
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={exportActiveRepoShelf}
+                  className="btn-primary"
+                >
+                  <Upload className="w-3.5 h-3.5" /> Export {activeRepoPath.split(/[\\/]/).pop()}
+                </button>
+              )}
             </div>
+          </div>
 
-            {/* Dry-Run Preview Before Restoring */}
-            {pendingPreview && (
-              <div className="p-4 rounded-lg border border-app-accent/50 bg-app-input space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-app-text">
-                      Import Preview: {pendingPreview.result.manifest.repoName} → {pendingPreview.result.targetRepoDir}
-                    </div>
-                    <div className="text-app-ok">Nothing has been changed yet. Review files below before applying.</div>
+          {/* Active Send Options + Passphrase + Active Repo Direct Sync */}
+          <div className="surface p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-4 flex-wrap">
+              <label className="flex items-center gap-2 cursor-pointer text-app-text">
+                <input type="checkbox" checked={includeEnv} onChange={(e) => setIncludeEnv(e.target.checked)} />
+                <span>Include encrypted <code className="font-mono">.env</code> vaults</span>
+              </label>
+              <button type="button" onClick={() => setShowPassphrase((v) => !v)} className="text-app-accent-soft hover:underline">
+                {showPassphrase ? 'Hide passphrase' : '+ Optional transfer passphrase'}
+              </button>
+              {showPassphrase && (
+                <input
+                  type="password"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Optional unlock passphrase..."
+                  className="input w-56 font-mono py-1 min-h-[30px]"
+                />
+              )}
+            </div>
+            {activeRepoPath && (
+              <button
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={async () => {
+                  if (!activeRepoIsApproved) {
+                    setOneOffConfirmOpen(true);
+                    return;
+                  }
+                  setBusy('smart-send');
+                  try {
+                    const r = await sendSmartSync(activeRepoPath, passphrase, '', Boolean(syncCfg.autoIncludeEnv));
+                    toast(`Synced via ${r.routeUsed}: ${r.detail}`, 'success');
+                    await loadAll();
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className="btn-secondary shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" /> Send Active Project via {syncCfg.policy === 'paused' ? 'One-Off' : syncCfg.policy}
+              </button>
+            )}
+          </div>
+
+          {/* Active Progress Step Tracker (download (99).svg) shown during live export/import */}
+          {(busy === 'export' || busy === 'import' || busy === 'smart-send' || busy.startsWith('ghpull:')) && (
+            <div className="surface p-5 border-app-accent/50 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Current operation</div>
+                  <div className="text-sm font-bold text-app-text mt-0.5">
+                    {busy === 'export' ? 'Packaging & encrypting .gmshelf bundle...' : 'Verifying encrypted recipient envelope & previewing delta...'}
                   </div>
-                  <button type="button" onClick={() => setPendingPreview(null)} className="btn-ghost">
-                    Cancel
-                  </button>
                 </div>
+                <Loader2 className="w-5 h-5 text-app-accent animate-spin" />
+              </div>
+              <div className="h-2 w-full rounded-full bg-app-input overflow-hidden">
+                <div className="h-full bg-app-accent rounded-full w-3/5 animate-pulse" />
+              </div>
+            </div>
+          )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                  <div className="p-2 rounded bg-app-surface border border-app-border">
-                    Files to add: <strong className="text-app-text">{pendingPreview.result.previewAdded?.length ?? 0}</strong>
+          {/* Dry-Run Preview Before Restoring */}
+          {pendingPreview && (
+            <div className="surface p-5 border-app-accent/50 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-app-text">
+                    Import Preview: {pendingPreview.result.manifest.repoName} → {pendingPreview.result.targetRepoDir}
                   </div>
-                  <div className="p-2 rounded bg-app-surface border border-app-border">
-                    Files to update: <strong className="text-app-text">{pendingPreview.result.previewChanged?.length ?? 0}</strong>
-                  </div>
-                  <div className="p-2 rounded bg-app-surface border border-app-border">
-                    Encrypted env files: <strong className="text-app-text">{pendingPreview.result.previewEnvFiles?.length ?? 0}</strong>
-                  </div>
+                  <div className="text-app-ok">Nothing changed yet. Review files below before applying.</div>
                 </div>
-
-                {pendingPreview.result.conflictDetail && (
-                  <div className="p-2.5 rounded bg-app-warn/10 border border-app-warn/40 text-app-warn space-y-1.5">
-                    <div className="flex items-start gap-2">
-                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{pendingPreview.result.conflictDetail}</span>
-                    </div>
-                    {pendingPreview.result.conflictFiles && pendingPreview.result.conflictFiles.length > 0 && (
-                      <div className="pl-6 text-[11px] font-mono">
-                        Colliding edits: {pendingPreview.result.conflictFiles.join(', ')}
-                      </div>
-                    )}
+                <button type="button" onClick={() => setPendingPreview(null)} className="btn-ghost">
+                  Cancel
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                  Files to add: <strong>{pendingPreview.result.previewAdded?.length ?? 0}</strong>
+                </div>
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                  Files to update: <strong>{pendingPreview.result.previewChanged?.length ?? 0}</strong>
+                </div>
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                  Encrypted env files: <strong>{pendingPreview.result.previewEnvFiles?.length ?? 0}</strong>
+                </div>
+              </div>
+              {pendingPreview.result.conflictDetail && (
+                <div className="p-3 rounded bg-app-warn/10 border border-app-warn/40 text-app-warn space-y-1">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{pendingPreview.result.conflictDetail}</span>
                   </div>
-                )}
-
-                <div className="flex flex-wrap justify-end gap-2">
                   {pendingPreview.result.conflictFiles && pendingPreview.result.conflictFiles.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={async () => {
-                        const { file, githubItem, dest } = pendingPreview;
-                        setBusy('apply-keep-both');
-                        try {
-                          const res = githubItem
-                            ? await pullGitHubVaultSnapshotWithStrategy(
-                                githubItem.accountName,
-                                githubItem.snapshotPath,
-                                dest,
-                                passphrase,
-                                true,
-                                true,
-                                'keep-both',
-                              )
-                            : await importRepoShelfBundleWithStrategy(file || '', dest, passphrase, true, true, 'keep-both');
-                          toast(
-                            res.savedConflictDir
-                              ? `Kept local edits untouched & saved incoming conflicts in ${res.savedConflictDir}`
-                              : `Applied ${res.manifest.repoName} safely`,
-                            'info',
-                          );
-                          setPendingPreview(null);
-                          await onImportedRepo(res.targetRepoDir);
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        } finally {
-                          setBusy('');
-                        }
-                      }}
-                      className="btn-secondary"
-                    >
-                      {busy === 'apply-keep-both' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      Keep Both Safely
-                    </button>
+                    <div className="pl-6 font-mono text-[11px]">Colliding edits: {pendingPreview.result.conflictFiles.join(', ')}</div>
                   )}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                {pendingPreview.result.conflictFiles && pendingPreview.result.conflictFiles.length > 0 && (
                   <button
                     type="button"
-                    disabled={Boolean(busy) || pendingPreview.result.hasConflict}
+                    disabled={Boolean(busy)}
                     onClick={async () => {
                       const { file, githubItem, dest } = pendingPreview;
-                      setBusy('apply-import');
+                      setBusy('apply-keep-both');
                       try {
                         const res = githubItem
-                          ? await pullGitHubVaultSnapshot(githubItem.accountName, githubItem.snapshotPath, dest, passphrase, true, false)
-                          : await importRepoShelfBundle(file || '', dest, passphrase, true);
-                        toast(
-                          res.hasConflict
-                            ? `Saved safely on separate branch (${res.importedRef})`
-                            : `Applied ${res.manifest.repoName} (${res.filesRestored} file(s), ${res.envRestored} env file(s))`,
-                          res.hasConflict ? 'warning' : 'success'
-                        );
+                          ? await pullGitHubVaultSnapshotWithStrategy(githubItem.accountName, githubItem.snapshotPath, dest, passphrase, true, true, 'keep-both')
+                          : await importRepoShelfBundleWithStrategy(file || '', dest, passphrase, true, true, 'keep-both');
+                        toast(res.savedConflictDir ? `Kept local edits & saved conflicts in ${res.savedConflictDir}` : `Applied ${res.manifest.repoName}`, 'info');
                         setPendingPreview(null);
                         await onImportedRepo(res.targetRepoDir);
                       } catch (err) {
@@ -1018,89 +1252,271 @@ export default function DevicesSyncView({
                         setBusy('');
                       }
                     }}
-                    className="btn-primary"
+                    className="btn-secondary"
                   >
-                    {busy === 'apply-import' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Apply Changes
+                    Keep Both Safely
                   </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Incoming Snapshots (Vault + Folder) */}
-          {(vaultInbox.length > 0 || inbox.length > 0) && (
-            <div className="surface p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-app-text">
-                Incoming Snapshots ({vaultInbox.length + inbox.length})
-              </h3>
-              <div className="divide-y divide-app-border border border-app-border rounded-md">
-                {vaultInbox.map((item) => (
-                  <div key={item.snapshotPath} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-app-text flex items-center gap-1.5">
-                        <span className="font-mono">{item.manifest.repoName}</span>
-                        <span className="text-app-dim">from {item.manifest.deviceName}</span>
-                      </div>
-                      <div className="text-app-muted truncate">
-                        branch <code className="font-mono">{item.manifest.branch}</code> · {(item.sizeBytes / 1024).toFixed(1)} KB
-                        {item.localMatchPath ? ` · matched ${item.localMatchPath}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={async () => {
-                        const dest = item.localMatchPath || (await selectDirectory(`Resume ${item.manifest.repoName} into Folder`));
-                        if (!dest) return;
-                        setBusy(`ghpull:${item.snapshotPath}`);
-                        try {
-                          const preview = await pullGitHubVaultSnapshot(item.accountName, item.snapshotPath, dest, passphrase, false, false);
-                          setPendingPreview({ githubItem: item, dest, result: preview });
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        } finally {
-                          setBusy('');
-                        }
-                      }}
-                      className="btn-primary py-1"
-                    >
-                      Preview &amp; Resume
-                    </button>
-                  </div>
-                ))}
-
-                {inbox.map((item) => (
-                  <div key={item.path} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-mono font-semibold text-app-text">{item.repoName} · #{item.snapshotId}</div>
-                      <div className="text-app-muted">Sync Folder · {(item.sizeBytes / 1024).toFixed(1)} KB</div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(busy)}
-                      onClick={async () => {
-                        const dest = await selectDirectory(`Pull ${item.repoName} into Folder`);
-                        if (!dest) return;
-                        setBusy(`pull:${item.snapshotId}`);
-                        try {
-                          const preview = await importRepoShelfBundle(item.path, dest, passphrase, false);
-                          setPendingPreview({ file: item.path, dest, result: preview });
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        } finally {
-                          setBusy('');
-                        }
-                      }}
-                      className="btn-secondary py-1"
-                    >
-                      Preview Snapshot
-                    </button>
-                  </div>
-                ))}
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(busy) || pendingPreview.result.hasConflict}
+                  onClick={async () => {
+                    const { file, githubItem, dest } = pendingPreview;
+                    setBusy('apply-import');
+                    try {
+                      const res = githubItem
+                        ? await pullGitHubVaultSnapshot(githubItem.accountName, githubItem.snapshotPath, dest, passphrase, true, false)
+                        : await importRepoShelfBundle(file || '', dest, passphrase, true);
+                      toast(res.hasConflict ? `Saved safely on separate branch (${res.importedRef})` : `Applied ${res.manifest.repoName}`, res.hasConflict ? 'warning' : 'success');
+                      setPendingPreview(null);
+                      await onImportedRepo(res.targetRepoDir);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusy('');
+                    }
+                  }}
+                  className="btn-primary"
+                >
+                  Apply Changes
+                </button>
               </div>
             </div>
           )}
+
+          {/* Filter Pills + Search */}
+          <div className="surface p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 text-xs">
+              {(
+                [
+                  ['all', `All (${combinedShelfPackages.length})`],
+                  ['vault', `GitHub Vault (${vaultInbox.length})`],
+                  ['folder', `Sync Folder (${inbox.length})`],
+                ] as const
+              ).map(([tid, tlabel]) => (
+                <button
+                  key={tid}
+                  type="button"
+                  onClick={() => setTransferFilter(tid)}
+                  className={`px-3 py-1 rounded-[7px] font-medium transition-colors ${
+                    transferFilter === tid ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:bg-app-hover'
+                  }`}
+                >
+                  {tlabel}
+                </button>
+              ))}
+            </div>
+            <div className="relative min-w-[200px]">
+              <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={transferSearch}
+                onChange={(e) => setTransferSearch(e.target.value)}
+                placeholder="Search transfers..."
+                className="input pl-8 py-1 text-xs min-h-[32px]"
+              />
+            </div>
+          </div>
+
+          <div className="surface overflow-hidden">
+            <div className="px-5 py-4 border-b border-app-border">
+              <h2 className="text-sm font-bold text-app-text">Transfer activity</h2>
+              <p className="text-[11px] text-app-muted">Each encrypted snapshot previews changes safely before overwriting working tree files.</p>
+            </div>
+            {combinedShelfPackages.length === 0 ? (
+              <div className="p-8 text-center text-xs text-app-muted">
+                No queued snapshots yet. Click <strong>Receive .gmshelf...</strong> or <strong>Export</strong> above.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                      <th className="py-2.5 px-5">Package</th>
+                      <th className="py-2.5 px-3">Source</th>
+                      <th className="py-2.5 px-3">Size</th>
+                      <th className="py-2.5 px-3">State</th>
+                      <th className="py-2.5 px-5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-app-border">
+                    {combinedShelfPackages
+                      .filter((p) => transferFilter === 'all' || p.kind === transferFilter)
+                      .filter((p) => !transferSearch.trim() || p.title.toLowerCase().includes(transferSearch.toLowerCase()) || p.subtitle.toLowerCase().includes(transferSearch.toLowerCase()))
+                      .map((p) => (
+                        <tr key={p.key} className="hover:bg-app-hover/50">
+                          <td className="py-3 px-5">
+                            <div className="font-mono font-semibold text-app-text">{p.title}</div>
+                            <div className="text-[11px] text-app-muted">{p.subtitle} · {p.branch}</div>
+                          </td>
+                          <td className="py-3 px-3 capitalize text-app-muted">{p.kind === 'vault' ? 'GitHub Vault' : 'Sync Folder'}</td>
+                          <td className="py-3 px-3 font-mono text-app-muted">{p.sizeLabel}</td>
+                          <td className="py-3 px-3">
+                            <StatusPill tone={p.kind === 'vault' ? 'info' : 'ok'} withIcon={false} label={p.statusLabel} />
+                          </td>
+                          <td className="py-3 px-5 text-right">
+                            <button
+                              type="button"
+                              disabled={Boolean(busy)}
+                              onClick={async () => {
+                                if (p.rawVault) {
+                                  const dest = p.rawVault.localMatchPath || (await selectDirectory(`Resume ${p.title} into Folder`));
+                                  if (!dest) return;
+                                  setBusy(`ghpull:${p.rawVault.snapshotPath}`);
+                                  try {
+                                    const preview = await pullGitHubVaultSnapshot(p.rawVault.accountName, p.rawVault.snapshotPath, dest, passphrase, false, false);
+                                    setPendingPreview({ githubItem: p.rawVault, dest, result: preview });
+                                  } catch (err) {
+                                    toast(String(err), 'error');
+                                  } finally {
+                                    setBusy('');
+                                  }
+                                } else if (p.rawFolder) {
+                                  const dest = await selectDirectory(`Pull ${p.title} into Folder`);
+                                  if (!dest) return;
+                                  setBusy(`pull:${p.rawFolder.snapshotId}`);
+                                  try {
+                                    const preview = await importRepoShelfBundle(p.rawFolder.path, dest, passphrase, false);
+                                    setPendingPreview({ file: p.rawFolder.path, dest, result: preview });
+                                  } catch (err) {
+                                    toast(String(err), 'error');
+                                  } finally {
+                                    setBusy('');
+                                  }
+                                }
+                              }}
+                              className="btn-primary py-1 px-2.5 min-h-[28px] text-[11px]"
+                            >
+                              Preview &amp; Review →
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-VIEW 5: DEVICE SHELF (Design Spec download (18).svg) */}
+      {subTab === 'shelf' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Device shelf</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Keep unfinished work packages organized and ready to resume on any computer.
+              </p>
+            </div>
+            <button type="button" disabled={Boolean(busy)} onClick={exportActiveRepoShelf} className="btn-primary shrink-0">
+              <PackageOpen className="w-3.5 h-3.5" /> Save unfinished work
+            </button>
+          </div>
+
+          <div className="surface p-4 flex items-center justify-between gap-3 text-xs border-app-accent/35">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-app-text">Your work, safely on hold</div>
+                <div className="text-app-muted">Packages store uncommitted edits with branch context in encrypted <code className="font-mono">.gmshelf</code> format.</div>
+              </div>
+            </div>
+            <span className="text-xs font-medium text-app-accent-soft hidden sm:inline">Local shelf · Transfer separately</span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 surface overflow-hidden">
+              <div className="px-5 py-4 border-b border-app-border flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Saved work packages ({filteredShelf.length})</h2>
+                  <p className="text-[11px] text-app-muted">Select an item to inspect or restore into a repository.</p>
+                </div>
+                <div className="relative w-48">
+                  <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={shelfSearch}
+                    onChange={(e) => setShelfSearch(e.target.value)}
+                    placeholder="Find package..."
+                    className="input pl-8 py-1 text-xs min-h-[30px]"
+                  />
+                </div>
+              </div>
+              {filteredShelf.length === 0 ? (
+                <div className="p-8 text-center text-xs text-app-muted">
+                  No shelved packages detected yet. Save unfinished work from an active repository above.
+                </div>
+              ) : (
+                <div className="divide-y divide-app-border">
+                  {filteredShelf.map((item) => {
+                    const selected = selectedPackage?.key === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setSelectedShelfKey(item.key)}
+                        className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                          selected ? 'bg-app-selected/40' : 'hover:bg-app-hover/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-xs text-app-text">{item.title}</div>
+                          <div className="text-[11px] text-app-muted truncate mt-0.5">{item.subtitle} · {item.branch}</div>
+                          <div className="mt-1">
+                            <StatusPill tone={item.kind === 'vault' ? 'ok' : 'info'} withIcon={false} label={item.statusLabel} />
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] text-app-dim shrink-0">{item.sizeLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 surface p-5 space-y-4 text-xs">
+              <div>
+                <h2 className="text-sm font-bold text-app-text">Selected package</h2>
+                <p className="text-[11px] text-app-muted">
+                  {selectedPackage ? selectedPackage.title : 'Choose a package on the left to inspect'}
+                </p>
+              </div>
+              {selectedPackage ? (
+                <>
+                  <div className="p-3.5 rounded-[9px] bg-app-input border border-app-border space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Project Context</div>
+                    <div className="font-mono font-bold text-app-text">{selectedPackage.title}</div>
+                    <div className="text-[11px] text-app-muted">{selectedPackage.branch} · {selectedPackage.sizeLabel}</div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Package Contents</div>
+                    <div className="flex items-center gap-2 text-app-text">
+                      <span className="w-2 h-2 rounded-full bg-app-ok" /> Working tree delta &amp; untracked changes
+                    </div>
+                    <div className="flex items-center gap-2 text-app-text">
+                      <span className="w-2 h-2 rounded-full bg-app-ok" /> Branch context metadata
+                    </div>
+                    <div className="flex items-center gap-2 text-app-muted">
+                      <span className="w-2 h-2 rounded-full bg-app-dim" /> Raw private keys always excluded
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('transfers')}
+                    className="btn-primary w-full"
+                  >
+                    Open in Transfer Center to Preview &amp; Restore →
+                  </button>
+                </>
+              ) : (
+                <div className="p-4 rounded-[9px] bg-app-input border border-app-border text-app-muted">
+                  You can also pick any <code className="font-mono">.gmshelf</code> archive directly in the Transfer Center.
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1111,7 +1527,7 @@ export default function DevicesSyncView({
         danger
         busy={busy === `revoke:${revokeTarget?.deviceId}`}
         title={`Remove Access for ${revokeTarget?.deviceName || 'Device'}?`}
-        description="Removes this device from your trusted recipient registry so future snapshots and .env vaults are no longer encrypted for it. Note: copies already decrypted earlier on that computer cannot be erased remotely."
+        description="Removes this device from your trusted recipient registry so future snapshots and .env vaults are no longer encrypted for it."
         confirmLabel="Remove Device Access"
         onConfirm={async () => {
           if (!revokeTarget) return;
@@ -1135,7 +1551,7 @@ export default function DevicesSyncView({
         onClose={() => setOneOffConfirmOpen(false)}
         busy={busy === 'oneoff'}
         title="Project Not in Approved Sync List"
-        description={`${activeRepoPath.split(/[\\/]/).pop()} is currently outside your approved projects list. Send a one-time encrypted transfer to ${syncCfg.policy} without adding it permanently?`}
+        description={`${activeRepoPath.split(/[\\/]/).pop()} is outside your approved projects list. Send a one-time encrypted transfer via ${syncCfg.policy} without adding it permanently?`}
         confirmLabel="Send One-Time Transfer"
         onConfirm={async () => {
           if (!activeRepoPath) return;

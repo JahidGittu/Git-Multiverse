@@ -105,6 +105,8 @@ import type {
 } from '../api/types';
 import { useToast } from '../components/Toast';
 
+export type WorkspaceSubTab = 'changes' | 'env' | 'identity' | 'history';
+
 export type NavPage =
   | 'overview'
   | 'projects'
@@ -118,6 +120,8 @@ export type NavPage =
 
 interface WorkspaceViewProps {
   repoPath: string;
+  subTab?: WorkspaceSubTab;
+  onSubTabChange?: (tab: WorkspaceSubTab) => void;
   stats: DashboardStats | null;
   accounts: Account[];
   rules: DirectoryRule[];
@@ -140,6 +144,8 @@ interface WorkspaceViewProps {
 
 export default function WorkspaceView({
   repoPath,
+  subTab: controlledSubTab,
+  onSubTabChange,
   stats,
   accounts = [],
   rules = [],
@@ -158,7 +164,14 @@ export default function WorkspaceView({
   onImportAccounts,
 }: WorkspaceViewProps) {
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<'changes' | 'env' | 'identity' | 'history'>('changes');
+  const [internalSubTab, setInternalSubTab] = useState<WorkspaceSubTab>('changes');
+  const subTab = controlledSubTab ?? internalSubTab;
+  const setSubTab = (next: WorkspaceSubTab) => {
+    setInternalSubTab(next);
+    onSubTabChange?.(next);
+  };
+  const [changeFilter, setChangeFilter] = useState<'all' | 'staged' | 'modified' | 'untracked'>('all');
+  const [historySubPanel, setHistorySubPanel] = useState<'overview' | 'branches' | 'remotes'>('overview');
   const userPickedTabRef = useRef(false);
   const wtSeqRef = useRef(0);
   const commitsSeqRef = useRef(0);
@@ -586,111 +599,115 @@ export default function WorkspaceView({
   }
 
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      {/* Contextual Header + Developer Bridges */}
-      <div className="space-y-3 pb-3.5 border-b border-app-border">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <button
-              type="button"
-              onClick={() => onNavigate('overview')}
-              className="text-xs font-medium text-app-accent-soft hover:underline inline-block"
-            >
-              ← Back to Overview
-            </button>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-lg font-semibold text-app-text tracking-tight truncate">
-                {repoTitle}
-              </h1>
-              {issues.length > 0 ? (
-                <StatusPill
-                  tone="warn"
-                  label={`${issues.length} Issue${issues.length > 1 ? 's' : ''}`}
-                />
-              ) : (
-                <StatusPill tone="ok" label="Healthy" />
-              )}
-              {matchedDirRule && (
-                <StatusPill
-                  tone="info"
-                  withIcon={false}
-                  label={`Folder Rule: ${matchedDirRule.accountName}`}
-                  title={matchedDirRule.directory}
-                />
-              )}
-              {repoContext?.ambiguous && (
-                <StatusPill
-                  tone="critical"
-                  label="Ambiguous Context"
-                  title={repoContext.ambiguousReason || 'Conflicting workspace or remote hints detected'}
-                />
-              )}
-              {!repoContext?.ambiguous && repoContext?.isExternal && (
-                <StatusPill
-                  tone="muted"
-                  withIcon={false}
-                  label="External Repo"
-                  title="Unassigned external checkout; sync & sensitive pushes are restricted until assigned"
-                />
-              )}
-              {!repoContext?.ambiguous && !repoContext?.isExternal && repoContext?.workspace && (
-                <StatusPill
-                  tone={repoContext.workspace.kind === 'personal' ? 'muted' : 'info'}
-                  withIcon={false}
-                  label={`Workspace: ${repoContext.workspace.name}`}
-                  title={`Kind: ${repoContext.workspace.kind} · Sync: ${repoContext.workspace.syncPolicyHint} · Source: ${repoContext.workspaceSource || 'auto'}${repoContext.isLinkedWorktree ? ' · Linked Worktree' : ''}`}
-                />
-              )}
-              {(workspaces.length > 1 || Boolean(repoContext?.isExternal) || Boolean(repoContext?.ambiguous)) && (
-                <select
-                  aria-label="Assign repository workspace"
-                  title="Switch workspace isolation boundary for this repo"
-                  disabled={wsAssigning}
-                  value={
-                    repoContext?.isExternal
-                      ? '__external__'
-                      : repoContext?.workspace?.slug || ''
-                  }
-                  onChange={(e) => {
-                    void handleAssignWorkspace(e.target.value);
-                  }}
-                  className="input py-0.5 px-2 text-[11px] w-auto max-w-[165px]"
-                >
-                  {!repoContext?.workspace && !repoContext?.isExternal && (
-                    <option value="">Workspace...</option>
-                  )}
-                  {workspaces.map((ws) => (
-                    <option key={ws.id} value={ws.slug}>
-                      {ws.name} ({ws.kind})
-                    </option>
-                  ))}
-                  <option value="__external__">External / Unassigned</option>
-                </select>
-              )}
+    <div className="p-6 max-w-[1320px] mx-auto space-y-5">
+      {/* Design Spec Hero Header (download (3).svg) */}
+      <div className="space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-4 min-w-0">
+            <div className="w-12 h-12 rounded-[12px] well-indigo flex items-center justify-center shrink-0">
+              <GitBranch className="w-6 h-6" />
             </div>
-            <div className="flex items-center gap-2 text-xs font-mono text-app-muted">
-              <span className="truncate">{effectiveRepo}</span>
-              <button
-                type="button"
-                aria-label="Copy repository path"
-                title="Copy path"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(effectiveRepo);
-                  setCopiedPath(true);
-                  window.setTimeout(() => setCopiedPath(false), 1400);
-                }}
-                className="text-app-dim hover:text-app-text p-0.5 rounded shrink-0"
-              >
-                {copiedPath ? <Check className="w-3.5 h-3.5 text-app-ok" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h1 className="text-[22px] font-bold tracking-tight text-app-text truncate">
+                  {subTab === 'changes'
+                    ? 'Changes & Ship'
+                    : subTab === 'env'
+                    ? 'Secrets & Environments'
+                    : subTab === 'identity'
+                    ? 'Identity & Auth'
+                    : 'History & Config'}
+                </h1>
+                <span className="pill-accent font-mono">{repoTitle}</span>
+                {issues.length > 0 ? (
+                  <StatusPill
+                    tone="warn"
+                    label={`${issues.length} Issue${issues.length > 1 ? 's' : ''}`}
+                  />
+                ) : (
+                  <StatusPill tone="ok" label="Healthy" />
+                )}
+                {matchedDirRule && (
+                  <StatusPill
+                    tone="info"
+                    withIcon={false}
+                    label={`Folder Rule: ${matchedDirRule.accountName}`}
+                    title={matchedDirRule.directory}
+                  />
+                )}
+                {repoContext?.ambiguous && (
+                  <StatusPill
+                    tone="critical"
+                    label="Ambiguous Context"
+                    title={repoContext.ambiguousReason || 'Conflicting workspace or remote hints detected'}
+                  />
+                )}
+                {!repoContext?.ambiguous && repoContext?.isExternal && (
+                  <StatusPill
+                    tone="muted"
+                    withIcon={false}
+                    label="External Repo"
+                    title="Unassigned external checkout; sync & sensitive pushes are restricted until assigned"
+                  />
+                )}
+                {!repoContext?.ambiguous && !repoContext?.isExternal && repoContext?.workspace && (
+                  <StatusPill
+                    tone={repoContext.workspace.kind === 'personal' ? 'muted' : 'info'}
+                    withIcon={false}
+                    label={`Workspace: ${repoContext.workspace.name}`}
+                  />
+                )}
+                {(workspaces.length > 1 || Boolean(repoContext?.isExternal) || Boolean(repoContext?.ambiguous)) && (
+                  <select
+                    aria-label="Assign repository workspace"
+                    title="Switch workspace isolation boundary for this repo"
+                    disabled={wsAssigning}
+                    value={
+                      repoContext?.isExternal
+                        ? '__external__'
+                        : repoContext?.workspace?.slug || ''
+                    }
+                    onChange={(e) => {
+                      void handleAssignWorkspace(e.target.value);
+                    }}
+                    className="input py-0.5 px-2 text-[11px] min-h-[26px] w-auto max-w-[165px]"
+                  >
+                    {!repoContext?.workspace && !repoContext?.isExternal && (
+                      <option value="">Workspace...</option>
+                    )}
+                    {workspaces.map((ws) => (
+                      <option key={ws.id} value={ws.slug}>
+                        {ws.name} ({ws.kind})
+                      </option>
+                    ))}
+                    <option value="__external__">External / Unassigned</option>
+                  </select>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-xs text-app-muted">
+                <span className="truncate font-mono">{effectiveRepo}</span>
+                <button
+                  type="button"
+                  aria-label="Copy repository path"
+                  title="Copy path"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(effectiveRepo);
+                    setCopiedPath(true);
+                    window.setTimeout(() => setCopiedPath(false), 1400);
+                  }}
+                  className="text-app-dim hover:text-app-text p-0.5 rounded shrink-0"
+                >
+                  {copiedPath ? <Check className="w-3.5 h-3.5 text-app-ok" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               type="button"
               onClick={() => openInEditor(effectiveRepo).catch((err) => toast(String(err), 'error'))}
-              className="btn-primary"
+              className="btn-secondary"
               title="Open project in VS Code / IDE"
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -714,10 +731,6 @@ export default function WorkspaceView({
               title="Open folder externally in OS File Explorer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Open Folder
-            </button>
-            <button type="button" onClick={onBrowseRepo} className="btn-ghost" title="Inspect a different project">
-              Switch
             </button>
             <button
               type="button"
@@ -732,66 +745,63 @@ export default function WorkspaceView({
           </div>
         </div>
 
-        {/* 3 crisp single-line tabs: Daily Cockpit -> Identity & Auth -> History & Config */}
-        <div className="flex flex-col gap-2 pt-1">
-          <div
-            role="tablist"
-            aria-label="Project sections"
-            className="flex items-center gap-1 bg-app-surface p-1 rounded-lg border border-app-border w-fit overflow-x-auto max-w-full"
-          >
-            {(
-              [
-                [
-                  'changes',
-                  `Changes & Ship${
-                    workingTree && (workingTree.files.length > 0 || workingTree.aheadCount > 0)
-                      ? ` (${workingTree.files.length}${workingTree.aheadCount > 0 ? ` · ↑${workingTree.aheadCount}` : ''})`
-                      : ''
-                  }`,
-                ],
-                ['env', '.env & Secrets'],
-                ['identity', `Identity & Auth${issues.length > 0 ? ` (${issues.length})` : ''}`],
-                ['history', `History & Config${alertCommitCount > 0 ? ` (${alertCommitCount})` : ''}`],
-              ] as const
-            ).map(([id, label], idx, arr) => (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={subTab === id}
-                type="button"
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    selectSubTab(arr[(idx + 1) % arr.length][0]);
-                  } else if (e.key === 'ArrowLeft') {
-                    e.preventDefault();
-                    selectSubTab(arr[(idx - 1 + arr.length) % arr.length][0]);
-                  }
-                }}
-                onClick={() => selectSubTab(id)}
-                className={`px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors ${
-                  subTab === id
-                    ? 'bg-app-selected text-app-selected-text'
-                    : 'text-app-muted hover:text-app-text'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        {/* Horizontal Telemetry Strip Matching download (3).svg (BRANCH | LOCAL | REMOTE | IDENTITY) */}
+        <div className="surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-4 flex-wrap">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Branch</div>
+              <div className="font-mono font-semibold text-app-text">{workingTree?.currentBranch || 'HEAD'}</div>
+            </div>
+            <div className="h-6 w-px bg-app-border hidden sm:block" />
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Local</div>
+              <div className="font-medium text-app-text">
+                {workingTree ? `${workingTree.files.length} changed · ↑${workingTree.aheadCount}` : 'Scanning...'}
+              </div>
+            </div>
+            <div className="h-6 w-px bg-app-border hidden sm:block" />
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Remote</div>
+              <div className="font-medium text-app-text">
+                {primaryRemote ? `${primaryRemote.name} (${primaryRemote.protocol.toUpperCase()})` : 'No remote'}
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
             <StatusPill
-              tone="muted"
-              withIcon={false}
-              label={`Author: ${inspection?.effectiveEmail || 'Unset'}`}
+              tone={isPlaceholderEmail(inspection?.effectiveEmail || '') ? 'warn' : 'ok'}
+              label={`Identity assigned · ${inspection?.activeAccount || inspection?.effectiveEmail || 'Unset'}`}
             />
-            <StatusPill
-              tone={pushAuthReady ? 'ok' : 'warn'}
-              withIcon={false}
-              label={`Push Login: ${isSSHRemote ? 'SSH' : credIsolated ? 'Isolated' : 'OS Cached'}`}
-            />
-            <StatusPill tone="info" withIcon={false} label={`Scope: ${emailScopeLabel}`} />
+            <div
+              role="tablist"
+              aria-label="Project sections"
+              className="flex items-center gap-1 bg-app-input p-0.5 rounded-[8px] border border-app-border"
+            >
+              {(
+                [
+                  ['changes', 'Changes'],
+                  ['env', 'Secrets'],
+                  ['identity', `Identity${issues.length > 0 ? ` (${issues.length})` : ''}`],
+                  ['history', 'History'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={subTab === id}
+                  type="button"
+                  onClick={() => selectSubTab(id)}
+                  className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    subTab === id
+                      ? 'bg-app-surface text-app-text shadow-sm'
+                      : 'text-app-muted hover:text-app-text'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -1157,12 +1167,15 @@ export default function WorkspaceView({
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Left Pane: Staged & Modified File Lists */}
+              {/* Left Pane: Working Tree w/ Change Filters & Extension Badges (Design Spec download (3).svg) */}
               <div className="lg:col-span-5 surface overflow-hidden">
-                <div className="px-3.5 py-2.5 border-b border-app-border flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-app-text">
-                    Changed Files ({workingTree.files.length})
-                  </span>
+                <div className="px-4 py-3 border-b border-app-border flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-sm font-bold text-app-text">
+                      Working tree
+                    </span>
+                    <span className="ml-2 text-xs text-app-dim">({workingTree.files.length})</span>
+                  </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -1178,7 +1191,7 @@ export default function WorkspaceView({
                       }}
                       className="btn-ghost py-0.5 px-2 text-[11px]"
                     >
-                      Stage All
+                      Stage all
                     </button>
                     {workingTree.stagedCount > 0 && (
                       <button
@@ -1195,16 +1208,39 @@ export default function WorkspaceView({
                         }}
                         className="btn-ghost py-0.5 px-2 text-[11px]"
                       >
-                        Unstage All
+                        Unstage all
                       </button>
                     )}
                   </div>
                 </div>
 
+                {/* Filter strip inside Working tree */}
+                <div className="px-3.5 py-2 border-b border-app-border bg-app-input/40 flex items-center gap-1.5 flex-wrap text-[11px]">
+                  {(
+                    [
+                      ['all', `All (${workingTree.files.length})`],
+                      ['staged', `Staged (${workingTree.files.filter((f) => f.staged).length})`],
+                      ['modified', `Modified (${workingTree.files.filter((f) => f.unstaged && f.status !== 'untracked').length})`],
+                      ['untracked', `Untracked (${workingTree.files.filter((f) => f.status === 'untracked').length})`],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setChangeFilter(mode)}
+                      className={`px-2 py-0.5 rounded-full font-medium transition-colors ${
+                        changeFilter === mode ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:text-app-text'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 {/* Staged Section */}
-                {workingTree.files.some((f) => f.staged) && (
+                {(changeFilter === 'all' || changeFilter === 'staged') && workingTree.files.some((f) => f.staged) && (
                   <div>
-                    <div className="px-3.5 py-1.5 bg-app-input/70 border-b border-app-border text-[11px] font-semibold text-app-ok flex items-center justify-between">
+                    <div className="px-3.5 py-1.5 bg-app-input/70 border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-ok flex items-center justify-between">
                       <span>STAGED ({workingTree.files.filter((f) => f.staged).length})</span>
                     </div>
                     <div className="divide-y divide-app-border">
@@ -1212,11 +1248,13 @@ export default function WorkspaceView({
                         .filter((f) => f.staged)
                         .map((f) => {
                           const isSel = selectedFile?.path === f.path && selectedFile?.staged;
+                          const fileBase = f.path.split('/').pop() || f.path;
+                          const ext = fileBase.startsWith('.env') ? 'ENV' : (f.path.split('.').pop() || 'FILE').slice(0, 4).toUpperCase();
                           return (
                             <div
                               key={`s:${f.path}`}
-                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
-                                isSel ? 'bg-app-selected/40' : 'hover:bg-app-hover/40'
+                              className={`px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                isSel ? 'bg-app-selected/45' : 'hover:bg-app-hover/50'
                               }`}
                             >
                               <button
@@ -1230,9 +1268,11 @@ export default function WorkspaceView({
                                     setDiffLoading(false);
                                   }
                                 }}
-                                className="min-w-0 flex-1 text-left flex items-center gap-1.5"
+                                className="min-w-0 flex-1 text-left flex items-center gap-2"
                               >
-                                <span className="pill-ok font-mono text-[10px] shrink-0">{f.code.trim() || 'M'}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-app-ok/15 text-app-ok font-mono text-[10px] font-bold shrink-0">
+                                  {ext}
+                                </span>
                                 <span className="font-mono text-app-text truncate">{f.path}</span>
                                 {f.sensitive && <StatusPill tone="critical" label=".env/Secret" />}
                               </button>
@@ -1271,21 +1311,23 @@ export default function WorkspaceView({
                 )}
 
                 {/* Unstaged / Untracked Section */}
-                {workingTree.files.some((f) => f.unstaged) && (
+                {changeFilter !== 'staged' && workingTree.files.some((f) => f.unstaged) && (
                   <div>
-                    <div className="px-3.5 py-1.5 bg-app-input/70 border-y border-app-border text-[11px] font-semibold text-app-muted">
-                      CHANGES ({workingTree.files.filter((f) => f.unstaged).length})
+                    <div className="px-3.5 py-1.5 bg-app-input/70 border-y border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                      CHANGES ({workingTree.files.filter((f) => f.unstaged && (changeFilter === 'all' || (changeFilter === 'untracked' ? f.status === 'untracked' : f.status !== 'untracked'))).length})
                     </div>
                     <div className="divide-y divide-app-border">
                       {workingTree.files
-                        .filter((f) => f.unstaged)
+                        .filter((f) => f.unstaged && (changeFilter === 'all' || (changeFilter === 'untracked' ? f.status === 'untracked' : f.status !== 'untracked')))
                         .map((f) => {
                           const isSel = selectedFile?.path === f.path && !selectedFile?.staged;
+                          const fileBase = f.path.split('/').pop() || f.path;
+                          const ext = fileBase.startsWith('.env') ? 'ENV' : (f.path.split('.').pop() || 'FILE').slice(0, 4).toUpperCase();
                           return (
                             <div
                               key={`u:${f.path}`}
-                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
-                                isSel ? 'bg-app-selected/40' : 'hover:bg-app-hover/40'
+                              className={`px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                isSel ? 'bg-app-selected/45' : 'hover:bg-app-hover/50'
                               }`}
                             >
                               <button
@@ -1299,10 +1341,10 @@ export default function WorkspaceView({
                                     setDiffLoading(false);
                                   }
                                 }}
-                                className="min-w-0 flex-1 text-left flex items-center gap-1.5"
+                                className="min-w-0 flex-1 text-left flex items-center gap-2"
                               >
-                                <span className={`${f.sensitive ? 'pill-warn' : 'pill-muted'} font-mono text-[10px] shrink-0`}>
-                                  {f.code.trim() || '?'}
+                                <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${f.sensitive ? 'bg-app-warn/20 text-app-warn' : 'well-indigo'}`}>
+                                  {ext}
                                 </span>
                                 <span className="font-mono text-app-text truncate">{f.path}</span>
                                 {f.sensitive && <StatusPill tone="warn" label="Secret Risk" />}
@@ -1350,10 +1392,10 @@ export default function WorkspaceView({
                 )}
               </div>
 
-              {/* Right Pane: Diff Preview (Split vs Unified, Design Spec download (71).svg) & Safe Commit Box */}
+              {/* Right Pane: Diff Preview (Split vs Unified, Design Spec download (71).svg) & File Safety Check */}
               <div className="lg:col-span-7 space-y-3 min-w-0">
                 <div className="surface overflow-hidden">
-                  <div className="px-3.5 py-2 border-b border-app-border flex items-center justify-between gap-2 text-xs bg-app-input/40">
+                  <div className="px-4 py-2.5 border-b border-app-border flex items-center justify-between gap-2 text-xs bg-app-input/40">
                     <span className="font-mono text-app-text truncate">
                       {selectedFile
                         ? `${selectedFile.staged ? 'Staged Diff' : 'Working Diff'}: ${selectedFile.path}`
@@ -1456,13 +1498,13 @@ export default function WorkspaceView({
                         <div className="divide-y divide-app-border/40">
                           {rows.map((r, idx) => (
                             <div key={idx} className="grid grid-cols-2 divide-x divide-app-border">
-                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 overflow-x-auto ${r.oldCls}`}>
+                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 ${r.oldCls}`}>
                                 <span className="w-7 text-right text-app-dim shrink-0 select-none">{r.oldNo}</span>
-                                <span className="whitespace-pre shrink-0">{r.oldLine || ' '}</span>
+                                <span className="whitespace-pre-wrap break-all">{r.oldLine || ' '}</span>
                               </div>
-                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 overflow-x-auto ${r.newCls}`}>
+                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 ${r.newCls}`}>
                                 <span className="w-7 text-right text-app-dim shrink-0 select-none">{r.newNo}</span>
-                                <span className="whitespace-pre shrink-0">{r.newLine || ' '}</span>
+                                <span className="whitespace-pre-wrap break-all">{r.newLine || ' '}</span>
                               </div>
                             </div>
                           ))}
@@ -1472,119 +1514,162 @@ export default function WorkspaceView({
                   </div>
                 </div>
 
-                {/* Safe Commit Box */}
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!commitMsg.trim()) return;
-                    setBusyAction('commit');
-                    setShipAlert(null);
-                    try {
-                      const stageAllIfNoneStaged = workingTree.stagedCount === 0;
-                      const res = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
-                      if (!res.success) {
-                        setShipAlert({ tone: 'warn', message: res.summary, blockedBy: res.blockedBy });
-                        return;
-                      }
-                      setCommitMsg('');
-                      toast(res.summary, 'success');
-                      await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    } finally {
-                      setBusyAction('');
-                    }
-                  }}
-                  className="surface p-3.5 space-y-2.5"
-                >
-                  <textarea
-                    rows={2}
-                    value={commitMsg}
-                    onChange={(e) => setCommitMsg(e.target.value)}
-                    placeholder="Commit message (checks locked author & blocks staged .env secrets)..."
-                    className="input font-mono text-xs resize-none"
-                  />
-                  <div className="space-y-2.5 text-xs">
-                    <div className="text-[11px] text-app-muted break-words">
-                      Commits as <code className="font-mono text-app-text">{inspection?.effectiveEmail || 'unset'}</code>
-                      {workingTree.stagedCount === 0 ? ' (will stage non-secret edits)' : ` · ${workingTree.stagedCount} staged`}
-                    </div>
-                    <div className="flex items-center justify-end gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={Boolean(busyAction)}
-                        onClick={async () => {
-                          setBusyAction('suggest');
-                          try {
-                            const sug = await suggestCommitMessage(effectiveRepo);
-                            setCommitMsg(sug.message);
-                            toast(
-                              `Drafted via ${sug.provider}${sug.timedOut ? ' (timeout fallback)' : ''}`,
-                              'info'
-                            );
-                          } catch (err) {
-                            toast(String(err), 'error');
-                          } finally {
-                            setBusyAction('');
-                          }
-                        }}
-                        className="btn-ghost py-1.5"
-                        title="Draft commit message from scrubbed staged diff (never sends .env)"
-                      >
-                        {busyAction === 'suggest' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5 text-app-accent-soft" />
-                        )}
-                        Suggest
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={!commitMsg.trim() || Boolean(busyAction)}
-                        className="btn-secondary py-1.5"
-                      >
-                        {busyAction === 'commit' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        {workingTree.stagedCount > 0 ? `Commit Staged (${workingTree.stagedCount})` : 'Stage & Commit'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!commitMsg.trim() || Boolean(busyAction)}
-                        onClick={async () => {
-                          if (!commitMsg.trim()) return;
-                          setBusyAction('commit-push');
-                          setShipAlert(null);
-                          try {
-                            const stageAllIfNoneStaged = workingTree.stagedCount === 0;
-                            const cRes = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
-                            if (!cRes.success) {
-                              setShipAlert({ tone: 'warn', message: cRes.summary, blockedBy: cRes.blockedBy });
-                              return;
-                            }
-                            setCommitMsg('');
-                            const pRes = await safePushRepo(effectiveRepo, false);
-                            if (!pRes.success) {
-                              setShipAlert({ tone: 'err', message: pRes.summary, blockedBy: pRes.blockedBy, pushResult: pRes });
-                              toast(`${cRes.summary} — push needs review`, 'warning');
-                            } else {
-                              toast(`${cRes.summary} & pushed cleanly`, 'success');
-                            }
-                            await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
-                          } catch (err) {
-                            toast(String(err), 'error');
-                          } finally {
-                            setBusyAction('');
-                          }
-                        }}
-                        className="btn-primary py-1.5"
-                      >
-                        {busyAction === 'commit-push' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <Upload className="w-3.5 h-3.5" />
-                        Commit &amp; Push
-                      </button>
+                {/* FILE SAFETY CHECK box (Design Spec download (3).svg) */}
+                <div className="p-3.5 rounded-[10px] border border-app-border bg-app-surface flex items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">File Safety Check</div>
+                    <div className="text-app-muted">
+                      {workingTree.files.some((f) => f.sensitive)
+                        ? 'Sensitive .env file detected in working tree — stage guard active.'
+                        : 'No raw .env files in staged changes · author email checked before commit.'}
                     </div>
                   </div>
-                </form>
+                  <StatusPill
+                    tone={workingTree.files.some((f) => f.sensitive) ? 'warn' : 'ok'}
+                    label={workingTree.files.some((f) => f.sensitive) ? 'Secret detected' : 'Safe to stage'}
+                  />
+                </div>
               </div>
+
+              {/* Full-Width Bottom Commit Changes Card (Design Spec download (3).svg) */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!commitMsg.trim()) return;
+                  setBusyAction('commit');
+                  setShipAlert(null);
+                  try {
+                    const stageAllIfNoneStaged = workingTree.stagedCount === 0;
+                    const res = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
+                    if (!res.success) {
+                      setShipAlert({ tone: 'warn', message: res.summary, blockedBy: res.blockedBy });
+                      return;
+                    }
+                    setCommitMsg('');
+                    toast(res.summary, 'success');
+                    await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusyAction('');
+                  }
+                }}
+                className="lg:col-span-12 surface p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center"
+              >
+                <div className="lg:col-span-6 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-app-text">Commit changes</span>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={async () => {
+                        setBusyAction('suggest');
+                        try {
+                          const sug = await suggestCommitMessage(effectiveRepo);
+                          setCommitMsg(sug.message);
+                          toast(
+                            `Drafted via ${sug.provider}${sug.timedOut ? ' (timeout fallback)' : ''}`,
+                            'info'
+                          );
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        } finally {
+                          setBusyAction('');
+                        }
+                      }}
+                      className="btn-ghost py-0.5 text-xs text-app-accent-soft"
+                      title="Draft commit message from scrubbed staged diff"
+                    >
+                      {busyAction === 'suggest' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      Suggest message
+                    </button>
+                  </div>
+                  <input
+                    value={commitMsg}
+                    onChange={(e) => setCommitMsg(e.target.value)}
+                    placeholder="Short commit message..."
+                    className="input font-mono text-xs"
+                  />
+                  <div className="px-3 py-1.5 rounded-[8px] bg-app-ok/10 border border-app-ok/30 text-xs text-app-ok flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-app-ok shrink-0" />
+                    <span className="truncate">
+                      Committing as <strong>{inspection?.effectiveName || 'Unset'}</strong> &lt;{inspection?.effectiveEmail || 'unset'}&gt;
+                    </span>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-3 p-3 rounded-[9px] bg-app-input border border-app-border space-y-1 text-xs">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Commit summary</div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-app-muted">Branch</span>
+                    <span className="font-mono text-app-text">{workingTree.currentBranch || 'main'}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-app-muted">Files ready</span>
+                    <span className="font-medium text-app-text">
+                      {workingTree.stagedCount > 0 ? `${workingTree.stagedCount} staged` : `${workingTree.files.length} working`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-3 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={!commitMsg.trim() || Boolean(busyAction)}
+                    onClick={async () => {
+                      if (!commitMsg.trim()) return;
+                      setBusyAction('commit-push');
+                      setShipAlert(null);
+                      try {
+                        const stageAllIfNoneStaged = workingTree.stagedCount === 0;
+                        const cRes = await safeCommitRepo(effectiveRepo, commitMsg.trim(), stageAllIfNoneStaged, false);
+                        if (!cRes.success) {
+                          setShipAlert({ tone: 'warn', message: cRes.summary, blockedBy: cRes.blockedBy });
+                          return;
+                        }
+                        setCommitMsg('');
+                        const pRes = await safePushRepo(effectiveRepo, false);
+                        if (!pRes.success) {
+                          setShipAlert({ tone: 'err', message: pRes.summary, blockedBy: pRes.blockedBy, pushResult: pRes });
+                          toast(`${cRes.summary} — push needs review`, 'warning');
+                        } else {
+                          toast(`${cRes.summary} & pushed cleanly`, 'success');
+                        }
+                        await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setBusyAction('');
+                      }
+                    }}
+                    className="btn-primary w-full"
+                  >
+                    {busyAction === 'commit-push' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <Upload className="w-3.5 h-3.5" />
+                    Commit &amp; Push
+                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={!commitMsg.trim() || Boolean(busyAction)}
+                      className="btn-secondary flex-1 text-xs"
+                    >
+                      {workingTree.stagedCount > 0 ? 'Commit Staged' : 'Commit Local'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectSubTab('identity')}
+                      className="btn-ghost text-xs"
+                    >
+                      Review identity
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           )}
         </div>
@@ -2043,9 +2128,192 @@ export default function WorkspaceView({
         </div>
       )}
 
-      {/* SUB-TAB 3: HISTORY & CONFIG (Checkpoints + Commits + Remotes + Precedence Source) */}
+      {/* SUB-TAB 3: HISTORY, BRANCHES, REMOTES & CONFIG (Design Specs download (66) & (67)) */}
       {subTab === 'history' && (
         <div className="space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="inline-flex p-0.5 rounded-[8px] bg-app-surface border border-app-border text-xs">
+              {(
+                [
+                  ['overview', 'Commits & Checkpoints'],
+                  ['branches', `Branches (${branches.length})`],
+                  ['remotes', `Remotes (${detailedRemotes.length || remotes.length})`],
+                ] as const
+              ).map(([panel, label]) => (
+                <button
+                  key={panel}
+                  type="button"
+                  onClick={() => setHistorySubPanel(panel)}
+                  className={`px-3 py-1.5 rounded-[6px] font-medium transition-colors ${
+                    historySubPanel === panel
+                      ? 'bg-app-selected text-app-selected-text'
+                      : 'text-app-muted hover:text-app-text'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {historySubPanel === 'branches' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-8 surface overflow-hidden">
+                <div className="px-4 py-3 border-b border-app-border flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-app-text">Local branches</span>
+                  <button type="button" onClick={() => setNewBranchOpen(true)} className="btn-primary py-1 text-xs">
+                    <Plus className="w-3.5 h-3.5" /> Create branch
+                  </button>
+                </div>
+                {branches.length === 0 ? (
+                  <div className="p-6 text-xs text-app-muted text-center">No branches detected yet.</div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-app-border text-[10px] font-bold uppercase text-app-dim">
+                        <th className="py-2 px-4">Branch</th>
+                        <th className="py-2 px-3">Upstream</th>
+                        <th className="py-2 px-3">Ahead</th>
+                        <th className="py-2 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-app-border">
+                      {branches.map((b) => (
+                        <tr key={b.name} className={b.current ? 'bg-app-selected/25' : 'hover:bg-app-hover/50'}>
+                          <td className="py-2.5 px-4 font-mono font-semibold text-app-text flex items-center gap-2">
+                            <span>{b.name}</span>
+                            {b.current && <span className="pill-accent text-[10px]">CURRENT</span>}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-app-muted">{b.upstream || 'No upstream'}</td>
+                          <td className="py-2.5 px-3">
+                            <StatusPill tone={b.ahead > 0 ? 'info' : 'ok'} label={b.ahead > 0 ? `Ahead ${b.ahead}` : 'Up to date'} />
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {!b.current && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await switchOrCreateBranch(effectiveRepo, b.name, false);
+                                  await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo)]);
+                                  toast(`Switched to '${b.name}'`, 'success');
+                                }}
+                                className="btn-secondary py-1 text-[11px]"
+                              >
+                                Checkout
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="lg:col-span-4 surface p-4 space-y-3 text-xs">
+                <div className="text-xs font-bold text-app-text">Branch details</div>
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border space-y-1">
+                  <div className="font-mono font-bold text-app-text">{workingTree?.currentBranch || 'main'}</div>
+                  <div className="text-app-muted">Current checked-out branch</div>
+                </div>
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-app-muted">Ahead</span>
+                    <span className="font-mono font-semibold text-app-text">{workingTree?.aheadCount || 0}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-app-muted">Behind</span>
+                    <span className="font-mono font-semibold text-app-text">{workingTree?.behindCount || 0}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {historySubPanel === 'remotes' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-8 surface overflow-hidden">
+                <div className="px-4 py-3 border-b border-app-border flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-app-text">Configured remotes</span>
+                  <button type="button" onClick={() => selectSubTab('identity')} className="btn-secondary py-1 text-xs">
+                    Manage Auth Mapping →
+                  </button>
+                </div>
+                {(detailedRemotes.length > 0 ? detailedRemotes : remotes).length === 0 ? (
+                  <div className="p-6 text-xs text-app-muted text-center">No remotes configured in this repository yet.</div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-app-border text-[10px] font-bold uppercase text-app-dim">
+                        <th className="py-2 px-4">Name</th>
+                        <th className="py-2 px-3">Protocol</th>
+                        <th className="py-2 px-3">Account</th>
+                        <th className="py-2 px-4 text-right">Switch Protocol</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-app-border">
+                      {remotes.map((r) => {
+                        const det = detailedRemotes.find((d) => d.name === r.name);
+                        return (
+                          <tr key={r.name} className="hover:bg-app-hover/50">
+                            <td className="py-3 px-4">
+                              <div className="font-mono font-semibold text-app-text">{r.name}</div>
+                              <div className="font-mono text-[11px] text-app-dim break-all">{det?.fetchUrl || r.url}</div>
+                            </td>
+                            <td className="py-3 px-3">
+                              <StatusPill tone={r.protocol === 'ssh' ? 'info' : 'muted'} withIcon={false} label={r.protocol.toUpperCase()} />
+                            </td>
+                            <td className="py-3 px-3 text-app-text">{r.expectedAccount || 'Local'}</td>
+                            <td className="py-3 px-4 text-right">
+                              {accounts.length > 0 && activeAcctChoice && (
+                                <button
+                                  type="button"
+                                  disabled={r.protocol === 'https' && !activeAcctObj?.ssh_key_id && !activeAcctObj?.ssh_ready}
+                                  onClick={() => {
+                                    const fixId = r.protocol === 'ssh' ? 'switch-remote-https' : 'switch-remote-ssh';
+                                    void previewAndRun(fixId, fixId, activeAcctChoice, '', async () => {
+                                      await onApplyFix(fixId, { account: activeAcctChoice, remote: r.name });
+                                    });
+                                  }}
+                                  className="btn-secondary py-1 text-[11px]"
+                                >
+                                  {r.protocol === 'ssh' ? 'Use HTTPS' : 'Use SSH'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="lg:col-span-4 surface p-4 space-y-3 text-xs">
+                <div className="text-xs font-bold text-app-text">Authentication context</div>
+                <div className="p-3 rounded-[8px] bg-app-input border border-app-border space-y-1">
+                  <div className="font-semibold text-app-text">{activeAcctChoice || 'Unbound'}</div>
+                  <div className="text-app-muted">{isSSHRemote ? 'SSH key authentication' : credIsolated ? 'Per-repo isolated PAT' : 'OS credential cache'}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={authTesting}
+                  onClick={async () => {
+                    setAuthTesting(true);
+                    try {
+                      setAuthTestRes(await testRepoAuth(effectiveRepo));
+                    } finally {
+                      setAuthTesting(false);
+                    }
+                  }}
+                  className="btn-primary w-full"
+                >
+                  Test Connection
+                </button>
+              </div>
+            </div>
+          )}
+
+          {historySubPanel === 'overview' && (
+            <>
           {/* Invisible Pre-AI Safety Checkpoints */}
           <div className="surface overflow-hidden">
             <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
@@ -2479,6 +2747,8 @@ export default function WorkspaceView({
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 

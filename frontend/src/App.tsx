@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
-  Bookmark,
   ChevronRight,
   Copy,
   FolderGit2,
-  FolderOpen,
   HelpCircle,
   KeyRound,
   Laptop,
@@ -14,13 +13,11 @@ import {
   Moon,
   PanelLeft,
   Plus,
-  RefreshCw,
   Search,
   Settings2,
   Square,
   Sun,
   Terminal,
-  Wrench,
   X,
 } from 'lucide-react';
 import { ToastProvider, useToast } from './components/Toast';
@@ -34,15 +31,15 @@ import DiagnoseErrorModal from './components/DiagnoseErrorModal';
 import HelpCenterModal from './components/HelpCenterModal';
 import AppLockOverlay from './components/AppLockOverlay';
 import OverviewView, { repoBelongsToAccount } from './views/OverviewView';
-import ProjectsView from './views/ProjectsView';
-import WorkspaceView, { type NavPage } from './views/WorkspaceView';
+import ProjectsView, { type ProjectFilterMode } from './views/ProjectsView';
+import WorkspaceView, { type NavPage, type WorkspaceSubTab } from './views/WorkspaceView';
 import AccountsView from './views/AccountsView';
 import { CloneAndNewModal } from './views/RepositoriesView';
-import SystemView from './views/SystemView';
+import SystemView, { type SystemSubTab } from './views/SystemView';
 import SetupWizardView from './views/SetupWizardView';
 import UninstallWizardView from './views/UninstallWizardView';
 import AuthPickerView from './views/AuthPickerView';
-import DevicesSyncView from './views/DevicesSyncView';
+import DevicesSyncView, { type DevicesSubTab } from './views/DevicesSyncView';
 
 import {
   analyzeError,
@@ -107,7 +104,7 @@ const DEFAULT_UI_STATE: WorkbenchUIState = {
   activeRepo: '',
   accountsSub: 'profiles',
   reposSub: 'clone',
-  systemSub: 'general',
+  systemSub: 'overview',
   pinnedRepos: [],
   projectGroups: [],
 };
@@ -138,10 +135,12 @@ function normalizeAccountsSub(
 function normalizeSystemSub(
   tab?: string,
   sub?: string
-): 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help' {
-  if (tab === 'guard' || sub === 'health' || sub === 'backup') return 'health';
-  if (sub === 'cli' || sub === 'appearance' || sub === 'security' || sub === 'privacy' || sub === 'help') return sub;
-  return 'general';
+): SystemSubTab {
+  if (tab === 'guard' || sub === 'health') return 'health';
+  if (sub === 'backup' || sub === 'cli' || sub === 'appearance' || sub === 'security' || sub === 'general' || sub === 'privacy' || sub === 'help') {
+    return sub;
+  }
+  return 'overview';
 }
 
 function normalizeTheme(t?: string): 'dark' | 'light' | 'system' {
@@ -263,12 +262,16 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const { toast } = useToast();
 
   const [page, setPage] = useState<NavPage>(() => normalizePage(initialState.activeTab));
+  const [workspaceSub, setWorkspaceSub] = useState<WorkspaceSubTab>('changes');
+  const [projectsFilter, setProjectsFilter] = useState<ProjectFilterMode>('all');
   const [accountsSub, setAccountsSub] = useState<'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth'>(() =>
     normalizeAccountsSub(initialState.activeTab, initialState.accountsSub)
   );
-  const [systemSub, setSystemSub] = useState<'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help'>(() =>
+  const [devicesSub, setDevicesSub] = useState<DevicesSubTab>('overview');
+  const [systemSub, setSystemSub] = useState<SystemSubTab>(() =>
     normalizeSystemSub(initialState.activeTab, initialState.systemSub)
   );
+  const [notifOpen, setNotifOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light' | 'system'>(() => normalizeTheme(initialState.theme));
   const [density, setDensity] = useState<'comfortable' | 'compact'>(() =>
     initialState.density === 'compact' ? 'compact' : 'comfortable'
@@ -305,8 +308,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [audits, setAudits] = useState<AuditLog[]>([]);
   const [showInstaller, setShowInstaller] = useState(false);
   const [importingFromPC, setImportingFromPC] = useState(false);
-  const [repoFilter, setRepoFilter] = useState<'all' | 'warn'>('all');
-  const [repoSearch, setRepoSearch] = useState('');
+  const [repoFilter] = useState<'all' | 'warn'>('all');
+  const [repoSearch] = useState('');
   const [accountFilter, setAccountFilter] = useState<string>('all');
   const [isMaximized, setIsMaximized] = useState(Boolean(initialState.maximized));
 
@@ -412,7 +415,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
-  }, [page, activeRepoPath, accountsSub, systemSub]);
+  }, [page, activeRepoPath, workspaceSub, accountsSub, devicesSub, systemSub]);
 
   const addLog = useCallback((source: string, message: string, level: OutputLogEntry['level'] = 'info') => {
     const rand = new Uint32Array(1);
@@ -765,7 +768,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
   const openSystemTab = useCallback(
     (
-      sub: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help' = 'general',
+      sub: SystemSubTab = 'overview',
       highlightFolders = false
     ) => {
       setSystemSub(sub);
@@ -774,6 +777,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     },
     []
   );
+
+  const openDevicesTab = useCallback((sub: DevicesSubTab = 'overview') => {
+    setDevicesSub(sub);
+    setPage('devices');
+  }, []);
 
   const togglePinRepo = useCallback((repoPath: string) => {
     const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
@@ -922,11 +930,51 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   );
   const activeIdentityName =
     inspection?.activeAccount || stats?.activeAccount || 'No Active Profile';
-  const activeIdentityScope = activeRepoPath && inspection?.activeAccount ? 'This Repo' : 'Global';
+  const activeIdentityScope = activeRepoPath && inspection?.activeAccount ? 'This Repo' : 'Local';
   const isFramelessDesktop = isWailsRuntime();
   const isMacDesktop = isFramelessDesktop && /mac|darwin/i.test(navigator.userAgent);
   const zoomPercent = Math.round(zoomLevel * 100);
   const staleRulesCount = rules.filter((r) => r.exists === false).length;
+
+  const accountsSubLabels: Record<'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth', string> = {
+    profiles: 'Accounts',
+    ssh: 'SSH Keys',
+    rules: 'Rules & Policies',
+    workspaces: 'Workspaces',
+    oauth: 'Authentication',
+  };
+  const devicesSubLabels: Record<DevicesSubTab, string> = {
+    overview: 'Overview',
+    devices: 'Devices',
+    scope: 'Sync scope',
+    transfers: 'Transfers',
+    shelf: 'Device shelf',
+  };
+  const systemSubLabels: Record<SystemSubTab, string> = {
+    overview: 'Overview',
+    general: 'General',
+    appearance: 'Appearance',
+    security: 'Security & Guards',
+    cli: 'Diagnostics',
+    health: 'Recovery',
+    backup: 'Backup & Restore',
+    privacy: 'Privacy',
+    help: 'Help',
+  };
+  const workspaceSubLabels: Record<WorkspaceSubTab, string> = {
+    changes: 'Changes & Ship',
+    env: 'Secrets',
+    identity: 'Identity & Auth',
+    history: 'History & Config',
+  };
+  const incomingVaultCount = vaultSnapshots.filter((s) => s.fromOtherDevice).length;
+  const pinnedReposCount = repos.filter((r) =>
+    pinnedRepos.some((p) => p.replace(/[\\/]+$/, '').toLowerCase() === r.path.replace(/[\\/]+$/, '').toLowerCase())
+  ).length;
+  const protectedReposCount = repos.filter((r) => !r.hasIssue).length;
+  const externalReposCount = repos.filter((r) => Boolean(r.isExternalOrigin)).length;
+  void visibleRepos;
+  void dupBaseCounts;
 
   useEffect(() => {
     if (!isFramelessDesktop || isMacDesktop) return;
@@ -1064,233 +1112,357 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               </button>
             </div>
 
-            {/* Primary Navigation */}
-            <nav aria-label="Main navigation" className="px-3 py-2 space-y-4 shrink-0">
-              <div className="space-y-1">
-                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                  Workspace
-                </div>
-                {WORKSPACE_NAV.map((item) => {
-                  const Icon = item.icon;
-                  const active = page === item.id;
-                  const countBadge =
-                    item.id === 'projects' && repos.length > 0
-                      ? String(repos.length)
-                      : item.id === 'overview' && allWarnCount > 0
-                      ? String(allWarnCount)
-                      : '';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setPage(item.id)}
-                      className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
-                        active
-                          ? 'bg-sb-active text-sb-text font-semibold'
-                          : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                      }`}
-                    >
-                      {active && (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                      )}
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {countBadge && (
-                        <span
-                          className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
-                            item.id === 'overview' && allWarnCount > 0
-                              ? 'bg-app-warn/20 text-app-warn font-semibold'
-                              : 'bg-sb-card text-sb-dim'
+            {/* Contextual Navigation Matching Design Specs (downloadll, 1, 3, 7, 14, 20) */}
+            <nav aria-label="Main navigation" className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-4">
+              {page === 'workspace' ? (
+                <>
+                  <div className="space-y-1">
+                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                      Main Navigation
+                    </div>
+                    {[
+                      { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
+                      { id: 'projects' as const, label: 'Projects', icon: FolderGit2 },
+                      { id: 'accounts' as const, label: 'Accounts & Rules', icon: KeyRound },
+                      { id: 'devices' as const, label: 'Devices & Sync', icon: Laptop },
+                      { id: 'system' as const, label: 'Settings & Health', icon: Settings2 },
+                    ].map((item) => {
+                      const Icon = item.icon;
+                      const active = item.id === 'projects';
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setPage(item.id)}
+                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center gap-2.5 text-xs transition-colors ${
+                            active
+                              ? 'bg-sb-active text-sb-text font-semibold'
+                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
                           }`}
                         >
-                          {countBadge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {activeRepoPath && (
-                  <button
-                    type="button"
-                    onClick={() => setPage('workspace')}
-                    className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
-                      page === 'workspace'
-                        ? 'bg-sb-active text-sb-text font-semibold'
-                        : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                    }`}
-                  >
-                    {page === 'workspace' && (
-                      <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                    )}
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Terminal className={`w-4 h-4 shrink-0 ${page === 'workspace' ? 'text-sb-accent' : 'text-sb-dim'}`} />
-                      <span className="truncate font-mono">{repoLabel}</span>
-                    </span>
-                  </button>
-                )}
-              </div>
+                          {active && (
+                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                          )}
+                          <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-              <div className="space-y-1">
-                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                  Manage
-                </div>
-                {MANAGE_NAV.map((item) => {
-                  const Icon = item.icon;
-                  const active = page === item.id;
-                  const badge =
-                    item.id === 'accounts' && accounts.length > 0
-                      ? String(accounts.length)
-                      : item.id === 'devices' && vaultSnapshots.filter((s) => s.fromOtherDevice).length > 0
-                      ? String(vaultSnapshots.filter((s) => s.fromOtherDevice).length)
-                      : '';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setPage(item.id)}
-                      className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
-                        active
-                          ? 'bg-sb-active text-sb-text font-semibold'
-                          : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                      }`}
-                    >
-                      {active && (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                      )}
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {badge && (
-                        <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-sb-card text-sb-dim">
-                          {badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                  <div className="pt-3 border-t border-sb-border/60 space-y-1.5">
+                    <div className="px-2 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                      Workspace
+                    </div>
+                    {repos.length > 0 ? (
+                      <div className="px-1 pb-1">
+                        <select
+                          aria-label="Switch workspace repository"
+                          value={activeRepoPath}
+                          onChange={(e) => {
+                            if (e.target.value) void inspectRepo(e.target.value, true);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-[7px] bg-sb-card border border-sb-border text-[11px] font-mono text-sb-text focus:outline-none focus:border-sb-accent"
+                        >
+                          {!activeRepoPath && <option value="">Select repository...</option>}
+                          {repos.map((r) => {
+                            const nm = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+                            return (
+                              <option key={r.path} value={r.path}>
+                                {nm}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="px-2 text-[11px] font-mono text-sb-dim truncate">{repoLabel}</div>
+                    )}
+                    {(
+                      [
+                        ['changes', 'Changes & Ship'],
+                        ['env', 'Secrets'],
+                        ['identity', 'Identity & Auth'],
+                        ['history', 'History & Config'],
+                      ] as const
+                    ).map(([id, label]) => {
+                      const active = workspaceSub === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setWorkspaceSub(id)}
+                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center gap-2 text-xs transition-colors ${
+                            active
+                              ? 'bg-sb-active text-sb-text font-semibold'
+                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                          }`}
+                        >
+                          {active && (
+                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-1">
+                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                      Workspace
+                    </div>
+                    {WORKSPACE_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = page === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setPage(item.id)}
+                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                            active
+                              ? 'bg-sb-active text-sb-text font-semibold'
+                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                          }`}
+                        >
+                          {active && (
+                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                          )}
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.id === 'overview' && allWarnCount > 0 && (
+                            <span className="w-2 h-2 rounded-full bg-app-warn shrink-0" title={`${allWarnCount} pending checks`} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                      Manage
+                    </div>
+                    {MANAGE_NAV.map((item) => {
+                      const Icon = item.icon;
+                      const active = page === item.id;
+                      return (
+                        <div key={item.id} className="space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (item.id === 'system') openSystemTab('overview');
+                              else if (item.id === 'devices') openDevicesTab('overview');
+                              else setPage(item.id);
+                            }}
+                            className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                              active
+                                ? 'bg-sb-active text-sb-text font-semibold'
+                                : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                            }`}
+                          >
+                            {active && (
+                              <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                            )}
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {item.id === 'devices' && incomingVaultCount > 0 && (
+                              <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-sb-card text-sb-dim">
+                                {incomingVaultCount}
+                              </span>
+                            )}
+                          </button>
+
+                          {active && item.id === 'accounts' && (
+                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
+                                Accounts &amp; Rules
+                              </div>
+                              {(
+                                [
+                                  ['profiles', 'Accounts'],
+                                  ['ssh', 'SSH Keys'],
+                                  ['rules', 'Rules & Policies'],
+                                  ['workspaces', 'Workspaces'],
+                                ] as const
+                              ).map(([sub, label]) => (
+                                <button
+                                  key={sub}
+                                  type="button"
+                                  onClick={() => setAccountsSub(sub)}
+                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                    accountsSub === sub
+                                      ? 'bg-sb-active text-sb-text font-semibold'
+                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {active && item.id === 'devices' && (
+                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
+                                Devices &amp; Sync
+                              </div>
+                              {(
+                                [
+                                  ['overview', 'Overview'],
+                                  ['devices', 'Devices'],
+                                  ['scope', 'Sync scope'],
+                                  ['transfers', 'Transfers'],
+                                  ['shelf', 'Device shelf'],
+                                ] as const
+                              ).map(([sub, label]) => (
+                                <button
+                                  key={sub}
+                                  type="button"
+                                  onClick={() => setDevicesSub(sub)}
+                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                    devicesSub === sub
+                                      ? 'bg-sb-active text-sb-text font-semibold'
+                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {active && item.id === 'system' && (
+                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
+                                System
+                              </div>
+                              {(
+                                [
+                                  ['overview', 'Overview'],
+                                  ['general', 'General'],
+                                  ['appearance', 'Appearance'],
+                                  ['security', 'Security & Guards'],
+                                  ['cli', 'Diagnostics'],
+                                  ['backup', 'Backup & Restore'],
+                                  ['health', 'Recovery'],
+                                ] as const
+                              ).map(([sub, label]) => (
+                                <button
+                                  key={sub}
+                                  type="button"
+                                  onClick={() => openSystemTab(sub)}
+                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                    systemSub === sub
+                                      ? 'bg-sb-active text-sb-text font-semibold'
+                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {page === 'projects' && (
+                    <>
+                      <div className="pt-3 border-t border-sb-border/60 space-y-1">
+                        <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                          Project Filters
+                        </div>
+                        {(
+                          [
+                            ['all', 'All repositories', repos.length],
+                            ['pinned', 'Pinned', pinnedReposCount],
+                            ['external', 'External', externalReposCount],
+                          ] as const
+                        ).map(([mode, label, count]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setProjectsFilter(mode)}
+                            className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
+                              projectsFilter === mode
+                                ? 'bg-sb-active text-sb-text font-semibold'
+                                : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                            }`}
+                          >
+                            <span>{label}</span>
+                            <span className="text-[10px] font-mono text-sb-dim">{String(count).padStart(2, '0')}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="pt-2 space-y-1">
+                        <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                          Repository Status
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setProjectsFilter(projectsFilter === 'protected' ? 'all' : 'protected')}
+                          className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
+                            projectsFilter === 'protected'
+                              ? 'bg-sb-active text-sb-text font-semibold'
+                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-[#4CC49A]" />
+                            Protected
+                          </span>
+                          <span className="text-[10px] font-mono text-sb-dim">{String(protectedReposCount).padStart(2, '0')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setProjectsFilter(projectsFilter === 'attention' ? 'all' : 'attention')}
+                          className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
+                            projectsFilter === 'attention'
+                              ? 'bg-sb-active text-sb-text font-semibold'
+                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-[#E9A64F]" />
+                            Needs attention
+                          </span>
+                          <span className="text-[10px] font-mono text-sb-dim">{String(allWarnCount).padStart(2, '0')}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
             </nav>
 
-            {/* Quick Local Repositories Explorer */}
-            <div className="flex-1 min-h-0 flex flex-col border-t border-sb-border/70 py-2">
-              <div className="px-4 py-1 flex items-center justify-between gap-1 shrink-0">
-                <span className="text-[10px] font-bold uppercase tracking-[1.2px] text-sb-dim truncate">
-                  {accountFilter === 'all' ? `Repositories (${scopedRepos.length})` : `${accountFilter} (${scopedRepos.length})`}
-                </span>
-                <div className="flex items-center gap-0.5 shrink-0">
-                  {warnRepoCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setRepoFilter((f) => (f === 'warn' ? 'all' : 'warn'))}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
-                        repoFilter === 'warn' ? 'bg-app-warn text-black' : 'text-app-warn hover:bg-sb-hover'
-                      }`}
-                      title="Toggle issues filter"
-                    >
-                      {warnRepoCount}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Open project folder"
-                    onClick={handleBrowseRepo}
-                    className="text-sb-dim hover:text-sb-text p-1 rounded hover:bg-sb-hover"
-                    title="Browse for project folder"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Rescan projects"
-                    onClick={() => scanRepos()}
-                    className="text-sb-dim hover:text-sb-text p-1 rounded hover:bg-sb-hover"
-                    title="Rescan local projects"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-              </div>
-
-              {scopedRepos.length > 5 && (
-                <div className="px-3 pt-1 pb-1.5 shrink-0">
-                  <input
-                    aria-label="Filter projects"
-                    value={repoSearch}
-                    onChange={(e) => setRepoSearch(e.target.value)}
-                    placeholder="Filter repos..."
-                    className="w-full px-2.5 py-1 rounded-[7px] bg-sb-card border border-sb-border text-xs text-sb-text placeholder:text-sb-dim focus:outline-none focus:border-sb-accent"
-                  />
-                </div>
-              )}
-
-              <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 px-2.5">
-                {visibleRepos.length === 0 ? (
-                  <div className="px-2 py-2.5 text-[11px] text-sb-dim">
-                    {repoSearch.trim() ? 'No matching repos' : 'No local .git folders found'}
-                  </div>
-                ) : (
-                  visibleRepos.map((repo) => {
-                    const segs = repo.path.split(/[\\/]/).filter(Boolean);
-                    const base = segs[segs.length - 1] || repo.path;
-                    const parent = segs.length > 1 ? segs[segs.length - 2] : '';
-                    const isDup = (dupBaseCounts.get(base.toLowerCase()) || 0) > 1;
-                    const selected = activeRepoPath && activeRepoPath.toLowerCase() === repo.path.toLowerCase();
-                    const isPinned = pinnedRepos.some((p) => p.toLowerCase() === repo.path.toLowerCase());
-                    return (
-                      <button
-                        key={repo.path}
-                        type="button"
-                        onClick={() => void inspectRepo(repo.path, true)}
-                        title={repo.path}
-                        className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center justify-between gap-2 text-left text-xs transition-colors ${
-                          selected
-                            ? 'bg-sb-active text-sb-text font-medium'
-                            : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${repo.hasIssue ? 'bg-app-warn' : 'bg-[#4CC49A]'}`}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate font-mono text-[11px]">
-                            {isDup && parent ? `${parent}/${base}` : base}
-                          </span>
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {isPinned && <Bookmark className="w-2.5 h-2.5 text-sb-accent fill-current" />}
-                          {(repo.unpushedCount || 0) > 0 && (
-                            <span className="text-[10px] font-mono text-sb-dim">↑{repo.unpushedCount}</span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Current Device Card + Local Profile Lockup (Design Spec downloadll.svg) */}
+            {/* Bottom Current Device Card (Overview Spec downloadll) + Local Profile Lockup */}
             <div className="p-3 space-y-2.5 border-t border-sb-border shrink-0">
-              <button
-                type="button"
-                onClick={() => setPage('devices')}
-                className="w-full p-2.5 rounded-[9px] bg-sb-card border border-sb-border hover:border-sb-accent/60 text-left flex items-center gap-2.5 transition-colors"
-              >
-                <div className="w-8 h-8 rounded-[8px] bg-[#2E3D55] flex items-center justify-center shrink-0">
-                  <Laptop className="w-4 h-4 text-[#AAB8D1]" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-semibold text-sb-text truncate">This computer</div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-[#8FD8BD]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#4CC49A]" />
-                    <span>{credActive ? 'Protected' : 'Local device'}</span>
+              {page === 'overview' && (
+                <button
+                  type="button"
+                  onClick={() => openDevicesTab('devices')}
+                  className="w-full p-2.5 rounded-[9px] bg-sb-card border border-sb-border hover:border-sb-accent/60 text-left flex items-center gap-2.5 transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-[8px] bg-[#2E3D55] flex items-center justify-center shrink-0">
+                    <Laptop className="w-4 h-4 text-[#AAB8D1]" />
                   </div>
-                </div>
-              </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-sb-text truncate">This computer</div>
+                    <div className="flex items-center gap-1.5 text-[10px] text-[#8FD8BD]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#4CC49A]" />
+                      <span>{credActive ? 'Protected' : 'Local device'}</span>
+                    </div>
+                  </div>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1377,22 +1549,36 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onClick={() => setPage('overview')}
                   className="text-app-dim hover:text-app-text font-medium shrink-0"
                 >
-                  GitMultiverse
+                  {page === 'workspace' ? 'Projects' : page === 'accounts' ? 'Accounts & Rules' : page === 'devices' ? 'Devices & Sync' : page === 'system' ? 'Settings & Health' : 'GitMultiverse'}
                 </button>
                 <ChevronRight className="w-3.5 h-3.5 text-app-dim shrink-0" />
-                <span className="font-semibold text-app-text truncate">
-                  {page === 'overview'
-                    ? 'Overview'
-                    : page === 'projects'
-                    ? 'Projects'
-                    : page === 'workspace'
-                    ? repoLabel
-                    : page === 'accounts'
-                    ? 'Accounts & Rules'
-                    : page === 'devices'
-                    ? 'Devices & Sync'
-                    : 'Settings & Health'}
-                </span>
+                {page === 'workspace' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPage('projects')}
+                      className="text-app-muted hover:text-app-text font-medium truncate"
+                    >
+                      {repoLabel}
+                    </button>
+                    <ChevronRight className="w-3.5 h-3.5 text-app-dim shrink-0" />
+                    <span className="font-semibold text-app-text truncate">
+                      {workspaceSubLabels[workspaceSub]}
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-semibold text-app-text truncate">
+                    {page === 'overview'
+                      ? 'Overview'
+                      : page === 'projects'
+                      ? 'Projects'
+                      : page === 'accounts'
+                      ? accountsSubLabels[accountsSub]
+                      : page === 'devices'
+                      ? devicesSubLabels[devicesSub]
+                      : systemSubLabels[systemSub]}
+                  </span>
+                )}
               </div>
               {activeRepoPath && page === 'workspace' && (
                 <button
@@ -1439,26 +1625,91 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               >
                 <Plus className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen((v) => !v)}
-                aria-label="Notifications & Activity"
-                title="Notifications & Activity Log (Ctrl+J)"
-                className="relative w-8 h-8 rounded-full bg-app-hover hover:bg-app-selected text-app-muted hover:text-app-text flex items-center justify-center transition-colors"
-              >
-                <Bell className="w-4 h-4" />
-                {(allWarnCount > 0 || vaultSnapshots.some((s) => s.fromOtherDevice)) && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E9A64F]" />
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  aria-label="Notifications & Activity"
+                  title="Notifications & Alerts"
+                  className="relative w-8 h-8 rounded-full bg-app-hover hover:bg-app-selected text-app-muted hover:text-app-text flex items-center justify-center transition-colors"
+                >
+                  <Bell className="w-4 h-4" />
+                  {(allWarnCount > 0 || incomingVaultCount > 0 || staleRulesCount > 0) && (
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E9A64F]" />
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="absolute right-0 mt-2 w-80 surface shadow-xl p-3 space-y-2.5 z-50 text-xs">
+                    <div className="flex items-center justify-between border-b border-app-border pb-2">
+                      <span className="font-bold text-app-text">Notifications</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          setDrawerOpen(true);
+                        }}
+                        className="text-[11px] text-app-accent-soft hover:underline"
+                      >
+                        Activity log ({logs.length}) →
+                      </button>
+                    </div>
+                    {allWarnCount === 0 && incomingVaultCount === 0 && staleRulesCount === 0 ? (
+                      <div className="py-4 text-center text-app-muted">
+                        Everything looks healthy across your local workspace.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {allWarnCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              setProjectsFilter('attention');
+                              setPage('projects');
+                            }}
+                            className="w-full p-2 rounded-[7px] bg-app-warn/10 hover:bg-app-warn/20 text-left flex items-center justify-between gap-2 text-app-warn"
+                          >
+                            <span className="flex items-center gap-1.5 font-medium">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              {allWarnCount} project{allWarnCount === 1 ? '' : 's'} need attention
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                        {incomingVaultCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              openDevicesTab('transfers');
+                            }}
+                            className="w-full p-2 rounded-[7px] bg-app-accent/10 hover:bg-app-accent/20 text-left flex items-center justify-between gap-2 text-app-accent-soft"
+                          >
+                            <span className="font-medium">
+                              {incomingVaultCount} incoming snapshot{incomingVaultCount === 1 ? '' : 's'}
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                        {staleRulesCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              openAccountsTab('rules');
+                            }}
+                            className="w-full p-2 rounded-[7px] bg-app-hover text-left flex items-center justify-between gap-2 text-app-text"
+                          >
+                            <span>{staleRulesCount} missing folder rule path(s)</span>
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => openDiagnoseModal(activeRepoPath)}
-                title="Diagnose & Fix Git Error"
-                className="btn-ghost px-2.5 py-1 hidden lg:inline-flex text-xs"
-              >
-                <Wrench className="w-3.5 h-3.5 text-app-accent" /> Diagnose
-              </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}
@@ -1556,7 +1807,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onOpenCloneModal={() => setCloneModalOpen(true)}
                   onOpenDiagnose={(rp) => openDiagnoseModal(rp)}
                   onOpenSettingsFolders={() => openSystemTab('general', true)}
-                  onOpenDeviceShelf={() => setPage('devices')}
+                  onOpenDeviceShelf={() => openDevicesTab('shelf')}
                   onOpenProjects={() => setPage('projects')}
                   onRefreshAll={async () => {
                     await refreshAll();
@@ -1573,10 +1824,13 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   projectGroups={projectGroups}
                   activeRepoPath={activeRepoPath}
                   scanning={scanning}
+                  filterMode={projectsFilter}
+                  onFilterModeChange={setProjectsFilter}
                   onTogglePin={togglePinRepo}
                   onUpdateProjectGroups={setProjectGroups}
                   onRelinkRepoPath={relinkRepoPath}
                   onInspectRepo={async (p) => {
+                    setWorkspaceSub('changes');
                     await inspectRepo(p, true);
                   }}
                   onScanRepos={scanRepos}
@@ -1587,6 +1841,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               {page === 'workspace' && (
                 <WorkspaceView
                   repoPath={activeRepoPath}
+                  subTab={workspaceSub}
+                  onSubTabChange={setWorkspaceSub}
                   stats={stats}
                   accounts={accounts}
                   rules={rules}
@@ -1623,6 +1879,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   sshKeys={sshKeys}
                   rules={rules}
                   patterns={patterns}
+                  repos={repos}
                   hasActiveRepo={Boolean(activeRepoPath)}
                   activeRepoPath={activeRepoPath}
                   subTab={accountsSub}
@@ -1638,6 +1895,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 <DevicesSyncView
                   activeRepoPath={activeRepoPath}
                   seedRepos={repos}
+                  subTab={devicesSub}
+                  onSubTabChange={setDevicesSub}
                   onImportedRepo={async (repoDir) => {
                     await scanRepos();
                     await inspectRepo(repoDir, true);
@@ -1680,7 +1939,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             audits={audits}
           />
 
-          {/* Bottom Status Strip (Design Spec downloadll.svg) */}
+          {/* Bottom Status Strip (Design Spec downloadll & download (17)) */}
           <footer className="h-7 px-4 bg-app-chrome border-t border-app-border flex items-center justify-between gap-2 text-[11px] text-app-dim select-none shrink-0">
             <div className="flex items-center gap-3 min-w-0 truncate">
               <span className="inline-flex items-center gap-1.5 text-app-muted shrink-0">
@@ -1688,35 +1947,30 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 Local-first mode
               </span>
               <span className="hidden sm:inline">· This device</span>
-              <button
-                type="button"
-                onClick={() => openSystemTab('health')}
-                className="hidden md:inline hover:text-app-text transition-colors"
-              >
-                · {credActive ? 'Per-repo push auth active' : 'OS credential fallback'}
-              </button>
               {allWarnCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => setPage('projects')}
+                  onClick={() => {
+                    setProjectsFilter('attention');
+                    setPage('projects');
+                  }}
                   className="text-app-warn font-medium hover:underline"
                 >
                   · {allWarnCount} pending check{allWarnCount > 1 ? 's' : ''}
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="flex items-center gap-0.5 pr-2 border-r border-app-border">
-                <button type="button" aria-label="Zoom out" onClick={zoomOut} className="px-1 hover:text-app-text">
-                  -
-                </button>
-                <button type="button" onClick={zoomReset} className="px-1 font-mono hover:text-app-text">
+            <div className="flex items-center gap-3 shrink-0">
+              {zoomPercent !== 100 && (
+                <button
+                  type="button"
+                  onClick={zoomReset}
+                  className="font-mono hover:text-app-text"
+                  title="Reset zoom to 100%"
+                >
                   {zoomPercent}%
                 </button>
-                <button type="button" aria-label="Zoom in" onClick={zoomIn} className="px-1 hover:text-app-text">
-                  +
-                </button>
-              </div>
+              )}
               <button
                 type="button"
                 onClick={() => setDrawerOpen((v) => !v)}
@@ -1725,7 +1979,20 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 <Terminal className="w-3 h-3" />
                 Activity ({logs.length})
               </button>
-              <span className="hidden sm:inline">· GitMultiverse · Desktop</span>
+              <span className="hidden sm:inline text-app-muted">
+                · GitMultiverse ·{' '}
+                {page === 'overview'
+                  ? 'Overview'
+                  : page === 'projects'
+                  ? 'Projects'
+                  : page === 'workspace'
+                  ? workspaceSubLabels[workspaceSub]
+                  : page === 'accounts'
+                  ? accountsSubLabels[accountsSub]
+                  : page === 'devices'
+                  ? devicesSubLabels[devicesSub]
+                  : systemSubLabels[systemSub]}
+              </span>
             </div>
           </footer>
         </div>

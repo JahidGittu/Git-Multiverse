@@ -498,7 +498,7 @@ export interface WorkbenchUIState {
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth';
   reposSub: 'clone' | 'rules';
-  systemSub: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help';
+  systemSub: 'overview' | 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help';
   scanRoots?: string[];
   pinnedRepos?: string[];
   projectGroups?: ProjectGroup[];

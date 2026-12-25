@@ -964,7 +964,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '2.6.2',
+        appVersion: '3.0.0',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
         databasePath: 'C:\\Users\\dev\\.config\\gitmultiverse\\gitmultiverse.db',
@@ -1090,7 +1090,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         summaryText:
           '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 2.6.1 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '2.6.2',
+        appVersion: '3.0.0',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1228,7 +1228,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } satisfies RuleSimulationReport as T;
     case 'GetRepoRemotes':
       return [
-        { name: 'origin', fetchUrl: 'https://github.com/alex-dev/git-multiverse.git', pushUrl: 'https://github.com/alex-dev/git-multiverse.git', protocol: 'https' },
+        { name: 'origin', fetchUrl: 'git@github.com-personal:alex-dev/Git-Multiverse.git', pushUrl: 'git@github.com-personal:alex-dev/Git-Multiverse.git', protocol: 'ssh' },
       ] satisfies RepoRemoteInfo[] as T;
     case 'ListCommitGraph':
       return [

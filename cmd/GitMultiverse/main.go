@@ -180,10 +180,11 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 		minWidth, minHeight = 460, 380
 		maxWidth, maxHeight = 620, 560
 		savedUI := LoadWorkbenchUIState()
-		if savedUI.Theme == "light" {
+		switch savedUI.Theme {
+		case "light":
 			bgColor = &options.RGBA{R: 245, G: 247, B: 250, A: 1}
 			winTheme = windows.Light
-		} else if savedUI.Theme == "system" {
+		case "system":
 			winTheme = windows.SystemDefault
 		}
 	default:
@@ -193,10 +194,11 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 		if savedUI.Maximized {
 			windowState = options.Maximised
 		}
-		if savedUI.Theme == "light" {
+		switch savedUI.Theme {
+		case "light":
 			bgColor = &options.RGBA{R: 245, G: 247, B: 250, A: 1}
 			winTheme = windows.Light
-		} else if savedUI.Theme == "system" {
+		case "system":
 			winTheme = windows.SystemDefault
 		}
 	}

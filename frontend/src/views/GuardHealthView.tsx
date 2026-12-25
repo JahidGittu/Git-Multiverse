@@ -31,16 +31,20 @@ import {
 import type { ConfigPreviewResult, DiagnosticResult, HookStatusResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
+export type GuardHealthMode = 'full' | 'security' | 'diagnostics' | 'backup';
+
 interface GuardHealthViewProps {
   activeRepoPath: string;
   onRefresh: () => Promise<void>;
   embedded?: boolean;
+  mode?: GuardHealthMode;
 }
 
 export default function GuardHealthView({
   activeRepoPath,
   onRefresh,
   embedded = false,
+  mode = 'full',
 }: GuardHealthViewProps) {
   const { toast } = useToast();
   const [diags, setDiags] = useState<DiagnosticResult[]>([]);
@@ -199,6 +203,7 @@ export default function GuardHealthView({
       )}
 
       {/* Global Email Guard */}
+      {(mode === 'full' || mode === 'security') && (
       <div className="surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -223,8 +228,10 @@ export default function GuardHealthView({
           {hookStatus?.globalInstalled ? 'Turn Off' : 'Turn On'}
         </button>
       </div>
+      )}
 
       {/* Unified System Health Check (gitm doctor) */}
+      {(mode === 'full' || mode === 'diagnostics') && (
       <div className="surface overflow-hidden">
         <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
@@ -325,8 +332,11 @@ export default function GuardHealthView({
           )}
         </div>
       </div>
+      )}
 
       {/* Encrypted Vault Backup & PC Migration */}
+      {(mode === 'full' || mode === 'backup') && (
+      <>
       <div className="surface p-5 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
@@ -420,6 +430,8 @@ export default function GuardHealthView({
           <Trash2 className="w-3.5 h-3.5" /> Clear App Data
         </button>
       </div>
+      </>
+      )}
 
       {/* Unlock Backup File Modal (Opened AFTER selecting file!) */}
       <Modal

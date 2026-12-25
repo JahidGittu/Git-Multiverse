@@ -42,6 +42,8 @@ interface ProjectsViewProps {
   projectGroups: ProjectGroup[];
   activeRepoPath: string;
   scanning: boolean;
+  filterMode?: ProjectFilterMode;
+  onFilterModeChange?: (mode: ProjectFilterMode) => void;
   onTogglePin: (repoPath: string) => void;
   onUpdateProjectGroups: (next: ProjectGroup[]) => void;
   onRelinkRepoPath?: (oldPath: string, newPath: string) => void;
@@ -50,7 +52,7 @@ interface ProjectsViewProps {
   onOpenCloneModal: () => void;
 }
 
-type ProjectFilterMode = 'all' | 'pinned' | 'protected' | 'attention' | 'external';
+export type ProjectFilterMode = 'all' | 'pinned' | 'protected' | 'attention' | 'external';
 
 export default function ProjectsView({
   repos = [],
@@ -59,6 +61,8 @@ export default function ProjectsView({
   projectGroups = [],
   activeRepoPath,
   scanning,
+  filterMode: controlledFilter,
+  onFilterModeChange,
   onTogglePin,
   onUpdateProjectGroups,
   onRelinkRepoPath,
@@ -67,7 +71,13 @@ export default function ProjectsView({
   onOpenCloneModal,
 }: ProjectsViewProps) {
   const { toast } = useToast();
-  const [filterMode, setFilterMode] = useState<ProjectFilterMode>('all');
+  const [internalFilter, setInternalFilter] = useState<ProjectFilterMode>('all');
+  const filterMode = controlledFilter ?? internalFilter;
+  const setFilterMode = (mode: ProjectFilterMode) => {
+    setInternalFilter(mode);
+    onFilterModeChange?.(mode);
+  };
+  const [viewLayout, setViewLayout] = useState<'table' | 'cards'>('table');
   const [acctFilter, setAcctFilter] = useState<string>('all');
   const [activeGroupId, setActiveGroupId] = useState<string>('');
   const [search, setSearch] = useState('');
@@ -246,9 +256,10 @@ export default function ProjectsView({
       {/* Header (Design Spec download (1).svg) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-[22px] font-bold tracking-tight text-app-text">Projects</h1>
+          <h1 className="text-[24px] font-bold tracking-tight text-app-text">Projects</h1>
           <p className="text-xs text-app-muted mt-0.5">
-            Manage your local repositories, pinned projects, and grouped development workspaces.
+            {repos.length} repositories tracked locally · {pinnedList.length} pinned ·{' '}
+            {repos.filter((r) => !r.hasIssue).length} protected
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -375,8 +386,8 @@ export default function ProjectsView({
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-bold uppercase tracking-wider text-app-dim">Pinned projects ({pinnedList.length})</h2>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {pinnedList.slice(0, 6).map((r) => {
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {pinnedList.slice(0, 4).map((r) => {
               const base = r.path.split(/[\\/]/).pop() || r.path;
               return (
                 <div
@@ -486,6 +497,22 @@ export default function ProjectsView({
             <option value="edits">Sort: Active edits</option>
             <option value="name">Sort: Name</option>
           </select>
+          <div className="inline-flex p-0.5 rounded-[7px] bg-app-input border border-app-border text-[11px]">
+            <button
+              type="button"
+              onClick={() => setViewLayout('cards')}
+              className={`px-2 py-0.5 rounded-[5px] font-medium ${viewLayout === 'cards' ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted'}`}
+            >
+              Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewLayout('table')}
+              className={`px-2 py-0.5 rounded-[5px] font-medium ${viewLayout === 'table' ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted'}`}
+            >
+              Table
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => onScanRepos()}
@@ -497,7 +524,7 @@ export default function ProjectsView({
         </div>
       </div>
 
-      {/* Repository Table / Empty & Zero-Result States (Design Spec ...179.svg & ...493.svg) */}
+      {/* Repository Table / Cards / Empty & Zero-Result States */}
       {repos.length === 0 ? (
         <div className="surface p-12 text-center space-y-3">
           <FolderPlus className="w-9 h-9 text-app-accent mx-auto opacity-80" />
@@ -530,6 +557,53 @@ export default function ProjectsView({
           >
             Clear all filters
           </button>
+        </div>
+      ) : viewLayout === 'cards' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {filteredRepos.map((r) => {
+            const name = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+            const isPinned = pinnedSet.has(normKey(r.path));
+            return (
+              <div key={r.path} className="surface p-4 space-y-3 hover:border-app-accent/50 transition-colors">
+                <div className="flex items-start justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void onInspectRepo(r.path)}
+                    className="flex items-center gap-2.5 min-w-0 text-left"
+                  >
+                    <div className={`w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0 ${r.hasIssue ? 'well-warn' : 'well-indigo'}`}>
+                      <FolderGit2 className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-app-text truncate">{name}</div>
+                      <div className="text-[11px] text-app-muted truncate">
+                        {r.accountName || r.expectedAccount || 'Local'} {r.branch ? `· ${r.branch}` : ''}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(r.path)}
+                    className={`btn-ghost p-1 ${isPinned ? 'text-app-accent' : 'text-app-dim'}`}
+                    title={isPinned ? 'Unpin' : 'Pin'}
+                  >
+                    <Bookmark className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                  </button>
+                </div>
+                <div className="text-[11px] font-mono text-app-dim truncate">{r.path}</div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-app-border/60">
+                  <StatusPill tone={r.hasIssue ? 'warn' : 'ok'} label={r.hasIssue ? r.issueTag || 'Attention' : 'Protected'} />
+                  <button
+                    type="button"
+                    onClick={() => void onInspectRepo(r.path)}
+                    className="text-xs font-semibold text-app-accent-soft hover:underline"
+                  >
+                    Open →
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="surface overflow-x-auto">

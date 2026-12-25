@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Archive,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -15,10 +16,13 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Shield,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
@@ -40,8 +44,19 @@ import {
   setScanRoots,
   setSessionLockPasscode,
 } from '../api';
-import type { InstallProgress, SupportBundleResult, SystemInfo, UpdateCheckResult } from '../api/types';
+import type { DashboardStats, InstallProgress, SupportBundleResult, SystemInfo, UpdateCheckResult } from '../api/types';
 import { useToast } from '../components/Toast';
+
+export type SystemSubTab =
+  | 'overview'
+  | 'general'
+  | 'appearance'
+  | 'security'
+  | 'cli'
+  | 'health'
+  | 'backup'
+  | 'privacy'
+  | 'help';
 
 interface SystemViewProps {
   theme: 'dark' | 'light' | 'system';
@@ -55,8 +70,8 @@ interface SystemViewProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
-  subTab?: string;
-  onSubTabChange?: (tab: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help') => void;
+  subTab?: SystemSubTab;
+  onSubTabChange?: (tab: SystemSubTab) => void;
   focusRootsSection?: boolean;
   onClearFocusRoots?: () => void;
   onRefresh: () => Promise<void>;
@@ -96,8 +111,8 @@ export default function SystemView({
   onZoomIn,
   onZoomOut,
   onZoomReset,
-  subTab: controlledSub,
-  onSubTabChange: _onSubTabChange,
+  subTab: controlledSub = 'overview',
+  onSubTabChange,
   focusRootsSection = false,
   onClearFocusRoots,
   onRefresh,
@@ -106,7 +121,15 @@ export default function SystemView({
   cliAvailable,
 }: SystemViewProps) {
   const { toast } = useToast();
+  const [internalSub, setInternalSub] = useState<SystemSubTab>('overview');
+  const activeSub: SystemSubTab = controlledSub || internalSub;
+  const goSub = (next: SystemSubTab) => {
+    setInternalSub(next);
+    onSubTabChange?.(next);
+  };
+
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [dashStats, setDashStats] = useState<DashboardStats | null>(null);
   const [cliInPath, setCliInPath] = useState<boolean | null>(cliAvailable ?? null);
   const [installProg, setInstallProg] = useState<InstallProgress | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -124,10 +147,6 @@ export default function SystemView({
   const [newLockPass, setNewLockPass] = useState('');
   const [clearLockPass, setClearLockPass] = useState('');
   const [lockBusy, setLockBusy] = useState(false);
-  const pollTimerRef = useRef<number | null>(null);
-  const rootsRef = useRef<HTMLDivElement>(null);
-  const cliRef = useRef<HTMLDivElement>(null);
-  const healthRef = useRef<HTMLDivElement>(null);
 
   const loadInfo = async () => {
     try {
@@ -138,6 +157,7 @@ export default function SystemView({
         getSessionLockEnabled().catch(() => false),
       ]);
       setSysInfo(info);
+      setDashStats(stats);
       setScanRootsList(Array.isArray(roots) ? roots : []);
       if (stats) setCliInPath(Boolean(stats.cliAvailable));
       setLockEnabled(Boolean(locked));
@@ -153,43 +173,29 @@ export default function SystemView({
   }, [cliAvailable]);
 
   useEffect(() => {
-    loadInfo();
-    return () => {
-      if (pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
-      }
-    };
+    void loadInfo();
   }, []);
 
   useEffect(() => {
     if (focusRootsSection) {
-      rootsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      goSub('general');
       onClearFocusRoots?.();
-    } else if (controlledSub === 'cli') {
-      cliRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (controlledSub === 'health' || controlledSub === 'backup') {
-      healthRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, [focusRootsSection, controlledSub, onClearFocusRoots]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRootsSection]);
 
   const handleInstallCLI = async () => {
     if (installing) return;
     setInstalling(true);
     try {
       await runInstallation('');
-      if (pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
-      }
-      pollTimerRef.current = window.setInterval(async () => {
+      const timer = window.setInterval(async () => {
         try {
           const p = await getInstallProgress();
           if (p) {
             setInstallProg(p);
             if (p.done || p.error) {
-              if (pollTimerRef.current !== null) {
-                window.clearInterval(pollTimerRef.current);
-                pollTimerRef.current = null;
-              }
+              window.clearInterval(timer);
               setInstalling(false);
               if (p.error) toast(p.error, 'error');
               else toast('CLI installed to PATH cleanly', 'success');
@@ -198,10 +204,7 @@ export default function SystemView({
             }
           }
         } catch (err) {
-          if (pollTimerRef.current !== null) {
-            window.clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
-          }
+          window.clearInterval(timer);
           setInstalling(false);
           toast(String(err), 'error');
         }
@@ -233,249 +236,232 @@ export default function SystemView({
   };
 
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-app-border">
-        <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">Settings &amp; Health</h1>
-          <p className="text-xs text-app-muted mt-0.5">
-            Theme, zoom, watched folders, CLI setup, diagnostics, encrypted backup, and uninstall.
-          </p>
-        </div>
-        <button type="button" onClick={loadInfo} className="btn-secondary shrink-0">
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh Info
-        </button>
-      </div>
-
-      {/* Appearance (Design Spec ...518.svg: Dark / Light / System + Density + Code Font) */}
-      <div className="space-y-4">
-        <div className="surface p-5 space-y-5">
-          <div>
-            <div className="text-sm font-bold text-app-text">Appearance</div>
-            <p className="text-xs text-app-muted mt-0.5">Personalize the workspace without changing its information hierarchy.</p>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {(
-              [
-                ['light', 'Light (Signature Hybrid)', 'Dark navy sidebar + clean canvas', Sun],
-                ['dark', 'Dark (Midnight Indigo)', 'Full midnight developer workspace', Moon],
-                ['system', 'System', 'Follow OS preference', Monitor],
-              ] as const
-            ).map(([mode, title, sub, Icon]) => {
-              const active = theme === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onThemeChange(mode)}
-                  className={`p-3.5 rounded-[10px] border text-left transition-colors ${
-                    active
-                      ? 'bg-app-selected/50 border-app-accent ring-1 ring-app-accent'
-                      : 'bg-app-input border-app-border hover:border-app-border-strong'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-app-text">
-                      <Icon className="w-4 h-4 text-app-accent" />
-                      {title}
-                    </span>
-                    {active && <span className="pill-accent">Selected</span>}
-                  </div>
-                  <div className="text-[11px] text-app-muted mt-1">{sub}</div>
-                </button>
-              );
-            })}
+    <div className="p-6 max-w-[1320px] mx-auto space-y-5">
+      {/* SUB-VIEW: OVERVIEW HUB (Design Spec download (20).svg) */}
+      {activeSub === 'overview' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Settings &amp; Health</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Manage application preferences, security guards, backups and system diagnostics.
+              </p>
+            </div>
+            <button type="button" onClick={loadInfo} className="btn-secondary shrink-0">
+              <RefreshCw className="w-3.5 h-3.5" /> Check environment
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-app-border">
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-app-text">Interface Density</div>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-[8px] bg-app-input border border-app-border text-xs">
-                {(['comfortable', 'compact'] as const).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => onDensityChange?.(d)}
-                    className={`py-1 px-2 rounded font-medium capitalize transition-colors ${
-                      density === d ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted hover:text-app-text'
-                    }`}
-                  >
-                    {d}
-                  </button>
-                ))}
+          <div className="surface p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-[9px] well-indigo flex items-center justify-center shrink-0">
+                <Monitor className="w-5 h-5" />
               </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-app-text">Code Font Size</div>
-              <div className="flex items-center gap-2">
-                {[12, 13, 14, 15].map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => onCodeFontSizeChange?.(sz)}
-                    className={`px-2.5 py-1.5 rounded-[7px] border font-mono text-xs transition-colors ${
-                      codeFontSize === sz
-                        ? 'bg-app-selected border-app-accent text-app-selected-text font-semibold'
-                        : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
-                    }`}
-                  >
-                    {sz}px
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-app-text">Window &amp; UI Zoom</div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={onZoomOut} className="btn-secondary py-1 min-h-[30px]">-</button>
-                <span className="px-2.5 py-1 rounded bg-app-input border border-app-border font-mono text-xs text-app-text">
-                  {Math.round(zoomLevel * 100)}%
-                </span>
-                <button type="button" onClick={onZoomIn} className="btn-secondary py-1 min-h-[30px]">+</button>
-                <button type="button" onClick={onZoomReset} className="btn-ghost py-1 min-h-[30px]">Reset</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Session App Lock & Privacy (Design Specs ...519.svg, ...521.svg, ...523.svg) */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="surface p-5 space-y-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-bold text-app-text flex items-center gap-2">
-                <Lock className="w-4 h-4 text-app-accent" />
-                Session App Lock
-              </div>
-              <StatusPill tone={lockEnabled ? 'ok' : 'muted'} withIcon={false} label={lockEnabled ? 'Passcode Active' : 'Off'} />
-            </div>
-            <p className="text-app-muted">
-              Protects this desktop UI session only with a salted SHA-256 passcode. OS filesystem &amp; device security remain OS responsibilities.
-            </p>
-            {!lockEnabled ? (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (newLockPass.trim().length < 4 || lockBusy) return;
-                  setLockBusy(true);
-                  try {
-                    await setSessionLockPasscode(newLockPass);
-                    setNewLockPass('');
-                    setLockEnabled(true);
-                    toast('Session lock enabled', 'success');
-                  } catch (err) {
-                    toast(String(err), 'error');
-                  } finally {
-                    setLockBusy(false);
-                  }
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  id="session-lock-new-pass"
-                  name="newSessionPasscode"
-                  autoComplete="new-password"
-                  type="password"
-                  value={newLockPass}
-                  onChange={(e) => setNewLockPass(e.target.value)}
-                  placeholder="Set passcode (4+ chars)..."
-                  className="input flex-1"
-                />
-                <button
-                  type="submit"
-                  disabled={newLockPass.trim().length < 4 || lockBusy}
-                  className="btn-primary shrink-0"
-                >
-                  Enable Lock
-                </button>
-              </form>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex gap-2 flex-wrap">
-                  {onLockNow && (
-                    <button type="button" onClick={onLockNow} className="btn-primary py-1">
-                      <Lock className="w-3.5 h-3.5" /> Lock Screen Now
-                    </button>
-                  )}
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-app-text truncate">
+                  This device · GitMultiverse Desktop
                 </div>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!clearLockPass || lockBusy) return;
-                    setLockBusy(true);
-                    try {
-                      await clearSessionLockPasscode(clearLockPass);
-                      setClearLockPass('');
-                      setLockEnabled(false);
-                      toast('Session lock disabled', 'info');
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    } finally {
-                      setLockBusy(false);
-                    }
-                  }}
-                  className="flex gap-2 pt-1"
-                >
-                  <input
-                    id="session-lock-clear-pass"
-                    name="currentSessionPasscode"
-                    autoComplete="current-password"
-                    type="password"
-                    value={clearLockPass}
-                    onChange={(e) => setClearLockPass(e.target.value)}
-                    placeholder="Current passcode to remove..."
-                    className="input flex-1"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!clearLockPass || lockBusy}
-                    className="btn-secondary shrink-0"
-                  >
-                    Remove Lock
-                  </button>
-                </form>
+                <div className="text-xs text-app-muted truncate">
+                  v{sysInfo?.appVersion || '3.0.0'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                </div>
               </div>
-            )}
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusPill tone="ok" label="Local-first" />
+              <StatusPill tone={cliInPath ? 'ok' : 'warn'} label={cliInPath ? 'CLI Ready' : 'CLI Pending'} />
+            </div>
           </div>
 
-          <div className="surface p-5 space-y-2.5 text-xs">
-            <div className="font-bold text-app-text flex items-center gap-2">
-              <Shield className="w-4 h-4 text-app-ok" />
-              Privacy &amp; Installed Build
+          {/* Configuration 3x1 Cards */}
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-app-dim">Configuration</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <button
+                type="button"
+                onClick={() => goSub('general')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">General</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Watched folders, scan roots &amp; app updates</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goSub('appearance')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-slate flex items-center justify-center shrink-0">
+                    <Sun className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">Appearance</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Light/Dark theme, density, code size &amp; zoom</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goSub('security')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-ok flex items-center justify-center shrink-0">
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">Security &amp; Guards</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Email guard, Session App Lock &amp; privacy</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
             </div>
-            <p className="text-app-muted">
-              Local-first by default: credentials, identity rules, and <code className="font-mono">.env.gitm</code> vaults remain strictly on this machine unless explicitly pushed or synced.
-            </p>
-            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
-              <div className="p-2 rounded bg-app-input border border-app-border">
-                <div className="text-app-dim">Application Version</div>
-                <div className="font-mono font-semibold text-app-text">{sysInfo?.appVersion || 'v3.0.0'}</div>
-              </div>
-              <div className="p-2 rounded bg-app-input border border-app-border">
-                <div className="text-app-dim">License &amp; Source</div>
-                <div className="font-mono font-semibold text-app-text">MIT · JahidGittu</div>
-              </div>
+          </section>
+
+          {/* System Health 3x1 Cards */}
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-app-dim">System health</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <button
+                type="button"
+                onClick={() => goSub('cli')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                    <Wrench className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">Diagnostics</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Health doctor, CLI PATH setup &amp; debug report</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goSub('backup')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-ok flex items-center justify-center shrink-0">
+                    <Archive className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">Backup &amp; Restore</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Encrypted <code className="font-mono">.gmv2</code> vault archives &amp; PC migration</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goSub('health')}
+                className="surface p-4 text-left flex items-start justify-between gap-3 hover:border-app-accent/50 transition-colors group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-[8px] well-warn flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-app-text">Rescue Center</div>
+                    <div className="text-[11px] text-app-muted mt-0.5">Inspect system recovery &amp; repair options</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-app-dim group-hover:text-app-accent shrink-0 mt-1" />
+              </button>
             </div>
-          </div>
+          </section>
+
+          {/* Installed Components Table (download (20).svg) */}
+          <section className="surface overflow-hidden">
+            <div className="px-5 py-4 border-b border-app-border flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-app-text">Installed components</h2>
+                <p className="text-[11px] text-app-muted">Runtime services verified directly on this device.</p>
+              </div>
+              <button type="button" onClick={() => goSub('cli')} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                Open diagnostics →
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                    <th className="py-2.5 px-5">Component</th>
+                    <th className="py-2.5 px-3">Detail</th>
+                    <th className="py-2.5 px-5 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-app-border">
+                  <tr>
+                    <td className="py-3 px-5 font-semibold text-app-text">Git CLI</td>
+                    <td className="py-3 px-3 font-mono text-app-muted">{dashStats?.gitVersion || 'Detecting...'}</td>
+                    <td className="py-3 px-5 text-right">
+                      <StatusPill tone={dashStats?.gitVersion ? 'ok' : 'warn'} label={dashStats?.gitVersion ? 'Ready' : 'Not detected'} />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-semibold text-app-text"><code className="font-mono">gitm</code> Command</td>
+                    <td className="py-3 px-3 font-mono text-app-muted">{sysInfo?.configPath || 'Local user config'}</td>
+                    <td className="py-3 px-5 text-right">
+                      <StatusPill tone={cliInPath ? 'ok' : 'warn'} label={cliInPath ? 'In PATH' : 'Not in PATH'} />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-semibold text-app-text">Credential Isolation</td>
+                    <td className="py-3 px-3 text-app-muted">Prevents OS cache account collisions on push</td>
+                    <td className="py-3 px-5 text-right">
+                      <StatusPill tone={dashStats?.credentialHelperActive ? 'ok' : 'muted'} label={dashStats?.credentialHelperActive ? 'Active' : 'Inactive'} />
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-semibold text-app-text">Session App Lock</td>
+                    <td className="py-3 px-3 text-app-muted">Salted UI lock screen protection</td>
+                    <td className="py-3 px-5 text-right">
+                      <StatusPill tone={lockEnabled ? 'ok' : 'muted'} withIcon={false} label={lockEnabled ? 'Enabled' : 'Off'} />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
+      )}
 
-          {/* Canonical Watched Folders */}
-          <div ref={rootsRef} className="surface p-5 space-y-3">
+      {/* SUB-VIEW: GENERAL */}
+      {activeSub === 'general' && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">General</h1>
+            <p className="text-xs text-app-muted mt-0.5">Configure watched developer folders and check application releases.</p>
+          </div>
+
+          <div className="surface p-5 space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <div className="text-xs font-semibold text-app-text flex items-center gap-2">
-                  <FolderPlus className="w-4 h-4 text-app-accent-soft" />
+                <div className="text-sm font-bold text-app-text flex items-center gap-2">
+                  <FolderPlus className="w-4 h-4 text-app-accent" />
                   Watched Folders
                 </div>
                 <p className="text-xs text-app-muted mt-0.5">
-                  Workspace folders scanned for Git projects. Defaults to your developer folders (<code className="font-mono">Projects</code>, <code className="font-mono">Desktop</code>, <code className="font-mono">Documents</code>).
+                  Folders scanned automatically for Git projects. Defaults to Projects, Desktop, and Documents.
                 </p>
               </div>
-              <StatusPill
-                tone="muted"
-                withIcon={false}
-                label={rootsLoaded ? `${scanRootsList.length} Active Root(s)` : 'Loading roots...'}
-              />
+              <StatusPill tone="muted" withIcon={false} label={rootsLoaded ? `${scanRootsList.length} Root(s)` : 'Loading...'} />
             </div>
 
             <div className="flex gap-2">
@@ -492,10 +478,9 @@ export default function SystemView({
                   const d = await selectDirectory('Add Watched Folder or Drive');
                   if (d) await addRootImmediate(d);
                 }}
-                className="btn-secondary px-2.5 shrink-0"
+                className="btn-secondary shrink-0"
               >
-                <FolderOpen className="w-3.5 h-3.5" />
-                Browse &amp; Add
+                <FolderOpen className="w-3.5 h-3.5" /> Browse
               </button>
               <button
                 type="button"
@@ -507,20 +492,15 @@ export default function SystemView({
               </button>
             </div>
 
-            <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
-              {!rootsLoaded && scanRootsList.length === 0 ? (
-                <div className="px-3 py-2.5 flex items-center gap-2 text-xs text-app-muted">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-app-accent-soft" />
-                  <span>Loading watched folders...</span>
-                </div>
-              ) : scanRootsList.length === 0 ? (
-                <div className="px-3 py-2.5 flex items-center justify-between text-xs text-app-muted">
+            <div className="divide-y divide-app-border border border-app-border rounded-[8px] bg-app-input/40">
+              {scanRootsList.length === 0 ? (
+                <div className="px-3.5 py-2.5 flex items-center justify-between text-xs text-app-muted">
                   <span className="font-mono">Developer Folders (~/Projects, ~/Desktop, ~/Documents)</span>
                   <span className="pill-muted">Default</span>
                 </div>
               ) : (
                 scanRootsList.map((r) => (
-                  <div key={r} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <div key={r} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                     <span className="font-mono text-app-text truncate">{r}</span>
                     <button
                       type="button"
@@ -541,12 +521,11 @@ export default function SystemView({
             </div>
           </div>
 
-          {/* Software Updates */}
           <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
-                <span className="text-xs font-semibold text-app-text">Software Updates</span>
+                <span className="text-sm font-bold text-app-text">Software Updates</span>
                 {updateInfo && (
                   <StatusPill
                     tone={updateInfo.updateAvailable ? 'info' : 'ok'}
@@ -565,7 +544,6 @@ export default function SystemView({
                 </div>
               )}
             </div>
-
             <div className="flex flex-wrap gap-2 shrink-0">
               <button
                 type="button"
@@ -576,9 +554,7 @@ export default function SystemView({
                     const res = await checkForUpdates();
                     setUpdateInfo(res);
                     toast(
-                      res.updateAvailable
-                        ? `Update available: v${res.latestVersion}`
-                        : `Up to date (v${res.currentVersion})`,
+                      res.updateAvailable ? `Update available: v${res.latestVersion}` : `Up to date (v${res.currentVersion})`,
                       res.updateAvailable ? 'info' : 'success'
                     );
                   } catch (err) {
@@ -603,9 +579,7 @@ export default function SystemView({
                       toast(res.message, 'success');
                     } catch (err) {
                       toast(String(err), 'error');
-                      if (updateInfo.releaseUrl) {
-                        openExternalURL(updateInfo.releaseUrl).catch(() => {});
-                      }
+                      if (updateInfo.releaseUrl) openExternalURL(updateInfo.releaseUrl).catch(() => {});
                     } finally {
                       setUpdatingSelf(false);
                     }
@@ -613,13 +587,232 @@ export default function SystemView({
                   className="btn-primary"
                 >
                   {updatingSelf && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {updatingSelf ? 'Installing...' : `Install v${updateInfo.latestVersion}`}
+                  Install v{updateInfo.latestVersion}
                 </button>
               )}
             </div>
           </div>
-        {/* CLI & PROMPT SECTION */}
-        <div ref={cliRef} className="space-y-4">
+        </div>
+      )}
+
+      {/* SUB-VIEW: APPEARANCE (Design Spec ...518.svg) */}
+      {activeSub === 'appearance' && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Appearance</h1>
+            <p className="text-xs text-app-muted mt-0.5">Personalize theme mode, density, code readability, and zoom scale.</p>
+          </div>
+          <div className="surface p-5 space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {(
+                [
+                  ['light', 'Light (Signature Hybrid)', 'Dark navy sidebar + clean canvas', Sun],
+                  ['dark', 'Dark (Midnight Indigo)', 'Full midnight developer workspace', Moon],
+                  ['system', 'System', 'Follow OS preference', Monitor],
+                ] as const
+              ).map(([mode, title, sub, Icon]) => {
+                const active = theme === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onThemeChange(mode)}
+                    className={`p-3.5 rounded-[10px] border text-left transition-colors ${
+                      active
+                        ? 'bg-app-selected/50 border-app-accent ring-1 ring-app-accent'
+                        : 'bg-app-input border-app-border hover:border-app-border-strong'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-app-text">
+                        <Icon className="w-4 h-4 text-app-accent" />
+                        {title}
+                      </span>
+                      {active && <span className="pill-accent">Selected</span>}
+                    </div>
+                    <div className="text-[11px] text-app-muted mt-1">{sub}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-app-border">
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-app-text">Interface Density</div>
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-[8px] bg-app-input border border-app-border text-xs">
+                  {(['comfortable', 'compact'] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => onDensityChange?.(d)}
+                      className={`py-1 px-2 rounded font-medium capitalize transition-colors ${
+                        density === d ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted hover:text-app-text'
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-app-text">Code Font Size</div>
+                <div className="flex items-center gap-2">
+                  {[12, 13, 14, 15].map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => onCodeFontSizeChange?.(sz)}
+                      className={`px-2.5 py-1.5 rounded-[7px] border font-mono text-xs transition-colors ${
+                        codeFontSize === sz
+                          ? 'bg-app-selected border-app-accent text-app-selected-text font-semibold'
+                          : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
+                      }`}
+                    >
+                      {sz}px
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-app-text">Window &amp; UI Zoom</div>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={onZoomOut} className="btn-secondary py-1 min-h-[30px]">-</button>
+                  <span className="px-2.5 py-1 rounded bg-app-input border border-app-border font-mono text-xs text-app-text">
+                    {Math.round(zoomLevel * 100)}%
+                  </span>
+                  <button type="button" onClick={onZoomIn} className="btn-secondary py-1 min-h-[30px]">+</button>
+                  <button type="button" onClick={onZoomReset} className="btn-ghost py-1 min-h-[30px]">Reset</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-VIEW: SECURITY & GUARDS (Design Spec ...519.svg) */}
+      {(activeSub === 'security' || activeSub === 'privacy') && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Security &amp; Guards</h1>
+            <p className="text-xs text-app-muted mt-0.5">Manage global commit protection, session lock passcode, and uninstall.</p>
+          </div>
+
+          <GuardHealthView embedded mode="security" activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="surface p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-app-text flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-app-accent" />
+                  Session App Lock
+                </div>
+                <StatusPill tone={lockEnabled ? 'ok' : 'muted'} withIcon={false} label={lockEnabled ? 'Passcode Active' : 'Off'} />
+              </div>
+              <p className="text-app-muted">
+                Protects this desktop UI session with a salted SHA-256 passcode.
+              </p>
+              {!lockEnabled ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (newLockPass.trim().length < 4 || lockBusy) return;
+                    setLockBusy(true);
+                    try {
+                      await setSessionLockPasscode(newLockPass);
+                      setNewLockPass('');
+                      setLockEnabled(true);
+                      toast('Session lock enabled', 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setLockBusy(false);
+                    }
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    id="session-lock-new-pass"
+                    type="password"
+                    value={newLockPass}
+                    onChange={(e) => setNewLockPass(e.target.value)}
+                    placeholder="Set passcode (4+ chars)..."
+                    className="input flex-1"
+                  />
+                  <button type="submit" disabled={newLockPass.trim().length < 4 || lockBusy} className="btn-primary shrink-0">
+                    Enable Lock
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-2">
+                  {onLockNow && (
+                    <button type="button" onClick={onLockNow} className="btn-primary py-1">
+                      <Lock className="w-3.5 h-3.5" /> Lock Screen Now
+                    </button>
+                  )}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!clearLockPass || lockBusy) return;
+                      setLockBusy(true);
+                      try {
+                        await clearSessionLockPasscode(clearLockPass);
+                        setClearLockPass('');
+                        setLockEnabled(false);
+                        toast('Session lock disabled', 'info');
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setLockBusy(false);
+                      }
+                    }}
+                    className="flex gap-2 pt-1"
+                  >
+                    <input
+                      id="session-lock-clear-pass"
+                      type="password"
+                      value={clearLockPass}
+                      onChange={(e) => setClearLockPass(e.target.value)}
+                      placeholder="Current passcode to remove..."
+                      className="input flex-1"
+                    />
+                    <button type="submit" disabled={!clearLockPass || lockBusy} className="btn-secondary shrink-0">
+                      Remove Lock
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+
+            <div className="surface p-5 space-y-3 text-xs">
+              <div className="font-bold text-app-text flex items-center gap-2">
+                <Shield className="w-4 h-4 text-app-ok" />
+                Privacy &amp; Installed Build
+              </div>
+              <p className="text-app-muted">
+                Local-first by default: credentials, identity rules, and <code className="font-mono">.env.gitm</code> vaults remain strictly on this machine unless explicitly pushed.
+              </p>
+              <div className="pt-1 flex justify-end">
+                <button type="button" onClick={() => setConfirmUninstallOpen(true)} className="btn-danger">
+                  <LogOut className="w-3.5 h-3.5" /> Uninstall GitMultiverse...
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-VIEW: DIAGNOSTICS & CLI SETUP */}
+      {(activeSub === 'cli' || activeSub === 'help') && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Diagnostics &amp; CLI</h1>
+            <p className="text-xs text-app-muted mt-0.5">Verify system environment checks, install <code className="font-mono">gitm</code> to PATH, and copy redacted support logs.</p>
+          </div>
+
+          <GuardHealthView embedded mode="diagnostics" activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
+
           <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -633,7 +826,7 @@ export default function SystemView({
                 />
                 {sysInfo && <span className="pill-muted">{sysInfo.os}/{sysInfo.arch}</span>}
               </div>
-              <p className="text-xs text-app-muted leading-relaxed">
+              <p className="text-xs text-app-muted">
                 Copies <code className="font-mono">gitm</code> into your app bin directory and updates user PATH so terminal commands work everywhere.
               </p>
               {installProg && (
@@ -644,19 +837,14 @@ export default function SystemView({
             </div>
             <button type="button" onClick={handleInstallCLI} disabled={installing || cliInPath === null} className="btn-primary shrink-0">
               {installing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {installing ? 'Installing...' : cliInPath === null ? 'Checking...' : cliInPath ? 'Repair CLI & Shortcuts' : 'Install CLI to PATH'}
+              {installing ? 'Installing...' : cliInPath ? 'Repair CLI & Shortcuts' : 'Install CLI to PATH'}
             </button>
           </div>
 
-          {/* Shell Prompt Snippets with Preview */}
           <div className="surface overflow-hidden divide-y divide-app-border">
-            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-app-text">Terminal Prompt Badge (Optional)</div>
-                <div className="text-xs text-app-muted">
-                  Shows <code className="font-mono text-app-ok">[work-profile]</code> inside your shell prompt (requires CLI). Add one line to your shell profile:
-                </div>
-              </div>
+            <div className="px-4 py-3">
+              <div className="text-xs font-semibold text-app-text">Terminal Prompt Badge (Optional)</div>
+              <div className="text-xs text-app-muted">Shows active Git profile inside PowerShell, Bash, or Zsh prompts.</div>
             </div>
             {SHELL_SNIPPETS.map((s) => (
               <div key={s.name} className="px-4 py-2.5 flex items-center justify-between gap-3">
@@ -671,7 +859,6 @@ export default function SystemView({
             ))}
           </div>
 
-          {/* Collapsible CLI Reference */}
           <div className="surface overflow-hidden">
             <button
               type="button"
@@ -684,7 +871,6 @@ export default function SystemView({
               </span>
               <span className="text-xs text-app-dim">Terminal quick reference</span>
             </button>
-
             {cliRefOpen && (
               <div className="divide-y divide-app-border border-t border-app-border">
                 {CLI_REFERENCE.map((item) => (
@@ -704,13 +890,7 @@ export default function SystemView({
               </div>
             )}
           </div>
-        </div>
 
-        {/* HEALTH, PRE-COMMIT BLOCKER, BACKUP & DANGER */}
-        <div ref={healthRef} className="space-y-4">
-          <GuardHealthView embedded activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
-
-          {/* Safe Debug Report */}
           <div className="surface p-5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -720,7 +900,7 @@ export default function SystemView({
                   <StatusPill tone="ok" label="Secrets Redacted" />
                 </div>
                 <p className="text-xs text-app-muted mt-0.5">
-                  Strips access tokens, private keys, and OS usernames for safe sharing in GitHub issues.
+                  Strips access tokens, private keys, and OS usernames for safe issue reports.
                 </p>
               </div>
               <button
@@ -742,7 +922,7 @@ export default function SystemView({
                 className="btn-secondary shrink-0"
               >
                 {exportingBundle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
-                {exportingBundle ? 'Generating...' : 'Copy Debug Report'}
+                Copy Debug Report
               </button>
             </div>
             {bundle && (
@@ -751,27 +931,67 @@ export default function SystemView({
               </pre>
             )}
           </div>
+        </div>
+      )}
 
-          {/* Confirmed Uninstall in Danger Section */}
-          <div className="surface p-5 border-app-err/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <div className="text-xs font-semibold text-app-text">Uninstall GitMultiverse</div>
-              <p className="text-xs text-app-muted">
-                {sysInfo
-                  ? `Closes GitMultiverse and opens the Uninstaller (Config: ${sysInfo.configPath}).`
-                  : 'Closes GitMultiverse and opens the step-by-step Uninstaller.'}
+      {/* SUB-VIEW: BACKUP & RESTORE (Design Spec download (19).svg) */}
+      {activeSub === 'backup' && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Backup &amp; Restore</h1>
+            <p className="text-xs text-app-muted mt-0.5">
+              Create encrypted recovery archives and restore profiles, SSH keys, and folder rules safely across machines.
+            </p>
+          </div>
+
+          <div className="surface p-4 flex items-center justify-between gap-3 border-app-ok/35 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-[8px] well-ok flex items-center justify-center shrink-0">
+                <Archive className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-app-text">Protect your local configuration and credentials</div>
+                <div className="text-app-muted">Encrypted <code className="font-mono">.gmv2</code> archives include AES-256-GCM encrypted PATs &amp; portable <code className="font-mono">~/</code> rules.</div>
+              </div>
+            </div>
+          </div>
+
+          <GuardHealthView embedded mode="backup" activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
+        </div>
+      )}
+
+      {/* SUB-VIEW: RECOVERY / RESCUE CENTER (Design Spec download (70).svg) */}
+      {activeSub === 'health' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">Rescue Center</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Inspect environment diagnostics, repair broken Git configs, and recover safely without overwriting work.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setConfirmUninstallOpen(true)}
-              className="btn-danger shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Uninstall GitMultiverse...
+            <button type="button" onClick={() => goSub('backup')} className="btn-secondary shrink-0">
+              <Archive className="w-3.5 h-3.5" /> Vault Backup &amp; Restore
             </button>
           </div>
+
+          <div className="surface p-4 flex items-center justify-between gap-3 border-app-accent/35 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                <RotateCcw className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-app-text">Recover work without overwriting your current project</div>
+                <div className="text-app-muted">Inspect candidates and run auto-fix checks before making any repository changes.</div>
+              </div>
+            </div>
+            <span className="text-xs font-medium text-app-accent-soft hidden sm:inline">Safe diagnostics &amp; repair</span>
+          </div>
+
+          <GuardHealthView embedded mode="diagnostics" activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
+          <GuardHealthView embedded mode="backup" activeRepoPath={activeRepoPath} onRefresh={onRefresh} />
         </div>
-      </div>
+      )}
 
       <ConfirmModal
         open={confirmUninstallOpen}

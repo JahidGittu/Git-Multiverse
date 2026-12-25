@@ -151,6 +151,62 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
 
   return (
     <div className="space-y-4">
+      {/* Environment Profiles Overview Strip (Design Spec download (85).svg) */}
+      <div className="surface p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h2 className="text-sm font-bold text-app-text">Environment profiles</h2>
+            <p className="text-xs text-app-muted mt-0.5">
+              {repoPath.split(/[\\/]/).pop() || 'Repository'} · Separate configuration sets for different environments
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setNewProfName('.env.staging');
+              setNewProfInitKey('');
+              setNewProfInitVal('');
+              setNewProfOpen(true);
+            }}
+            className="btn-primary"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add profile
+          </button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          {files.slice(0, 6).map((f) => {
+            const lower = f.name.toLowerCase();
+            const isProd = lower.includes('prod');
+            const isStg = lower.includes('stag');
+            const badgeChar = isProd ? 'P' : isStg ? 'S' : lower.includes('local') ? 'L' : 'D';
+            const badgeTone = isProd ? 'bg-app-err/15 text-app-err' : isStg ? 'well-warn' : 'well-indigo';
+            return (
+              <div
+                key={`prof-${f.name}`}
+                className="p-3 rounded-[9px] bg-app-input border border-app-border flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`w-8 h-8 rounded-[8px] font-bold text-xs flex items-center justify-center shrink-0 ${badgeTone}`}>
+                    {badgeChar}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-app-text truncate font-mono">{f.name}</div>
+                    <div className="text-[11px] text-app-muted">
+                      {f.varCount} {f.varCount === 1 ? 'variable' : 'variables'}
+                    </div>
+                  </div>
+                </div>
+                <StatusPill
+                  tone={f.kind === 'vault' || f.kind === 'sealed' ? 'ok' : f.kind === 'plaintext' ? 'warn' : 'muted'}
+                  withIcon={false}
+                  label={f.kind === 'vault' ? 'Encrypted' : f.kind === 'sealed' ? 'Sealed' : f.kind === 'plaintext' ? 'Local' : 'Template'}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="surface p-4 space-y-3">
         <div className="space-y-1">
           <div className="text-xs font-semibold text-app-text flex items-center gap-2 flex-wrap">

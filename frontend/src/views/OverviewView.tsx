@@ -355,23 +355,33 @@ export default function OverviewView({
 
       {/* Row 2: Left Your Projects (7/12) + Right System Health (5/12) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Your projects card */}
+        {/* Your projects card (Serene Density Matching downloadll.svg) */}
         <section className="lg:col-span-7 surface overflow-hidden">
-          <div className="px-5 py-4 border-b border-app-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-app-border flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-app-text">Your projects</h2>
               <p className="text-[11px] text-app-muted">Pick up where you left off.</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
+              {onAccountFilterChange && accountFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => onAccountFilterChange('all')}
+                  className="pill-accent cursor-pointer"
+                  title="Clear account filter"
+                >
+                  {accountFilter} ×
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onScanRepos()}
                 disabled={scanning}
-                className="btn-ghost py-1 px-2 text-xs"
+                className="btn-ghost p-1.5 min-h-[28px] text-app-dim hover:text-app-text"
                 title="Rescan local projects"
+                aria-label="Rescan local projects"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                {scanning ? 'Scanning' : 'Rescan'}
               </button>
               <button
                 type="button"
@@ -382,48 +392,6 @@ export default function OverviewView({
               </button>
             </div>
           </div>
-
-          {/* Account Filter Pills when multiple accounts or external repos exist */}
-          {(accounts.length > 1 || externalCount > 0) && (
-            <div className="px-5 py-2 border-b border-app-border bg-app-hover/50 flex items-center gap-1.5 flex-wrap text-[11px]">
-              <button
-                type="button"
-                onClick={() => onAccountFilterChange('all')}
-                className={`px-2 py-0.5 rounded-full font-medium transition-colors ${
-                  accountFilter === 'all' ? 'bg-app-accent text-white' : 'text-app-muted hover:bg-app-hover'
-                }`}
-              >
-                All ({repos.length})
-              </button>
-              {accounts.map((a) => {
-                const cnt = repos.filter((r) => repoBelongsToAccount(r, a.name)).length;
-                const active = accountFilter.toLowerCase() === a.name.toLowerCase();
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => onAccountFilterChange(a.name)}
-                    className={`px-2 py-0.5 rounded-full font-medium transition-colors ${
-                      active ? 'bg-app-accent text-white' : 'text-app-muted hover:bg-app-hover'
-                    }`}
-                  >
-                    {a.name} ({cnt})
-                  </button>
-                );
-              })}
-              {externalCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onAccountFilterChange('__external__')}
-                  className={`px-2 py-0.5 rounded-full font-medium transition-colors ${
-                    accountFilter === '__external__' ? 'bg-app-accent text-white' : 'text-app-muted hover:bg-app-hover'
-                  }`}
-                >
-                  External ({externalCount})
-                </button>
-              )}
-            </div>
-          )}
 
           {repos.length === 0 ? (
             <div className="p-8 text-center space-y-3">
@@ -453,27 +421,24 @@ export default function OverviewView({
                 return (
                   <div
                     key={r.path}
-                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-app-hover/60 transition-colors"
+                    className="group px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-app-hover/60 transition-colors"
                   >
                     <button
                       type="button"
                       onClick={() => void onInspectRepo(r.path)}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
                     >
-                      <div className={`w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0 ${r.hasIssue ? 'well-warn' : 'well-indigo'}`}>
+                      <div className={`w-9 h-9 rounded-[9px] flex items-center justify-center shrink-0 ${r.hasIssue ? 'well-warn' : 'well-indigo'}`}>
                         <FolderGit2 className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-app-text truncate">{folderName}</span>
-                          <span className="pill-muted">{ownerLabel}</span>
-                          {r.branch && (
-                            <span className="text-[11px] font-mono text-app-dim inline-flex items-center gap-0.5">
-                              <GitBranch className="w-3 h-3" /> {r.branch}
-                            </span>
-                          )}
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13px] font-semibold text-app-text truncate">{folderName}</span>
+                          <span className="text-[11px] text-app-muted truncate">
+                            {ownerLabel}{r.branch ? ` · ${r.branch}` : ''}
+                          </span>
                           {(r.unpushedCount || 0) > 0 && (
-                            <span className="pill-accent font-mono">↑{r.unpushedCount}</span>
+                            <span className="pill-accent font-mono text-[10px]">↑{r.unpushedCount}</span>
                           )}
                         </div>
                         <div className="text-[11px] font-mono text-app-dim truncate mt-0.5">{r.path}</div>
@@ -481,10 +446,35 @@ export default function OverviewView({
                     </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <StatusPill
-                        tone={r.hasIssue ? 'warn' : 'ok'}
-                        label={r.hasIssue ? r.issueTag || 'Attention' : 'Protected'}
-                      />
+                      <div className="hidden group-hover:flex items-center gap-0.5 mr-1">
+                        {onTogglePin && (
+                          <button
+                            type="button"
+                            aria-label={isPinned ? `Unpin ${folderName}` : `Pin ${folderName}`}
+                            onClick={() => onTogglePin(r.path)}
+                            className={`btn-ghost px-1.5 py-1 min-h-[28px] ${isPinned ? 'text-app-accent' : 'text-app-dim'}`}
+                            title={isPinned ? 'Unpin project' : 'Pin project'}
+                          >
+                            <Bookmark className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openInEditor(r.path).catch((e) => toast(String(e), 'error'))}
+                          className="btn-ghost px-1.5 py-1 min-h-[28px]"
+                          title="Open in VS Code"
+                        >
+                          <Code2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openInTerminal(r.path).catch((e) => toast(String(e), 'error'))}
+                          className="btn-ghost px-1.5 py-1 min-h-[28px]"
+                          title="Open Terminal"
+                        >
+                          <Terminal className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                       {r.hasIssue && r.expectedAccount && (
                         <button
                           type="button"
@@ -495,33 +485,10 @@ export default function OverviewView({
                           {rowBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : `Bind ${r.expectedAccount}`}
                         </button>
                       )}
-                      {onTogglePin && (
-                        <button
-                          type="button"
-                          aria-label={isPinned ? `Unpin ${folderName}` : `Pin ${folderName}`}
-                          onClick={() => onTogglePin(r.path)}
-                          className={`btn-ghost px-1.5 py-1 min-h-[28px] ${isPinned ? 'text-app-accent' : 'text-app-dim'}`}
-                          title={isPinned ? 'Unpin project' : 'Pin project'}
-                        >
-                          <Bookmark className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openInEditor(r.path).catch((e) => toast(String(e), 'error'))}
-                        className="btn-ghost px-1.5 py-1 min-h-[28px]"
-                        title="Open in VS Code"
-                      >
-                        <Code2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openInTerminal(r.path).catch((e) => toast(String(e), 'error'))}
-                        className="btn-ghost px-1.5 py-1 min-h-[28px]"
-                        title="Open Terminal"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                      </button>
+                      <StatusPill
+                        tone={r.hasIssue ? 'warn' : 'ok'}
+                        label={r.hasIssue ? r.issueTag || 'Attention' : 'Protected'}
+                      />
                     </div>
                   </div>
                 );

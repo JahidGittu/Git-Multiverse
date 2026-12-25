@@ -1,19 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   ExternalLink,
+  FolderGit2,
   KeyRound,
   Loader2,
   MoreHorizontal,
   Plus,
   RefreshCw,
+  Search,
+  Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import ConfirmModal from '../components/ConfirmModal';
@@ -55,6 +61,7 @@ import type {
   DirectoryRule,
   GitHubScopeInfo,
   Pattern,
+  RepoScanResult,
   SetupAccountSelection,
   SSHKey,
   TokenHealthResult,
@@ -67,6 +74,7 @@ interface AccountsViewProps {
   sshKeys: SSHKey[];
   rules?: DirectoryRule[];
   patterns?: Pattern[];
+  repos?: RepoScanResult[];
   hasActiveRepo?: boolean;
   activeRepoPath?: string;
   subTab?: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth';
@@ -87,6 +95,7 @@ export default function AccountsView({
   sshKeys = [],
   rules = [],
   patterns = [],
+  repos = [],
   hasActiveRepo = false,
   activeRepoPath = '',
   subTab: controlledSubTab,
@@ -182,6 +191,48 @@ export default function AccountsView({
   const [permGHHint, setPermGHHint] = useState('');
   const [permLastResult, setPermLastResult] = useState<TokenPermissionRefreshResult | null>(null);
   const [sshPermFixNeeded, setSshPermFixNeeded] = useState<{ accountId: string; message: string } | null>(null);
+
+  // Visual Design Spec Redesign States (download (7)-(10))
+  const [catFilter, setCatFilter] = useState<'all' | 'personal' | 'work' | 'shared'>('all');
+  const [acctSearch, setAcctSearch] = useState('');
+  const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'overview' | 'identity' | 'ssh' | 'repos' | 'auth'>('overview');
+  const [sshSearch, setSshSearch] = useState('');
+  const [genSSHOpen, setGenSSHOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [wizardNote, setWizardNote] = useState('');
+
+  const selectedDetailAcct = useMemo(
+    () => (selectedDetailId ? accounts.find((a) => a.id === selectedDetailId) || null : null),
+    [accounts, selectedDetailId],
+  );
+  const filteredAccounts = useMemo(() => {
+    const q = acctSearch.trim().toLowerCase();
+    return accounts.filter((a) => {
+      if (catFilter !== 'all' && (a.account_type || 'personal') !== catFilter) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.email.toLowerCase().includes(q) ||
+        a.username.toLowerCase().includes(q) ||
+        (a.display_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [accounts, catFilter, acctSearch]);
+  const filteredSSHKeys = useMemo(() => {
+    const q = sshSearch.trim().toLowerCase();
+    if (!q) return sshKeys;
+    return sshKeys.filter(
+      (k) =>
+        k.name.toLowerCase().includes(q) ||
+        k.fingerprint.toLowerCase().includes(q) ||
+        k.key_type.toLowerCase().includes(q)
+    );
+  }, [sshKeys, sshSearch]);
+  const activeIdentity = useMemo(
+    () => accounts.find((a) => a.is_default) || accounts[0] || null,
+    [accounts],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -316,9 +367,11 @@ export default function AccountsView({
     }
   };
 
-  const openUnifiedAdd = (initialMode: 'pat' | 'import' | 'manual' = 'pat') => {
+  const openUnifiedAdd = (initialMode: 'pat' | 'import' | 'manual' = 'manual') => {
     setEditing(null);
     setAddMode(initialMode);
+    setWizardStep(1);
+    setWizardNote('');
     setAdvancedOAuthOpen(false);
     setForm({
       name: '',
@@ -495,425 +548,923 @@ export default function AccountsView({
   };
 
   return (
-    <div className="px-6 py-5 max-w-5xl mx-auto space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-app-border">
-        <div>
-          <h1 className="text-lg font-semibold text-app-text tracking-tight">Accounts &amp; Rules</h1>
-          <p className="text-xs text-app-muted mt-0.5">
-            Manage Git profiles, encrypted tokens, SSH keys, and folder/URL auto-switch rules.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => openUnifiedAdd('import')}
-            className="btn-secondary"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-app-accent-soft" />
-            Import Local Accounts
-          </button>
-          <button type="button" onClick={() => openUnifiedAdd('pat')} className="btn-primary">
-            <Plus className="w-3.5 h-3.5" /> Add Account
-          </button>
-        </div>
-      </div>
-
-      {/* Clean 3 Sub-Tabs */}
-      <div
-        role="tablist"
-        aria-label="Accounts and rules sections"
-        className="inline-flex p-1 rounded-lg bg-app-surface border border-app-border"
-      >
-        {(
-          [
-            ['profiles', `Saved Accounts (${accounts.length})`],
-            ['ssh', `SSH Keys (${sshKeys.length})`],
-            ['rules', `Auto-Switch Rules (${rules.length + patterns.length})`],
-            ['workspaces', 'Workspaces'],
-          ] as const
-        ).map(([id, label], idx, arr) => (
-          <button
-            key={id}
-            role="tab"
-            aria-selected={effectiveSub === id}
-            type="button"
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowRight') {
-                e.preventDefault();
-                setSubTab(arr[(idx + 1) % arr.length][0]);
-              } else if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                setSubTab(arr[(idx - 1 + arr.length) % arr.length][0]);
-              }
-            }}
-            onClick={() => setSubTab(id)}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              effectiveSub === id
-                ? 'bg-app-selected text-app-selected-text'
-                : 'text-app-muted hover:text-app-text'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* SUB-TAB 1: SAVED ACCOUNTS */}
+    <div className="p-6 max-w-[1320px] mx-auto space-y-5">
+      {/* SUB-TAB 1: ACCOUNTS (List download__7 + Master-Detail download__9) */}
       {effectiveSub === 'profiles' && (
-        <div className="surface divide-y divide-app-border">
-          {accounts.length === 0 ? (
-            <div className="p-8 text-center space-y-3">
-              <p className="text-xs text-app-muted">
-                No Git profiles saved yet. Import local accounts or paste an access token.
-              </p>
-              <div className="flex justify-center gap-2">
-                <button type="button" onClick={() => openUnifiedAdd('import')} className="btn-primary">
-                  Import Local Accounts
-                </button>
-                <button type="button" onClick={() => openUnifiedAdd('pat')} className="btn-secondary">
-                  Add with Token
-                </button>
-              </div>
-            </div>
-          ) : (
-            accounts.map((acc) => {
-              const linkedKey = sshKeys.find((k) => k.id === acc.ssh_key_id);
-              const menuOpen = openMenuId === acc.id;
-              return (
-                <div
-                  key={acc.id}
-                  className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 relative"
-                >
-                  <div className="space-y-1 min-w-0">
+        selectedDetailAcct ? (() => {
+          const acc = selectedDetailAcct;
+          const linkedKey = sshKeys.find((k) => k.id === acc.ssh_key_id);
+          const matchedRepos = repos.filter(
+            (r) =>
+              (r.accountName || '').toLowerCase() === acc.name.toLowerCase() ||
+              (r.expectedAccount || '').toLowerCase() === acc.name.toLowerCase() ||
+              (r.userEmail || '').toLowerCase() === acc.email.toLowerCase()
+          );
+          const monogram = (acc.display_name || acc.name || 'GM').slice(0, 2).toUpperCase();
+          return (
+            <div className="space-y-5">
+              <button
+                type="button"
+                onClick={() => setSelectedDetailId(null)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-app-muted hover:text-app-text"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to accounts
+              </button>
+
+              {/* Hero Account Card (Design Spec download (9).svg) */}
+              <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="w-14 h-14 rounded-full well-indigo font-bold text-lg flex items-center justify-center shrink-0">
+                    {monogram}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      {acc.is_default && (
-                        <Star className="w-3.5 h-3.5 text-app-warn fill-current shrink-0" aria-label="Default account" />
-                      )}
-                      <span className="text-sm font-semibold text-app-text">{acc.name}</span>
-                      <span className="pill-muted">{acc.provider}</span>
+                      <h1 className="text-[20px] font-bold text-app-text truncate">{acc.display_name || acc.name}</h1>
                       <StatusPill
-                        tone={acc.account_type === 'work' ? 'info' : 'muted'}
+                        tone={acc.account_type === 'work' ? 'info' : acc.account_type === 'shared' ? 'warn' : 'muted'}
                         withIcon={false}
-                        label={acc.account_type === 'work' ? 'WORK' : acc.account_type === 'shared' ? 'SHARED' : 'PERSONAL'}
+                        label={(acc.account_type || 'personal').toUpperCase()}
                       />
-                      {acc.has_token && (acc.ssh_ready || linkedKey) ? (
-                        <StatusPill tone="ok" label={`Token + SSH (${acc.ssh_key_name || linkedKey?.name || 'key'})`} />
-                      ) : acc.has_token ? (
-                        <StatusPill tone="ok" label="Token Saved" />
-                      ) : acc.ssh_ready || linkedKey ? (
-                        <StatusPill tone="ok" label={`SSH Ready (${acc.ssh_key_name || linkedKey?.name || 'key'})`} />
-                      ) : acc.auth_summary === 'gh CLI Ready' ? (
-                        <StatusPill tone="info" label="gh CLI Ready" />
-                      ) : (
-                        <StatusPill tone="muted" withIcon={false} label="Add PAT or SSH" />
-                      )}
-                      {tokenHealthMap[acc.id] && (
-                        <StatusPill
-                          tone={tokenHealthMap[acc.id].valid ? 'ok' : 'critical'}
-                          label={tokenHealthMap[acc.id].message}
-                        />
-                      )}
-                      {acc.provider === 'github' && permStatusMap[acc.id] && (
-                        permStatusMap[acc.id].fineGrained ? (
-                          <span className="pill-muted">Fine-grained PAT</span>
-                        ) : permStatusMap[acc.id].effectiveScopes.length > 0 ? (
-                          <span
-                            className={`pill-muted font-mono ${
-                              permStatusMap[acc.id].sensitiveGranted?.length ? 'border-app-warn/40 text-app-warn' : ''
-                            }`}
-                            title={`Scopes (${permStatusMap[acc.id].liveChecked ? 'live verified' : 'cached'}): ${permStatusMap[acc.id].effectiveScopes.join(', ')}`}
-                          >
-                            Scopes: {permStatusMap[acc.id].effectiveScopes.join(', ')}
-                          </span>
-                        ) : null
-                      )}
+                      {acc.is_default && <StatusPill tone="ok" label="Default" />}
                     </div>
                     <div className="text-xs font-mono text-app-muted truncate">
-                      {acc.display_name || acc.username} &lt;{acc.email}&gt; · @{acc.username}
-                      {acc.gpg_key_id ? ` · GPG: ${acc.gpg_key_id}` : ''}
+                      {acc.username} · {acc.email}
+                    </div>
+                    <div className="text-[11px] text-app-dim">
+                      {acc.provider} · {linkedKey ? `SSH: ${linkedKey.name}` : 'HTTPS token authentication'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <button type="button" onClick={() => openEdit(acc)} className="btn-secondary">
+                    Edit account
+                  </button>
+                  {acc.provider === 'github' && (
+                    <button type="button" onClick={() => void openPermissionsModal(acc)} className="btn-secondary">
+                      Permissions &amp; Scopes
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSwitchAccount(acc.name, hasActiveRepo ? 'local' : 'global')}
+                    className="btn-primary"
+                  >
+                    {hasActiveRepo ? 'Use in Active Repo' : 'Switch to this'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Detail Internal Sub-Tabs */}
+              <div className="flex items-center gap-1 border-b border-app-border pb-2 overflow-x-auto text-xs">
+                {(
+                  [
+                    ['overview', 'Overview'],
+                    ['identity', 'Git identity'],
+                    ['ssh', 'SSH mapping'],
+                    ['repos', `Repositories (${matchedRepos.length})`],
+                    ['auth', 'Authentication & Scopes'],
+                  ] as const
+                ).map(([tid, tlabel]) => (
+                  <button
+                    key={tid}
+                    type="button"
+                    onClick={() => setDetailTab(tid)}
+                    className={`px-3.5 py-1.5 rounded-[7px] font-medium transition-colors whitespace-nowrap ${
+                      detailTab === tid
+                        ? 'bg-app-selected text-app-selected-text'
+                        : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+                    }`}
+                  >
+                    {tlabel}
+                  </button>
+                ))}
+              </div>
+
+              {detailTab === 'overview' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="surface p-5 space-y-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">Git identity</h2>
+                      <p className="text-[11px] text-app-muted">Author information used for commits.</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                        <div className="text-[10px] font-bold uppercase text-app-dim">User Name</div>
+                        <div className="font-mono font-medium text-app-text mt-1 truncate">{acc.display_name || acc.username}</div>
+                      </div>
+                      <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                        <div className="text-[10px] font-bold uppercase text-app-dim">Email</div>
+                        <div className="font-mono font-medium text-app-text mt-1 truncate">{acc.email}</div>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => openEdit(acc)} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                      Edit author identity →
+                    </button>
+                  </div>
+
+                  <div className="surface p-5 space-y-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">SSH key mapping</h2>
+                      <p className="text-[11px] text-app-muted">Key selected for this account&apos;s remote authentication.</p>
+                    </div>
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-[7px] well-indigo flex items-center justify-center shrink-0">
+                          <KeyRound className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-mono font-semibold text-app-text truncate">
+                            {linkedKey ? linkedKey.name : acc.ssh_key_name || 'No SSH key linked'}
+                          </div>
+                          <div className="text-[11px] text-app-dim font-mono truncate">
+                            {linkedKey ? `${linkedKey.key_type} · ${linkedKey.fingerprint}` : 'Uses encrypted HTTPS PAT'}
+                          </div>
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => openEdit(acc)} className="text-xs font-semibold text-app-accent-soft hover:underline shrink-0">
+                        Change →
+                      </button>
                     </div>
                   </div>
 
-                  {/* Clean Max-2 Actions + Overflow Menu (no 7-button row spam!) */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onSwitchAccount(acc.name, hasActiveRepo ? 'local' : 'global')}
-                      className="btn-secondary py-1.5"
-                    >
-                      {hasActiveRepo ? 'Use in Active Repo' : 'Set Global Fallback'}
+                  <div className="surface p-5 space-y-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">Repository mappings</h2>
+                      <p className="text-[11px] text-app-muted">Repositories currently associated with this identity.</p>
+                    </div>
+                    {matchedRepos.length === 0 ? (
+                      <div className="p-4 rounded-[8px] bg-app-input border border-app-border text-xs text-app-muted">
+                        No scanned repositories assigned to {acc.name} yet.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-app-border border border-app-border rounded-[8px]">
+                        {matchedRepos.slice(0, 4).map((r) => (
+                          <div key={r.path} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-medium text-app-text truncate">
+                              {r.path.split(/[\\/]/).pop()}
+                            </span>
+                            <StatusPill tone={r.hasIssue ? 'warn' : 'ok'} label={r.hasIssue ? 'Attention' : 'Configured'} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button type="button" onClick={() => setSubTab('rules')} className="text-xs font-semibold text-app-accent-soft hover:underline">
+                      Manage folder &amp; URL rules →
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPatAccount(acc);
-                        setPatToken('');
-                      }}
-                      className="btn-secondary py-1.5"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-app-ok" />
-                      {acc.has_token ? 'Token' : 'Add Token'}
-                    </button>
+                  </div>
 
-                    <div className="relative">
-                      <button
-                        type="button"
-                        aria-label={`More actions for ${acc.name}`}
-                        aria-expanded={menuOpen}
-                        onClick={() => setOpenMenuId((cur) => (cur === acc.id ? null : acc.id))}
-                        className="btn-ghost px-2 py-1.5 border border-app-border"
-                      >
-                        <MoreHorizontal className="w-4 h-4" />
-                      </button>
-
-                      {menuOpen && (
-                        <div className="absolute right-0 top-9 z-40 w-48 bg-app-surface border border-app-border-strong rounded-lg shadow-xl py-1 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              void onSwitchAccount(acc.name, 'global');
-                            }}
-                            className="w-full px-3 py-1.5 text-left text-app-text hover:bg-app-hover"
-                          >
-                            Set Global Fallback
-                          </button>
-                          {!acc.is_default && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setOpenMenuId(null);
-                                try {
-                                  await setDefaultAccount(acc.id);
-                                  await onRefresh();
-                                  toast(`${acc.name} is now your default account`, 'success');
-                                } catch (err) {
-                                  toast(String(err), 'error');
-                                }
-                              }}
-                              className="w-full px-3 py-1.5 text-left text-app-text hover:bg-app-hover"
-                            >
-                              Make App Default
-                            </button>
-                          )}
-                          {acc.provider === 'github' && (
-                            <button
-                              type="button"
-                              onClick={() => void openPermissionsModal(acc)}
-                              className="w-full px-3 py-1.5 text-left text-app-accent-soft hover:bg-app-hover font-medium"
-                            >
-                              Permissions &amp; Scopes...
-                            </button>
-                          )}
-                          {acc.has_token && (
-                            <button
-                              type="button"
-                              disabled={checkingTokenId === acc.id}
-                              onClick={async () => {
-                                setOpenMenuId(null);
-                                setCheckingTokenId(acc.id);
-                                try {
-                                  const [res, permRes] = await Promise.all([
-                                    checkAccountTokenHealth(acc.id),
-                                    acc.provider === 'github'
-                                      ? getAccountPermissionStatus(acc.id, true).catch(() => null)
-                                      : Promise.resolve(null),
-                                  ]);
-                                  setTokenHealthMap((prev) => ({ ...prev, [acc.id]: res }));
-                                  if (permRes) {
-                                    setPermStatusMap((prev) => ({ ...prev, [acc.id]: permRes }));
-                                  }
-                                  toast(res.message, res.valid ? 'success' : 'warning');
-                                } catch (err) {
-                                  toast(String(err), 'error');
-                                } finally {
-                                  setCheckingTokenId(null);
-                                }
-                              }}
-                              className="w-full px-3 py-1.5 text-left text-app-text hover:bg-app-hover"
-                            >
-                              Verify Token Live
-                            </button>
-                          )}
-                          {acc.has_token && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                setConfirmRemoveTokenAcct(acc);
-                              }}
-                              className="w-full px-3 py-1.5 text-left text-app-warn hover:bg-app-hover"
-                            >
-                              Remove Token...
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openEdit(acc)}
-                            className="w-full px-3 py-1.5 text-left text-app-text hover:bg-app-hover"
-                          >
-                            Edit Profile &amp; Keys...
-                          </button>
-                          <div className="my-1 border-t border-app-border" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              setConfirmDeleteAccount(acc);
-                            }}
-                            className="w-full px-3 py-1.5 text-left text-app-err hover:bg-app-hover"
-                          >
-                            Remove Account...
-                          </button>
+                  <div className="surface p-5 space-y-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">Authentication</h2>
+                      <p className="text-[11px] text-app-muted">Connection &amp; scope checks run on demand.</p>
+                    </div>
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-semibold text-app-text">Credential status</div>
+                        <div className="text-[11px] text-app-muted">
+                          {tokenHealthMap[acc.id]?.message || (acc.has_token ? 'Encrypted PAT stored' : acc.auth_summary || 'Not verified yet')}
                         </div>
+                      </div>
+                      {acc.has_token ? (
+                        <button
+                          type="button"
+                          disabled={checkingTokenId === acc.id}
+                          onClick={async () => {
+                            setCheckingTokenId(acc.id);
+                            try {
+                              const res = await checkAccountTokenHealth(acc.id);
+                              setTokenHealthMap((prev) => ({ ...prev, [acc.id]: res }));
+                              toast(res.message, res.valid ? 'success' : 'warning');
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setCheckingTokenId(null);
+                            }
+                          }}
+                          className="btn-secondary py-1 text-xs"
+                        >
+                          {checkingTokenId === acc.id ? 'Testing...' : 'Test sign-in'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPatAccount(acc);
+                            setPatToken('');
+                          }}
+                          className="btn-primary py-1 text-xs"
+                        >
+                          Add PAT
+                        </button>
                       )}
                     </div>
                   </div>
                 </div>
-              );
-            })
-          )}
-        </div>
-      )}
+              )}
 
-      {/* SUB-TAB 2: SSH KEYS */}
-      {effectiveSub === 'ssh' && (
-        <div className="space-y-4">
-          <form onSubmit={handleGenerateSSH} className="surface p-4 flex flex-wrap items-end gap-3">
-            <div className="flex-1 min-w-[200px]">
-              <label className="field-label">New SSH Key Name (~/.ssh/)</label>
-              <input required value={sshName} onChange={(e) => setSshName(e.target.value)} className="input font-mono" />
-            </div>
-            <div className="w-48">
-              <label htmlFor="ssh-key-type" className="field-label">Key Type</label>
-              <select
-                id="ssh-key-type"
-                value={sshType}
-                onChange={(e) => setSshType(e.target.value as 'ed25519' | 'rsa')}
-                className="select"
-              >
-                <option value="ed25519">Ed25519 (Recommended)</option>
-                <option value="rsa">RSA 4096</option>
-              </select>
-            </div>
-            <button type="submit" disabled={busyKey === 'gen-ssh'} className="btn-primary">
-              {busyKey === 'gen-ssh' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Create SSH Key
-            </button>
-            <button
-              type="button"
-              disabled={busyKey === 'scan-ssh'}
-              onClick={async () => {
-                setBusyKey('scan-ssh');
-                try {
-                  const list = await discoverSSHKeys();
-                  toast(`Found ${list.length} public key(s) in ~/.ssh`, 'info');
-                  await onRefresh();
-                } catch (err) {
-                  toast(String(err), 'error');
-                } finally {
-                  setBusyKey('');
-                }
-              }}
-              className="btn-secondary"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busyKey === 'scan-ssh' ? 'animate-spin' : ''}`} />
-              Find Existing Keys
-            </button>
-          </form>
-
-          <div className="surface divide-y divide-app-border">
-            {sshKeys.length === 0 ? (
-              <div className="p-8 text-center text-xs text-app-muted">No SSH keys registered yet.</div>
-            ) : (
-              sshKeys.map((k) => {
-                const targetAcct = uploadAcctByKey[k.id] || githubPATAccounts[0]?.id || '';
-                const isUploading = uploadingKeyId === k.id;
-                return (
-                  <div key={k.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-mono font-semibold text-app-text truncate">{k.name}</span>
-                        <span className="pill-accent">{k.key_type}</span>
-                      </div>
-                      <div className="text-xs font-mono text-app-dim truncate mt-0.5">{k.fingerprint}</div>
+              {detailTab === 'identity' && (
+                <div className="surface p-5 space-y-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">Git commit author metadata</h2>
+                      <p className="text-app-muted">Changes update saved account profile, not past commits.</p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      {githubPATAccounts.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                          {githubPATAccounts.length > 1 && (
-                            <select
-                              aria-label={`GitHub account for uploading ${k.name}`}
-                              value={targetAcct}
-                              onChange={(e) =>
-                                setUploadAcctByKey((prev) => ({ ...prev, [k.id]: e.target.value }))
-                              }
-                              className="select !w-36 py-1 text-xs shrink-0"
-                            >
-                              {githubPATAccounts.map((ga) => (
-                                <option key={ga.id} value={ga.id}>
-                                  {ga.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <button
-                            type="button"
-                            disabled={isUploading}
-                            onClick={async () => {
-                              if (!targetAcct) return;
-                              setUploadingKeyId(k.id);
-                              try {
-                                await uploadSSHKeyToAccountGitHub(targetAcct, k.id);
-                                toast(`Uploaded '${k.name}' public key to GitHub`, 'success');
-                              } catch (err) {
-                                const msg = String(err);
-                                toast(msg, 'error');
-                                const targetId = uploadAcctByKey[k.id] || githubPATAccounts[0]?.id || '';
-                                if (targetId && (msg.includes('403') || msg.includes('404') || msg.includes('admin:public_key') || msg.includes('Resource not accessible'))) {
-                                  setSshPermFixNeeded({ accountId: targetId, message: msg });
-                                }
-                              } finally {
-                                setUploadingKeyId('');
-                              }
-                            }}
-                            className="btn-secondary py-1.5"
-                            title="GitHub API auto-upload (use Copy Public Key for GitLab/Bitbucket/Gitea)"
-                          >
-                            {isUploading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                            {isUploading ? 'Uploading...' : 'Upload to GitHub'}
-                          </button>
+                    <button type="button" onClick={() => openEdit(acc)} className="btn-primary">
+                      Edit Profile Details
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                      <div className="text-[10px] font-bold uppercase text-app-dim">Account Handle</div>
+                      <div className="font-mono font-semibold text-app-text mt-1">{acc.username}</div>
+                    </div>
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                      <div className="text-[10px] font-bold uppercase text-app-dim">Author Name</div>
+                      <div className="font-mono font-semibold text-app-text mt-1">{acc.display_name || acc.name}</div>
+                    </div>
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+                      <div className="text-[10px] font-bold uppercase text-app-dim">Author Email</div>
+                      <div className="font-mono font-semibold text-app-text mt-1">{acc.email}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {detailTab === 'ssh' && (
+                <div className="surface p-5 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-app-text">SSH Key Assignment</h2>
+                    <button type="button" onClick={() => setSubTab('ssh')} className="btn-secondary">
+                      Open All SSH Keys →
+                    </button>
+                  </div>
+                  <div className="p-4 rounded-[8px] bg-app-input border border-app-border">
+                    {linkedKey ? (
+                      <div className="space-y-1">
+                        <div className="font-mono font-bold text-app-text">{linkedKey.name} ({linkedKey.key_type})</div>
+                        <div className="font-mono text-app-muted break-all">{linkedKey.fingerprint}</div>
+                      </div>
+                    ) : (
+                      <div className="text-app-muted">No exclusive SSH key linked. Edit profile to assign a key from `~/.ssh/`.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {detailTab === 'repos' && (
+                <div className="surface overflow-hidden">
+                  <div className="px-4 py-3 border-b border-app-border text-xs font-bold text-app-text">
+                    Matched Local Repositories ({matchedRepos.length})
+                  </div>
+                  {matchedRepos.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-app-muted">No repositories currently matched to {acc.name}.</div>
+                  ) : (
+                    <div className="divide-y divide-app-border text-xs">
+                      {matchedRepos.map((r) => (
+                        <div key={r.path} className="px-4 py-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-app-text">{r.path.split(/[\\/]/).pop()}</div>
+                            <div className="font-mono text-[11px] text-app-dim truncate">{r.path}</div>
+                          </div>
+                          <StatusPill tone={r.hasIssue ? 'warn' : 'ok'} label={r.hasIssue ? r.issueTag || 'Attention' : 'Protected'} />
                         </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {detailTab === 'auth' && (
+                <div className="surface p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold text-app-text">Access Tokens &amp; OAuth Permissions</h2>
+                      <p className="text-app-muted">Stored with AES-256-GCM local encryption. Add or refresh scopes at any time.</p>
+                    </div>
+                    <div className="flex gap-2">
+                      {acc.provider === 'github' && (
+                        <button type="button" onClick={() => void openPermissionsModal(acc)} className="btn-primary">
+                          Permissions &amp; Scopes...
+                        </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(k.public_key);
-                            toast('Public key copied — paste in GitHub, GitLab, Bitbucket, or Gitea SSH settings.', 'success');
-                          } catch (err) {
-                            toast(String(err), 'error');
-                          }
-                        }}
-                        className="btn-secondary py-1.5"
-                      >
-                        <Copy className="w-3.5 h-3.5" /> Copy Public Key
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete SSH key ${k.name}`}
-                        onClick={() => setConfirmDeleteSSHKey(k)}
-                        className="btn-ghost text-app-err hover:bg-app-err/10"
-                        title="Delete SSH key"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
+                      <button type="button" onClick={() => { setPatAccount(acc); setPatToken(''); }} className="btn-secondary">
+                        Update Access Token
                       </button>
                     </div>
                   </div>
-                );
-              })
-            )}
+                  {acc.provider === 'github' && permStatusMap[acc.id] && (
+                    <div className="p-3 rounded-[8px] bg-app-input border border-app-border space-y-2">
+                      <div className="font-semibold text-app-text">Granted Token Scopes:</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {permStatusMap[acc.id].effectiveScopes.map((sc) => (
+                          <span key={sc} className="pill-accent font-mono">{sc}</span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })() : (
+          <div className="space-y-5">
+            {/* Accounts List Page Header (Design Spec download (7).svg) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-[24px] font-bold tracking-tight text-app-text">Accounts &amp; Rules</h1>
+                <p className="text-xs text-app-muted mt-0.5">
+                  Manage your Git identities, commit email profiles, and account credentials.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button type="button" onClick={() => openUnifiedAdd('import')} className="btn-secondary">
+                  <Sparkles className="w-3.5 h-3.5 text-app-accent" />
+                  Import Local
+                </button>
+                <button type="button" onClick={() => openUnifiedAdd('manual')} className="btn-primary">
+                  <Plus className="w-3.5 h-3.5" /> Add account
+                </button>
+              </div>
+            </div>
+
+            {/* 4 KPI Cards Matching download (7).svg */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="surface p-4 space-y-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Total accounts</div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-bold tabular-nums text-app-text">{String(accounts.length).padStart(2, '0')}</span>
+                  <span className="text-xs text-app-muted">saved identities</span>
+                </div>
+              </div>
+              <div className="surface p-4 space-y-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Active identity</div>
+                <div className="text-sm font-bold text-app-text truncate">
+                  {activeIdentity ? activeIdentity.display_name || activeIdentity.name : 'None'}
+                </div>
+                <div className="text-[11px] font-mono text-app-muted truncate">
+                  {activeIdentity ? activeIdentity.email : 'Add or import an account'}
+                </div>
+              </div>
+              <button type="button" onClick={() => setSubTab('ssh')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">SSH keys</div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-bold tabular-nums text-app-text">{String(sshKeys.length).padStart(2, '0')}</span>
+                  <span className="text-xs text-app-muted">configured locally</span>
+                </div>
+              </button>
+              <button type="button" onClick={() => setSubTab('rules')} className="surface p-4 text-left space-y-2 hover:border-app-accent/50 transition-colors">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Rule mappings</div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-bold tabular-nums text-app-text">{String(rules.length + patterns.length).padStart(2, '0')}</span>
+                  <span className="text-xs text-app-muted">folder &amp; URL rules</span>
+                </div>
+              </button>
+            </div>
+
+            {/* Category Filter Pills & Search Toolbar */}
+            <div className="surface p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                {(
+                  [
+                    ['all', `All accounts (${accounts.length})`],
+                    ['personal', `Personal (${accounts.filter((a) => (a.account_type || 'personal') === 'personal').length})`],
+                    ['work', `Work (${accounts.filter((a) => a.account_type === 'work').length})`],
+                    ['shared', `Shared / Client (${accounts.filter((a) => a.account_type === 'shared').length})`],
+                  ] as const
+                ).map(([cid, clabel]) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => setCatFilter(cid)}
+                    className={`px-3 py-1 rounded-[7px] font-medium transition-colors ${
+                      catFilter === cid ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:bg-app-hover'
+                    }`}
+                  >
+                    {clabel}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-w-[220px]">
+                <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={acctSearch}
+                  onChange={(e) => setAcctSearch(e.target.value)}
+                  placeholder="Search accounts..."
+                  className="input pl-8 py-1 text-xs min-h-[32px]"
+                />
+              </div>
+            </div>
+
+            {/* Saved Identities Clean Table (Design Spec download (7).svg) */}
+            <div className="surface overflow-visible">
+              <div className="px-5 py-4 border-b border-app-border flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-app-text">Saved identities</h2>
+                  <p className="text-[11px] text-app-muted">Click any identity row to inspect SSH mappings, scopes, and associated repositories.</p>
+                </div>
+              </div>
+
+              {accounts.length === 0 ? (
+                <div className="p-10 text-center space-y-3">
+                  <UserCheck className="w-9 h-9 text-app-accent mx-auto opacity-80" />
+                  <p className="text-xs text-app-muted">
+                    No Git profiles saved yet. Import existing local accounts or create your first identity.
+                  </p>
+                  <div className="flex justify-center gap-2">
+                    <button type="button" onClick={() => openUnifiedAdd('import')} className="btn-primary">
+                      Import Local Accounts
+                    </button>
+                    <button type="button" onClick={() => openUnifiedAdd('pat')} className="btn-secondary">
+                      Paste Access Token
+                    </button>
+                  </div>
+                </div>
+              ) : filteredAccounts.length === 0 ? (
+                <div className="p-8 text-center text-xs text-app-muted">No accounts match this filter.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                        <th className="py-2.5 px-5">Identity</th>
+                        <th className="py-2.5 px-3">Category</th>
+                        <th className="py-2.5 px-3">Commit Author</th>
+                        <th className="py-2.5 px-3">SSH Key</th>
+                        <th className="py-2.5 px-3">Auth State</th>
+                        <th className="py-2.5 px-5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-app-border">
+                      {filteredAccounts.map((acc) => {
+                        const linkedKey = sshKeys.find((k) => k.id === acc.ssh_key_id);
+                        const menuOpen = openMenuId === acc.id;
+                        const monogram = (acc.display_name || acc.name || 'GM').slice(0, 2).toUpperCase();
+                        return (
+                          <tr key={acc.id} className="hover:bg-app-hover/50 transition-colors">
+                            <td className="py-3.5 px-5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDetailTab('overview');
+                                  setSelectedDetailId(acc.id);
+                                }}
+                                className="flex items-center gap-3 text-left group"
+                              >
+                                <div className="w-9 h-9 rounded-full well-indigo font-bold text-xs flex items-center justify-center shrink-0">
+                                  {monogram}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-app-text group-hover:text-app-accent-soft flex items-center gap-1.5">
+                                    <span>{acc.name}</span>
+                                    {acc.is_default && (
+                                      <Star className="w-3 h-3 text-app-warn fill-current" aria-label="Default account" />
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-app-muted capitalize">{acc.provider}</div>
+                                </div>
+                              </button>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <StatusPill
+                                tone={acc.account_type === 'work' ? 'info' : acc.account_type === 'shared' ? 'warn' : 'muted'}
+                                withIcon={false}
+                                label={(acc.account_type || 'personal').toUpperCase()}
+                              />
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <div className="font-medium text-app-text">{acc.display_name || acc.username}</div>
+                              <div className="font-mono text-[11px] text-app-muted">{acc.email}</div>
+                            </td>
+                            <td className="py-3.5 px-3 font-mono text-app-muted">
+                              {linkedKey ? linkedKey.name : acc.ssh_key_name || '—'}
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <div className="flex flex-col items-start gap-1">
+                                {tokenHealthMap[acc.id] ? (
+                                  <StatusPill
+                                    tone={tokenHealthMap[acc.id].valid ? 'ok' : 'critical'}
+                                    label={tokenHealthMap[acc.id].message}
+                                  />
+                                ) : acc.has_token ? (
+                                  <StatusPill tone="ok" label="Token Saved" />
+                                ) : acc.ssh_ready || linkedKey ? (
+                                  <StatusPill tone="ok" label="SSH Ready" />
+                                ) : acc.auth_summary === 'gh CLI Ready' ? (
+                                  <StatusPill tone="info" label="gh CLI Ready" />
+                                ) : (
+                                  <StatusPill tone="muted" withIcon={false} label="Not checked" />
+                                )}
+                                {acc.provider === 'github' && permStatusMap[acc.id] && permStatusMap[acc.id].effectiveScopes.length > 0 && (
+                                  <span className="text-[10px] font-mono text-app-dim">
+                                    Scopes: {permStatusMap[acc.id].effectiveScopes.slice(0, 3).join(', ')}
+                                    {permStatusMap[acc.id].effectiveScopes.length > 3 ? '…' : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-5 text-right">
+                              <div className="inline-flex items-center gap-1.5 relative">
+                                <button
+                                  type="button"
+                                  onClick={() => onSwitchAccount(acc.name, hasActiveRepo ? 'local' : 'global')}
+                                  className="btn-secondary py-1 px-2.5 min-h-[28px] text-[11px]"
+                                >
+                                  {hasActiveRepo ? 'Use in Repo' : 'Switch'}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`More actions for ${acc.name}`}
+                                  aria-expanded={menuOpen}
+                                  onClick={() => setOpenMenuId((cur) => (cur === acc.id ? null : acc.id))}
+                                  className="btn-ghost p-1 min-h-[28px]"
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+
+                                {menuOpen && (
+                                  <div className="absolute right-0 top-9 z-40 w-52 bg-app-surface border border-app-border-strong rounded-lg shadow-xl py-1 text-xs text-left">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setDetailTab('overview');
+                                        setSelectedDetailId(acc.id);
+                                      }}
+                                      className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                    >
+                                      Inspect Profile Details
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        void onSwitchAccount(acc.name, 'global');
+                                      }}
+                                      className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                    >
+                                      Set Global Fallback
+                                    </button>
+                                    {!acc.is_default && (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          setOpenMenuId(null);
+                                          try {
+                                            await setDefaultAccount(acc.id);
+                                            await onRefresh();
+                                            toast(`${acc.name} is now your default account`, 'success');
+                                          } catch (err) {
+                                            toast(String(err), 'error');
+                                          }
+                                        }}
+                                        className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                      >
+                                        Make App Default
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setPatAccount(acc);
+                                        setPatToken('');
+                                      }}
+                                      className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                    >
+                                      {acc.has_token ? 'Update Token...' : 'Add Access Token...'}
+                                    </button>
+                                    {acc.provider === 'github' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void openPermissionsModal(acc)}
+                                        className="w-full px-3 py-1.5 hover:bg-app-hover text-app-accent-soft font-medium"
+                                      >
+                                        Permissions &amp; Scopes...
+                                      </button>
+                                    )}
+                                    {acc.has_token && (
+                                      <button
+                                        type="button"
+                                        disabled={checkingTokenId === acc.id}
+                                        onClick={async () => {
+                                          setOpenMenuId(null);
+                                          setCheckingTokenId(acc.id);
+                                          try {
+                                            const [res, permRes] = await Promise.all([
+                                              checkAccountTokenHealth(acc.id),
+                                              acc.provider === 'github'
+                                                ? getAccountPermissionStatus(acc.id, true).catch(() => null)
+                                                : Promise.resolve(null),
+                                            ]);
+                                            setTokenHealthMap((prev) => ({ ...prev, [acc.id]: res }));
+                                            if (permRes) {
+                                              setPermStatusMap((prev) => ({ ...prev, [acc.id]: permRes }));
+                                            }
+                                            toast(res.message, res.valid ? 'success' : 'warning');
+                                          } catch (err) {
+                                            toast(String(err), 'error');
+                                          } finally {
+                                            setCheckingTokenId(null);
+                                          }
+                                        }}
+                                        className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                      >
+                                        Verify Token Live
+                                      </button>
+                                    )}
+                                    {acc.has_token && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          setConfirmRemoveTokenAcct(acc);
+                                        }}
+                                        className="w-full px-3 py-1.5 hover:bg-app-hover text-app-warn"
+                                      >
+                                        Remove Token...
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openEdit(acc)}
+                                      className="w-full px-3 py-1.5 hover:bg-app-hover text-app-text"
+                                    >
+                                      Edit Profile &amp; Keys...
+                                    </button>
+                                    <div className="my-1 border-t border-app-border" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setConfirmDeleteAccount(acc);
+                                      }}
+                                      className="w-full px-3 py-1.5 hover:bg-app-hover text-app-err"
+                                    >
+                                      Remove Account...
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-app-dim">
+              Profiles are stored locally. Only commit metadata (author name &amp; email) enters Git commits.
+            </p>
           </div>
+        )
+      )}
+
+      {/* SUB-TAB 2: SSH KEYS (Design Spec download (10).svg) */}
+      {effectiveSub === 'ssh' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[24px] font-bold tracking-tight text-app-text">SSH Keys</h1>
+              <p className="text-xs text-app-muted mt-0.5">
+                Manage SSH key metadata, account assignments and connection checks.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                disabled={busyKey === 'scan-ssh'}
+                onClick={async () => {
+                  setBusyKey('scan-ssh');
+                  try {
+                    const list = await discoverSSHKeys();
+                    toast(`Found ${list.length} public key(s) in ~/.ssh`, 'info');
+                    await onRefresh();
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setBusyKey('');
+                  }
+                }}
+                className="btn-secondary"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busyKey === 'scan-ssh' ? 'animate-spin' : ''}`} />
+                Import key
+              </button>
+              <button type="button" onClick={() => setGenSSHOpen((v) => !v)} className="btn-primary">
+                <Plus className="w-3.5 h-3.5" /> Generate key
+              </button>
+            </div>
+          </div>
+
+          {genSSHOpen && (
+            <form onSubmit={handleGenerateSSH} className="surface p-4 flex flex-wrap items-end gap-3">
+              <div className="flex-1 min-w-[200px]">
+                <label className="field-label">New SSH Key Name (~/.ssh/)</label>
+                <input required value={sshName} onChange={(e) => setSshName(e.target.value)} className="input font-mono" />
+              </div>
+              <div className="w-48">
+                <label htmlFor="ssh-key-type" className="field-label">Key Type</label>
+                <select
+                  id="ssh-key-type"
+                  value={sshType}
+                  onChange={(e) => setSshType(e.target.value as 'ed25519' | 'rsa')}
+                  className="select"
+                >
+                  <option value="ed25519">Ed25519 (Recommended)</option>
+                  <option value="rsa">RSA 4096</option>
+                </select>
+              </div>
+              <button type="submit" disabled={busyKey === 'gen-ssh'} className="btn-primary">
+                {busyKey === 'gen-ssh' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Create Key
+              </button>
+              <button type="button" onClick={() => setGenSSHOpen(false)} className="btn-secondary">
+                Cancel
+              </button>
+            </form>
+          )}
+
+          {/* 3 KPI Cards Matching download (10).svg */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="surface p-4 space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Registered keys</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-app-text">{String(sshKeys.length).padStart(2, '0')}</span>
+                <span className="text-xs text-app-muted">local key records</span>
+              </div>
+            </div>
+            <div className="surface p-4 space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Assigned keys</div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-app-text">
+                  {String(sshKeys.filter((k) => accounts.some((a) => a.ssh_key_id === k.id)).length).padStart(2, '0')}
+                </span>
+                <span className="text-xs text-app-muted">linked to accounts</span>
+              </div>
+            </div>
+            <div className="surface p-4 space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Security policy</div>
+              <div className="text-xs font-medium text-app-text mt-1">
+                Private keys stay on disk only (~/.ssh)
+              </div>
+            </div>
+          </div>
+
+          <div className="surface overflow-hidden">
+            <div className="px-5 py-4 border-b border-app-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-app-text">Your key collection</h2>
+                <p className="text-[11px] text-app-muted">Private key material remains hidden. Only metadata and fingerprints are shown.</p>
+              </div>
+              <div className="relative min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={sshSearch}
+                  onChange={(e) => setSshSearch(e.target.value)}
+                  placeholder="Search keys..."
+                  className="input pl-8 py-1 text-xs min-h-[32px]"
+                />
+              </div>
+            </div>
+
+            {filteredSSHKeys.length === 0 ? (
+              <div className="p-8 text-center text-xs text-app-muted">No SSH keys found. Click + Generate key or Import key above.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                      <th className="py-2.5 px-5">Key Name</th>
+                      <th className="py-2.5 px-3">Algorithm</th>
+                      <th className="py-2.5 px-3">Assigned Account</th>
+                      <th className="py-2.5 px-3">Fingerprint</th>
+                      <th className="py-2.5 px-5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-app-border">
+                    {filteredSSHKeys.map((k) => {
+                      const targetAcct = uploadAcctByKey[k.id] || githubPATAccounts[0]?.id || '';
+                      const isUploading = uploadingKeyId === k.id;
+                      const assignedAcct = accounts.find((a) => a.ssh_key_id === k.id);
+                      return (
+                        <tr key={k.id} className="hover:bg-app-hover/50 transition-colors">
+                          <td className="py-3.5 px-5">
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                                <KeyRound className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <div className="font-mono font-semibold text-app-text">{k.name}</div>
+                                <div className="text-[11px] font-mono text-app-dim">~/.ssh/{k.name}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3">
+                            <span className="pill-accent uppercase">{k.key_type}</span>
+                          </td>
+                          <td className="py-3.5 px-3">
+                            {assignedAcct ? (
+                              <span className="font-medium text-app-text">{assignedAcct.name}</span>
+                            ) : (
+                              <span className="text-app-dim">Unassigned</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-3 font-mono text-[11px] text-app-muted max-w-[210px] truncate" title={k.fingerprint}>
+                            {k.fingerprint}
+                          </td>
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                              {githubPATAccounts.length > 0 && (
+                                <div className="inline-flex items-center gap-1">
+                                  {githubPATAccounts.length > 1 && (
+                                    <select
+                                      aria-label={`GitHub account for uploading ${k.name}`}
+                                      value={targetAcct}
+                                      onChange={(e) =>
+                                        setUploadAcctByKey((prev) => ({ ...prev, [k.id]: e.target.value }))
+                                      }
+                                      className="select !w-28 py-0.5 min-h-[28px] text-[11px]"
+                                    >
+                                      {githubPATAccounts.map((ga) => (
+                                        <option key={ga.id} value={ga.id}>
+                                          {ga.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isUploading}
+                                    onClick={async () => {
+                                      if (!targetAcct) return;
+                                      setUploadingKeyId(k.id);
+                                      try {
+                                        await uploadSSHKeyToAccountGitHub(targetAcct, k.id);
+                                        toast(`Uploaded '${k.name}' public key to GitHub`, 'success');
+                                      } catch (err) {
+                                        const msg = String(err);
+                                        toast(msg, 'error');
+                                        const targetId = uploadAcctByKey[k.id] || githubPATAccounts[0]?.id || '';
+                                        if (targetId && (msg.includes('403') || msg.includes('404') || msg.includes('admin:public_key') || msg.includes('Resource not accessible'))) {
+                                          setSshPermFixNeeded({ accountId: targetId, message: msg });
+                                        }
+                                      } finally {
+                                        setUploadingKeyId('');
+                                      }
+                                    }}
+                                    className="btn-secondary py-1 px-2 min-h-[28px] text-[11px]"
+                                  >
+                                    {isUploading ? 'Uploading...' : 'Upload'}
+                                  </button>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(k.public_key);
+                                    toast('Public key copied', 'success');
+                                  } catch (err) {
+                                    toast(String(err), 'error');
+                                  }
+                                }}
+                                className="btn-ghost py-1 px-2 min-h-[28px] text-[11px]"
+                              >
+                                <Copy className="w-3 h-3" /> Copy
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete SSH key ${k.name}`}
+                                onClick={() => setConfirmDeleteSSHKey(k)}
+                                className="btn-ghost p-1 min-h-[28px] text-app-err"
+                                title="Delete SSH key"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="m-4 p-3.5 rounded-[8px] banner-warn flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-start gap-2">
+                <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold">Security reminder</div>
+                  <div>Never paste or display your private key in logs, screenshots, or shared messages.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {sshPermFixNeeded && (
             <div className="p-3 rounded-lg bg-app-warn/10 border border-app-warn/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
               <div className="space-y-0.5 min-w-0">
@@ -945,38 +1496,54 @@ export default function AccountsView({
         </div>
       )}
 
-      {/* SUB-TAB 3: AUTO-SWITCH RULES (Merged Cleanly!) */}
+      {/* SUB-TAB 3: RULES & POLICIES */}
       {effectiveSub === 'rules' && (
-        <AutoRulesView
-          embedded
-          accounts={accounts}
-          rules={rules}
-          patterns={patterns}
-          onRefresh={onRefresh}
-          onNavigateAccounts={() => setSubTab('profiles')}
-        />
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Rules &amp; Policies</h1>
+            <p className="text-xs text-app-muted mt-0.5">
+              Automatically pick accounts by parent folder, clone URL pattern, and dry-run repository safety rules.
+            </p>
+          </div>
+          <AutoRulesView
+            embedded
+            accounts={accounts}
+            rules={rules}
+            patterns={patterns}
+            onRefresh={onRefresh}
+            onNavigateAccounts={() => setSubTab('profiles')}
+          />
+        </div>
       )}
 
-      {/* SUB-TAB 4: WORKSPACES (CIRCLES) & STAGE 2 GOVERNANCE */}
+      {/* SUB-TAB 4: WORKSPACES & CIRCLES */}
       {effectiveSub === 'workspaces' && (
-        <WorkspacesPanel accounts={accounts} activeRepoPath={activeRepoPath} />
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-[24px] font-bold tracking-tight text-app-text">Workspaces &amp; Circles</h1>
+            <p className="text-xs text-app-muted mt-0.5">
+              Isolate client, organization, and personal environments with role boundaries and signed manifests.
+            </p>
+          </div>
+          <WorkspacesPanel accounts={accounts} activeRepoPath={activeRepoPath} />
+        </div>
       )}
 
-      {/* UNIFIED ADD / EDIT ACCOUNT MODAL */}
+      {/* UNIFIED ADD A GIT ACCOUNT 4-STEP WIZARD + PAT + IMPORT MODAL (Design Spec download (8).svg) */}
       <Modal
         open={acctModalOpen}
         onClose={() => setAcctModalOpen(false)}
-        title={editing ? `Edit Account: ${editing.name}` : 'Add or Import Git Account'}
-        width="max-w-xl"
+        title={editing ? `Edit Account: ${editing.name}` : 'Add a Git account'}
+        width="max-w-3xl"
       >
         {!editing && (
           <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-app-input border border-app-border text-xs">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-[9px] bg-app-input border border-app-border text-xs">
               {(
                 [
-                  ['pat', 'Paste Token (PAT)'],
+                  ['manual', 'Guided 4-Step Setup'],
+                  ['pat', 'Quick Token (PAT)'],
                   ['import', 'Import Local Accounts'],
-                  ['manual', 'Manual / SSH-Only'],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -988,7 +1555,7 @@ export default function AccountsView({
                       void loadLocalDiscovery();
                     }
                   }}
-                  className={`py-1.5 px-2 rounded font-medium transition-colors ${
+                  className={`py-1.5 px-2 rounded-[7px] font-medium transition-colors ${
                     addMode === m
                       ? 'bg-app-surface text-app-text shadow-sm'
                       : 'text-app-muted hover:text-app-text'
@@ -998,6 +1565,286 @@ export default function AccountsView({
                 </button>
               ))}
             </div>
+
+            {addMode === 'manual' && (
+              <form onSubmit={saveManualAccount} className="grid grid-cols-1 md:grid-cols-12 gap-5 pt-1">
+                {/* Left Stepper Rail Matching download (8).svg */}
+                <div className="md:col-span-4 p-4 rounded-[10px] bg-app-input border border-app-border flex flex-col justify-between gap-4">
+                  <div className="space-y-3">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">Setup progress</div>
+                    {(
+                      [
+                        [1, 'Account type', 'Personal, work or client'],
+                        [2, 'Git identity', 'Name and email'],
+                        [3, 'SSH & credentials', 'Key and authentication'],
+                        [4, 'Review & finish', 'Verify your setup'],
+                      ] as const
+                    ).map(([st, title, desc]) => {
+                      const active = wizardStep === st;
+                      const done = wizardStep > st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setWizardStep(st)}
+                          className="w-full flex items-start gap-2.5 text-left"
+                        >
+                          <span
+                            className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 border ${
+                              active
+                                ? 'bg-app-accent text-white border-app-accent'
+                                : done
+                                ? 'bg-app-ok/15 text-app-ok border-app-ok/40'
+                                : 'bg-app-surface text-app-dim border-app-border'
+                            }`}
+                          >
+                            {st}
+                          </span>
+                          <div className="min-w-0">
+                            <div className={`text-xs font-semibold ${active ? 'text-app-text' : 'text-app-muted'}`}>{title}</div>
+                            <div className="text-[11px] text-app-dim">{desc}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="p-3 rounded-[8px] bg-app-surface border border-app-border text-[11px] text-app-muted">
+                    <div className="font-semibold text-app-text">Local-first by default</div>
+                    <div className="mt-0.5">Your account profile stays on this device unless you choose to sync it.</div>
+                  </div>
+                </div>
+
+                {/* Right Wizard Content Area */}
+                <div className="md:col-span-8 flex flex-col justify-between gap-4 min-h-[340px]">
+                  {wizardStep === 1 && (
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-base font-bold text-app-text">What type of account is this?</h3>
+                        <p className="text-xs text-app-muted">Choose a category to keep identities organized and avoid mixing work.</p>
+                      </div>
+                      {(
+                        [
+                          ['personal', 'Personal account', 'Your own GitHub, GitLab or open-source profile'],
+                          ['work', 'Work account', 'Identity used for your employer or engineering team'],
+                          ['shared', 'Client / Shared account', 'Contract or external client-specific credentials'],
+                        ] as const
+                      ).map(([tid, title, sub]) => (
+                        <button
+                          key={tid}
+                          type="button"
+                          onClick={() => setForm({ ...form, account_type: tid })}
+                          className={`w-full p-3.5 rounded-[10px] border text-left flex items-center justify-between gap-3 transition-colors ${
+                            form.account_type === tid
+                              ? 'border-app-accent bg-app-selected/40'
+                              : 'border-app-border hover:bg-app-hover/50'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-app-text">{title}</div>
+                            <div className="text-[11px] text-app-muted mt-0.5">{sub}</div>
+                          </div>
+                          <span className={`w-4 h-4 rounded-full border-2 shrink-0 ${form.account_type === tid ? 'border-app-accent bg-app-accent' : 'border-app-border-strong'}`} />
+                        </button>
+                      ))}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="field-label">Display Name *</label>
+                          <input
+                            value={form.name}
+                            onChange={(e) => setForm({ ...form, name: e.target.value })}
+                            placeholder="e.g. Personal GitHub"
+                            className="input"
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">Optional Note</label>
+                          <input
+                            value={wizardNote}
+                            onChange={(e) => setWizardNote(e.target.value)}
+                            placeholder="e.g. Main open-source profile"
+                            className="input"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {wizardStep === 2 && (
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-base font-bold text-app-text">Configure Git author identity</h3>
+                        <p className="text-xs text-app-muted">Set the author details stamped onto local commits.</p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="field-label">Platform</label>
+                          <select value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })} className="select">
+                            <option value="github">GitHub</option>
+                            <option value="gitlab">GitLab</option>
+                            <option value="bitbucket">Bitbucket</option>
+                            <option value="gitea">Gitea / Self-Hosted</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="field-label">Instance Host</label>
+                          <input
+                            value={form.instanceHost}
+                            onChange={(e) => setForm({ ...form, instanceHost: e.target.value })}
+                            placeholder="Optional (e.g. git.corp)"
+                            className="input font-mono"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="field-label">Commit Author Name</label>
+                          <input
+                            value={form.display_name}
+                            onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+                            placeholder="Jahid Hossen"
+                            className="input"
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">Username *</label>
+                          <input
+                            required
+                            value={form.username}
+                            onChange={(e) => setForm({ ...form, username: e.target.value })}
+                            placeholder="JahidGittu"
+                            className="input"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="field-label">Commit Email *</label>
+                        <input
+                          required
+                          type="email"
+                          value={form.email}
+                          onChange={(e) => setForm({ ...form, email: e.target.value })}
+                          placeholder="dev@company.com"
+                          className="input"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {wizardStep === 3 && (
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-base font-bold text-app-text">SSH key &amp; credentials</h3>
+                        <p className="text-xs text-app-muted">Optional authentication keys stored encrypted on this machine.</p>
+                      </div>
+                      <div>
+                        <label className="field-label">SSH Key (Optional)</label>
+                        <select
+                          value={form.ssh_key_id}
+                          onChange={(e) => setForm({ ...form, ssh_key_id: e.target.value })}
+                          className="select font-mono"
+                        >
+                          <option value="">None (Use HTTPS / Default)</option>
+                          {sshKeys.map((k) => (
+                            <option key={k.id} value={k.id}>
+                              {k.name} ({k.key_type})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="field-label">Access Token (Optional — encrypted AES-256-GCM)</label>
+                        <input
+                          type="password"
+                          value={form.token}
+                          onChange={(e) => setForm({ ...form, token: e.target.value })}
+                          placeholder={TOKEN_PLACEHOLDERS[form.provider] || 'Access token...'}
+                          className="input font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label">GPG Signing Key ID (Optional)</label>
+                        <input
+                          value={form.gpg_key_id}
+                          onChange={(e) => setForm({ ...form, gpg_key_id: e.target.value })}
+                          placeholder="e.g. 3AA5C34371567BD2"
+                          className="input font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {wizardStep === 4 && (
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-base font-bold text-app-text">Review &amp; save profile</h3>
+                        <p className="text-xs text-app-muted">Confirm identity details before adding to your encrypted local vault.</p>
+                      </div>
+                      <div className="p-4 rounded-[9px] bg-app-input border border-app-border grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <div className="text-[10px] uppercase text-app-dim">Account Name</div>
+                          <div className="font-semibold text-app-text">{form.name || form.username || 'Unnamed'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase text-app-dim">Category &amp; Platform</div>
+                          <div className="font-semibold text-app-text capitalize">{form.account_type} · {form.provider}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase text-app-dim">Commit Author</div>
+                          <div className="font-mono text-app-text">{form.display_name || form.username || '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase text-app-dim">Email</div>
+                          <div className="font-mono text-app-text">{form.email || '—'}</div>
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs text-app-muted cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.is_default}
+                          onChange={(e) => setForm({ ...form, is_default: e.target.checked })}
+                        />
+                        <span>Set as app default account</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-3 border-t border-app-border">
+                    <span className="text-[11px] text-app-dim">You can edit these details later.</span>
+                    <div className="flex items-center gap-2">
+                      {wizardStep > 1 && (
+                        <button type="button" onClick={() => setWizardStep((s) => (s - 1) as 1 | 2 | 3 | 4)} className="btn-secondary">
+                          Back
+                        </button>
+                      )}
+                      {wizardStep < 4 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (wizardStep === 1 && !form.name.trim()) {
+                              toast('Enter a Display Name first', 'warning');
+                              return;
+                            }
+                            if (wizardStep === 2 && (!form.email.trim() || !form.username.trim())) {
+                              toast('Enter Username and Commit Email', 'warning');
+                              return;
+                            }
+                            setWizardStep((s) => (s + 1) as 1 | 2 | 3 | 4);
+                          }}
+                          className="btn-primary"
+                        >
+                          Continue →
+                        </button>
+                      ) : (
+                        <button type="submit" disabled={busyKey === 'save-acct'} className="btn-primary">
+                          {busyKey === 'save-acct' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          Save Account
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {addMode === 'pat' && (
               <form onSubmit={handlePATImport} className="space-y-3.5">
@@ -1199,7 +2046,7 @@ export default function AccountsView({
           </div>
         )}
 
-        {(editing || addMode === 'manual') && (
+        {editing && (
           <form onSubmit={saveManualAccount} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1307,18 +2154,6 @@ export default function AccountsView({
                 />
               </div>
             </div>
-            {!editing && (
-              <div>
-                <label className="field-label">Access Token (Optional — encrypted on this PC)</label>
-                <input
-                  type="password"
-                  value={form.token}
-                  onChange={(e) => setForm({ ...form, token: e.target.value })}
-                  placeholder={TOKEN_PLACEHOLDERS[form.provider] || 'Access token...'}
-                  className="input font-mono"
-                />
-              </div>
-            )}
             <label className="flex items-center gap-2 text-xs text-app-muted cursor-pointer">
               <input
                 type="checkbox"
@@ -1333,7 +2168,7 @@ export default function AccountsView({
               </button>
               <button type="submit" disabled={busyKey === 'save-acct'} className="btn-primary">
                 {busyKey === 'save-acct' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {editing ? 'Save Changes' : 'Save Account'}
+                Save Changes
               </button>
             </div>
           </form>
