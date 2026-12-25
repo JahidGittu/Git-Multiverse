@@ -3556,6 +3556,107 @@ func (a *App) ExecuteWorkspaceCleanup(workspaceSlug string, extraRepos, targetPa
 	return services.ExecuteWorkspaceCleanup(ctx, a.db, user.ID, workspaceSlug, extraRepos, targetPaths)
 }
 
+// --- Design-Matched Studio Capabilities (Diff/Conflict/Env Compare/Rule Sim/History/Session Lock) ---
+
+func (a *App) CompareRepoEnvironments(repoPath string) (*services.EnvCompareReport, error) {
+	return services.CompareRepoEnvironments(repoPath)
+}
+
+func (a *App) SaveRepoEnvVariable(repoPath, fileName, key, value string) error {
+	return services.SaveRepoEnvProfileVar(repoPath, fileName, key, value)
+}
+
+func (a *App) CreateRepoEnvProfile(repoPath, fileName string, initialVars map[string]string) error {
+	return services.CreateRepoEnvProfile(repoPath, fileName, initialVars)
+}
+
+func (a *App) GetConflictFileDetail(repoPath, relPath string) (*services.ConflictFileDetail, error) {
+	return services.GetConflictFileDetail(repoPath, relPath)
+}
+
+func (a *App) ResolveConflictFile(repoPath, relPath, strategy, manualContent string) error {
+	return services.ResolveConflictFile(repoPath, relPath, strategy, manualContent)
+}
+
+func (a *App) SimulateRepoRules(repoPath string) (*services.RuleSimulationReport, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	if err != nil {
+		return nil, err
+	}
+	return services.SimulateRepoRules(a.db, ctx, user.ID, repoPath)
+}
+
+func (a *App) GetRepoRemotes(repoPath string) ([]services.RepoRemoteInfo, error) {
+	return services.GetRepoRemotes(repoPath)
+}
+
+func (a *App) ListCommitGraph(repoPath string, limit int) ([]services.CommitGraphNode, error) {
+	return services.ListCommitGraph(repoPath, limit)
+}
+
+func (a *App) RevertRepoCommit(repoPath, hash string) error {
+	return services.RevertRepoCommit(repoPath, hash)
+}
+
+func (a *App) SafeSyncRepoWithStrategy(repoPath, strategy string) (*services.SafeSyncResult, error) {
+	return services.SafeSyncRepoWithStrategy(repoPath, strategy)
+}
+
+func (a *App) DeleteLocalRepositoryDir(repoPath, confirmName string) error {
+	return services.DeleteLocalRepositoryDir(repoPath, confirmName)
+}
+
+func (a *App) GetSessionLockEnabled() bool {
+	user, err := a.getGuestUser()
+	if err != nil || user.Settings == nil {
+		return false
+	}
+	hash, _ := user.Settings["appLockHash"].(string)
+	return strings.TrimSpace(hash) != ""
+}
+
+func (a *App) SetSessionLockPasscode(passcode string) error {
+	hashed, err := services.HashSessionPasscode(passcode)
+	if err != nil {
+		return err
+	}
+	user, err := a.getGuestUser()
+	if err != nil {
+		return err
+	}
+	if user.Settings == nil {
+		user.Settings = models.MapJSON{}
+	}
+	user.Settings["appLockHash"] = hashed
+	return repository.NewUserRepository(a.db).Update(a.safeCtx(), user)
+}
+
+func (a *App) VerifySessionLockPasscode(passcode string) bool {
+	user, err := a.getGuestUser()
+	if err != nil || user.Settings == nil {
+		return true
+	}
+	hash, _ := user.Settings["appLockHash"].(string)
+	if strings.TrimSpace(hash) == "" {
+		return true
+	}
+	return services.VerifySessionPasscode(hash, passcode)
+}
+
+func (a *App) ClearSessionLockPasscode(currentPasscode string) error {
+	user, err := a.getGuestUser()
+	if err != nil || user.Settings == nil {
+		return err
+	}
+	hash, _ := user.Settings["appLockHash"].(string)
+	if strings.TrimSpace(hash) != "" && !services.VerifySessionPasscode(hash, currentPasscode) {
+		return fmt.Errorf("incorrect passcode")
+	}
+	delete(user.Settings, "appLockHash")
+	return repository.NewUserRepository(a.db).Update(a.safeCtx(), user)
+}
+
 // --- Helpers ---
 
 func appCliAvailable() bool {

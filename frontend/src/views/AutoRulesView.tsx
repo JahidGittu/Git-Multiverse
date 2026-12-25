@@ -6,8 +6,10 @@ import {
   FolderOpen,
   GitBranch,
   Link2,
+  Loader2,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -21,8 +23,9 @@ import {
   pruneStaleDirectoryRules,
   removeDirectoryRule,
   selectDirectory,
+  simulateRepoRules,
 } from '../api';
-import type { Account, DetectResult, DirectoryRule, Pattern } from '../api/types';
+import type { Account, DetectResult, DirectoryRule, Pattern, RuleSimulationReport } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface AutoRulesViewProps {
@@ -61,6 +64,9 @@ export default function AutoRulesView({
   const [testFolderRule, setTestFolderRule] = useState<DirectoryRule | null>(null);
   const [testErr, setTestErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [simRepoDir, setSimRepoDir] = useState('');
+  const [simLoading, setSimLoading] = useState(false);
+  const [simReport, setSimReport] = useState<RuleSimulationReport | null>(null);
 
   useEffect(() => {
     if (!ruleAcct && accounts.length > 0) setRuleAcct(accounts[0].name);
@@ -459,6 +465,121 @@ export default function AutoRulesView({
               <div className="text-xs text-app-dim flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-app-warn" />
                 <span>{testErr}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Rule Precedence & Dry-Run Rule Simulation (Design Specs download (92)-(93).svg) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="lg:col-span-5 surface overflow-hidden">
+          <div className="px-4 py-3 border-b border-app-border">
+            <div className="text-xs font-semibold text-app-text flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-app-accent" />
+              Rule Precedence Policy
+            </div>
+            <p className="text-[11px] text-app-muted mt-0.5">
+              Evaluation scope: Repository → User → Default. Security blocks never yield to lower-priority overrides.
+            </p>
+          </div>
+          <div className="p-4 space-y-2 text-xs">
+            {[
+              ['01 · HIGHEST PRIORITY', 'Block .env and secret key material', 'ok'],
+              ['02 · IDENTITY GUARD', 'Require matching repository commit identity', 'ok'],
+              ['03 · SIZE POLICY', 'Warn on large binaries (>50MB) / block >95MB', 'info'],
+            ].map(([pri, title, tone]) => (
+              <div key={pri} className="p-3 rounded-[8px] bg-app-input border border-app-border flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold tracking-wider text-app-dim">{pri}</div>
+                  <div className="font-medium text-app-text mt-0.5">{title}</div>
+                </div>
+                <StatusPill tone={tone as 'ok' | 'info'} label="Enabled" />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 surface overflow-hidden">
+          <div className="px-4 py-3 border-b border-app-border flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-app-text">Rule Simulation (Dry-Run)</div>
+              <p className="text-[11px] text-app-muted">
+                Test security &amp; identity rules on a repository without modifying any files or creating a commit.
+              </p>
+            </div>
+          </div>
+          <div className="p-4 space-y-3 text-xs">
+            <div className="flex gap-2">
+              <input
+                value={simRepoDir}
+                onChange={(e) => setSimRepoDir(e.target.value)}
+                placeholder="Choose or paste repository path to simulate..."
+                className="input font-mono flex-1"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const picked = await selectDirectory('Select Repository to Simulate Rules');
+                  if (picked) setSimRepoDir(picked);
+                }}
+                className="btn-secondary shrink-0"
+              >
+                <FolderOpen className="w-3.5 h-3.5" /> Browse
+              </button>
+              <button
+                type="button"
+                disabled={!simRepoDir.trim() || simLoading}
+                onClick={async () => {
+                  setSimLoading(true);
+                  try {
+                    setSimReport(await simulateRepoRules(simRepoDir.trim()));
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setSimLoading(false);
+                  }
+                }}
+                className="btn-primary shrink-0"
+              >
+                {simLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Simulate
+              </button>
+            </div>
+
+            {simReport && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-[8px] bg-app-input border border-app-border">
+                    <div className="text-[10px] text-app-dim uppercase">Files Checked</div>
+                    <div className="text-base font-bold tabular-nums text-app-text">{simReport.filesChecked}</div>
+                  </div>
+                  <div className="p-2.5 rounded-[8px] bg-app-err/10 border border-app-err/30">
+                    <div className="text-[10px] text-app-err uppercase">Would Block</div>
+                    <div className="text-base font-bold tabular-nums text-app-err">{simReport.wouldBlock}</div>
+                  </div>
+                  <div className="p-2.5 rounded-[8px] bg-app-warn/10 border border-app-warn/30">
+                    <div className="text-[10px] text-app-warn uppercase">Would Warn</div>
+                    <div className="text-base font-bold tabular-nums text-app-warn">{simReport.wouldWarn}</div>
+                  </div>
+                </div>
+                {simReport.matches.length === 0 ? (
+                  <div className="p-3 rounded-[8px] bg-app-ok/10 border border-app-ok/30 text-app-ok font-medium">
+                    Simulation clean — zero blocking rules or warnings matched.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-app-border border border-app-border rounded-[8px] max-h-48 overflow-y-auto">
+                    {simReport.matches.map((m, idx) => (
+                      <div key={idx} className="px-3 py-2 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-app-text truncate">{m.path}</div>
+                          <div className="text-[11px] text-app-muted">{m.detail}</div>
+                        </div>
+                        <StatusPill tone={m.severity === 'block' ? 'critical' : 'warn'} label={m.severity === 'block' ? 'Would block' : 'Would warn'} />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -9,10 +9,13 @@ import {
   FolderOpen,
   FolderPlus,
   Loader2,
+  Lock,
   LogOut,
+  Monitor,
   Moon,
   Plus,
   RefreshCw,
+  Shield,
   Sun,
   Terminal,
   Trash2,
@@ -23,29 +26,37 @@ import GuardHealthView from './GuardHealthView';
 import {
   applySelfUpdate,
   checkForUpdates,
+  clearSessionLockPasscode,
   exportSupportBundle,
   getDashboardStats,
   getInstallProgress,
   getScanRoots,
+  getSessionLockEnabled,
   getSystemInfo,
   launchUninstallerAndQuit,
   openExternalURL,
   runInstallation,
   selectDirectory,
   setScanRoots,
+  setSessionLockPasscode,
 } from '../api';
 import type { InstallProgress, SupportBundleResult, SystemInfo, UpdateCheckResult } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface SystemViewProps {
-  theme: 'dark' | 'light';
-  onThemeChange: (t: 'dark' | 'light') => void;
+  theme: 'dark' | 'light' | 'system';
+  onThemeChange: (t: 'dark' | 'light' | 'system') => void;
+  density?: 'comfortable' | 'compact';
+  onDensityChange?: (d: 'comfortable' | 'compact') => void;
+  codeFontSize?: number;
+  onCodeFontSizeChange?: (n: number) => void;
+  onLockNow?: () => void;
   zoomLevel: number;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
-  subTab?: 'general' | 'cli' | 'health' | 'backup';
-  onSubTabChange?: (tab: 'general' | 'cli' | 'health') => void;
+  subTab?: string;
+  onSubTabChange?: (tab: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help') => void;
   focusRootsSection?: boolean;
   onClearFocusRoots?: () => void;
   onRefresh: () => Promise<void>;
@@ -76,6 +87,11 @@ const CLI_REFERENCE = [
 export default function SystemView({
   theme,
   onThemeChange,
+  density = 'comfortable',
+  onDensityChange,
+  codeFontSize = 13,
+  onCodeFontSizeChange,
+  onLockNow,
   zoomLevel,
   onZoomIn,
   onZoomOut,
@@ -104,6 +120,10 @@ export default function SystemView({
   const [exportingBundle, setExportingBundle] = useState(false);
   const [cliRefOpen, setCliRefOpen] = useState(false);
   const [confirmUninstallOpen, setConfirmUninstallOpen] = useState(false);
+  const [lockEnabled, setLockEnabled] = useState(false);
+  const [newLockPass, setNewLockPass] = useState('');
+  const [clearLockPass, setClearLockPass] = useState('');
+  const [lockBusy, setLockBusy] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
   const rootsRef = useRef<HTMLDivElement>(null);
   const cliRef = useRef<HTMLDivElement>(null);
@@ -111,14 +131,16 @@ export default function SystemView({
 
   const loadInfo = async () => {
     try {
-      const [info, roots, stats] = await Promise.all([
+      const [info, roots, stats, locked] = await Promise.all([
         getSystemInfo().catch(() => null),
         getScanRoots().catch(() => []),
         getDashboardStats().catch(() => null),
+        getSessionLockEnabled().catch(() => false),
       ]);
       setSysInfo(info);
       setScanRootsList(Array.isArray(roots) ? roots : []);
       if (stats) setCliInPath(Boolean(stats.cliAvailable));
+      setLockEnabled(Boolean(locked));
     } finally {
       setRootsLoaded(true);
     }
@@ -224,63 +246,218 @@ export default function SystemView({
         </button>
       </div>
 
-      {/* Flat Single-Page Layout (Appearance & Folders -> CLI -> Guard, Health, Backup -> Danger) */}
+      {/* Appearance (Design Spec ...518.svg: Dark / Light / System + Density + Code Font) */}
       <div className="space-y-4">
-        <div className="surface p-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-app-text">Color Theme</div>
-                <p className="text-xs text-app-muted">Saved automatically across restarts.</p>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onThemeChange('dark')}
-                    className={`flex-1 px-3 py-2 rounded-md border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
-                      theme === 'dark'
-                        ? 'bg-app-selected border-app-accent text-app-selected-text'
-                        : 'bg-app-input border-app-border-strong text-app-muted hover:text-app-text'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5" />
-                    Dark Mode
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onThemeChange('light')}
-                    className={`flex-1 px-3 py-2 rounded-md border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
-                      theme === 'light'
-                        ? 'bg-app-selected border-app-accent text-app-selected-text'
-                        : 'bg-app-input border-app-border-strong text-app-muted hover:text-app-text'
-                    }`}
-                  >
-                    <Sun className="w-3.5 h-3.5" />
-                    Light Mode
-                  </button>
-                </div>
-              </div>
+        <div className="surface p-5 space-y-5">
+          <div>
+            <div className="text-sm font-bold text-app-text">Appearance</div>
+            <p className="text-xs text-app-muted mt-0.5">Personalize the workspace without changing its information hierarchy.</p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(
+              [
+                ['light', 'Light (Signature Hybrid)', 'Dark navy sidebar + clean canvas', Sun],
+                ['dark', 'Dark (Midnight Indigo)', 'Full midnight developer workspace', Moon],
+                ['system', 'System', 'Follow OS preference', Monitor],
+              ] as const
+            ).map(([mode, title, sub, Icon]) => {
+              const active = theme === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onThemeChange(mode)}
+                  className={`p-3.5 rounded-[10px] border text-left transition-colors ${
+                    active
+                      ? 'bg-app-selected/50 border-app-accent ring-1 ring-app-accent'
+                      : 'bg-app-input border-app-border hover:border-app-border-strong'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-semibold text-app-text">
+                      <Icon className="w-4 h-4 text-app-accent" />
+                      {title}
+                    </span>
+                    {active && <span className="pill-accent">Selected</span>}
+                  </div>
+                  <div className="text-[11px] text-app-muted mt-1">{sub}</div>
+                </button>
+              );
+            })}
+          </div>
 
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-app-text">Window &amp; UI Zoom</div>
-                <p className="text-xs text-app-muted">
-                  Shortcuts: <span className="kbd">Ctrl+=</span> / <span className="kbd">Ctrl+-</span> / <span className="kbd">Ctrl+0</span>
-                </p>
-                <div className="flex items-center gap-2 pt-1">
-                  <button type="button" onClick={onZoomOut} className="btn-secondary">
-                    Smaller (-)
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-app-border">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-app-text">Interface Density</div>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-[8px] bg-app-input border border-app-border text-xs">
+                {(['comfortable', 'compact'] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => onDensityChange?.(d)}
+                    className={`py-1 px-2 rounded font-medium capitalize transition-colors ${
+                      density === d ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted hover:text-app-text'
+                    }`}
+                  >
+                    {d}
                   </button>
-                  <span className="px-3 py-1.5 rounded bg-app-input border border-app-border font-mono text-xs text-app-text">
-                    {Math.round(zoomLevel * 100)}%
-                  </span>
-                  <button type="button" onClick={onZoomIn} className="btn-secondary">
-                    Larger (+)
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-app-text">Code Font Size</div>
+              <div className="flex items-center gap-2">
+                {[12, 13, 14, 15].map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => onCodeFontSizeChange?.(sz)}
+                    className={`px-2.5 py-1.5 rounded-[7px] border font-mono text-xs transition-colors ${
+                      codeFontSize === sz
+                        ? 'bg-app-selected border-app-accent text-app-selected-text font-semibold'
+                        : 'bg-app-input border-app-border text-app-muted hover:text-app-text'
+                    }`}
+                  >
+                    {sz}px
                   </button>
-                  <button type="button" onClick={onZoomReset} className="btn-ghost">
-                    Reset
-                  </button>
-                </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-app-text">Window &amp; UI Zoom</div>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={onZoomOut} className="btn-secondary py-1 min-h-[30px]">-</button>
+                <span className="px-2.5 py-1 rounded bg-app-input border border-app-border font-mono text-xs text-app-text">
+                  {Math.round(zoomLevel * 100)}%
+                </span>
+                <button type="button" onClick={onZoomIn} className="btn-secondary py-1 min-h-[30px]">+</button>
+                <button type="button" onClick={onZoomReset} className="btn-ghost py-1 min-h-[30px]">Reset</button>
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Session App Lock & Privacy (Design Specs ...519.svg, ...521.svg, ...523.svg) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="surface p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-bold text-app-text flex items-center gap-2">
+                <Lock className="w-4 h-4 text-app-accent" />
+                Session App Lock
+              </div>
+              <StatusPill tone={lockEnabled ? 'ok' : 'muted'} withIcon={false} label={lockEnabled ? 'Passcode Active' : 'Off'} />
+            </div>
+            <p className="text-app-muted">
+              Protects this desktop UI session only with a salted SHA-256 passcode. OS filesystem &amp; device security remain OS responsibilities.
+            </p>
+            {!lockEnabled ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (newLockPass.trim().length < 4 || lockBusy) return;
+                  setLockBusy(true);
+                  try {
+                    await setSessionLockPasscode(newLockPass);
+                    setNewLockPass('');
+                    setLockEnabled(true);
+                    toast('Session lock enabled', 'success');
+                  } catch (err) {
+                    toast(String(err), 'error');
+                  } finally {
+                    setLockBusy(false);
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  id="session-lock-new-pass"
+                  name="newSessionPasscode"
+                  autoComplete="new-password"
+                  type="password"
+                  value={newLockPass}
+                  onChange={(e) => setNewLockPass(e.target.value)}
+                  placeholder="Set passcode (4+ chars)..."
+                  className="input flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={newLockPass.trim().length < 4 || lockBusy}
+                  className="btn-primary shrink-0"
+                >
+                  Enable Lock
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex gap-2 flex-wrap">
+                  {onLockNow && (
+                    <button type="button" onClick={onLockNow} className="btn-primary py-1">
+                      <Lock className="w-3.5 h-3.5" /> Lock Screen Now
+                    </button>
+                  )}
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!clearLockPass || lockBusy) return;
+                    setLockBusy(true);
+                    try {
+                      await clearSessionLockPasscode(clearLockPass);
+                      setClearLockPass('');
+                      setLockEnabled(false);
+                      toast('Session lock disabled', 'info');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setLockBusy(false);
+                    }
+                  }}
+                  className="flex gap-2 pt-1"
+                >
+                  <input
+                    id="session-lock-clear-pass"
+                    name="currentSessionPasscode"
+                    autoComplete="current-password"
+                    type="password"
+                    value={clearLockPass}
+                    onChange={(e) => setClearLockPass(e.target.value)}
+                    placeholder="Current passcode to remove..."
+                    className="input flex-1"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!clearLockPass || lockBusy}
+                    className="btn-secondary shrink-0"
+                  >
+                    Remove Lock
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+
+          <div className="surface p-5 space-y-2.5 text-xs">
+            <div className="font-bold text-app-text flex items-center gap-2">
+              <Shield className="w-4 h-4 text-app-ok" />
+              Privacy &amp; Installed Build
+            </div>
+            <p className="text-app-muted">
+              Local-first by default: credentials, identity rules, and <code className="font-mono">.env.gitm</code> vaults remain strictly on this machine unless explicitly pushed or synced.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+              <div className="p-2 rounded bg-app-input border border-app-border">
+                <div className="text-app-dim">Application Version</div>
+                <div className="font-mono font-semibold text-app-text">{sysInfo?.appVersion || 'v3.0.0'}</div>
+              </div>
+              <div className="p-2 rounded bg-app-input border border-app-border">
+                <div className="text-app-dim">License &amp; Source</div>
+                <div className="font-mono font-semibold text-app-text">MIT · JahidGittu</div>
+              </div>
+            </div>
+          </div>
+        </div>
 
           {/* Canonical Watched Folders */}
           <div ref={rootsRef} className="surface p-5 space-y-3">

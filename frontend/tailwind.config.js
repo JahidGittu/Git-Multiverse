@@ -4,10 +4,21 @@ export default {
   theme: {
     extend: {
       colors: {
+        sb: {
+          bg: 'rgb(var(--sb-bg) / <alpha-value>)',
+          card: 'rgb(var(--sb-card) / <alpha-value>)',
+          hover: 'rgb(var(--sb-hover) / <alpha-value>)',
+          active: 'rgb(var(--sb-active) / <alpha-value>)',
+          accent: 'rgb(var(--sb-accent) / <alpha-value>)',
+          border: 'rgb(var(--sb-border) / <alpha-value>)',
+          text: 'rgb(var(--sb-text) / <alpha-value>)',
+          muted: 'rgb(var(--sb-muted) / <alpha-value>)',
+          dim: 'rgb(var(--sb-dim) / <alpha-value>)',
+        },
         app: {
           bg: 'rgb(var(--app-bg) / <alpha-value>)',
           chrome: 'rgb(var(--app-chrome) / <alpha-value>)',
-          sidebar: 'rgb(var(--app-chrome) / <alpha-value>)',
+          sidebar: 'rgb(var(--sb-bg) / <alpha-value>)',
           surface: 'rgb(var(--app-surface) / <alpha-value>)',
           hover: 'rgb(var(--app-hover) / <alpha-value>)',
           selected: 'rgb(var(--app-selected) / <alpha-value>)',
@@ -27,8 +38,8 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['"Segoe UI Variable Text"', '"Segoe UI"', '-apple-system', 'BlinkMacSystemFont', 'Inter', 'sans-serif'],
-        mono: ['"Cascadia Code"', '"SF Mono"', '"JetBrains Mono"', 'Consolas', 'monospace'],
+        sans: ['Inter', '"Segoe UI Variable Text"', '"Segoe UI"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        mono: ['"Cascadia Code"', '"JetBrains Mono"', '"SF Mono"', 'Consolas', 'monospace'],
       },
     },
   },

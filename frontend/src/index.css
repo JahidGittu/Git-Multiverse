@@ -2,28 +2,111 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Signature Hybrid Navy-Sidebar + Crisp Light Canvas (Design Spec downloadll & 01-24) */
 :root,
+[data-theme='light'] {
+  --sb-bg: 23 29 42;            /* #171D2A */
+  --sb-card: 32 41 57;          /* #202939 */
+  --sb-hover: 32 42 58;         /* #202A3A */
+  --sb-active: 41 52 74;        /* #29344A */
+  --sb-accent: 114 144 255;     /* #7290FF */
+  --sb-border: 49 59 77;        /* #313B4D */
+  --sb-text: 255 255 255;       /* #FFFFFF */
+  --sb-muted: 181 189 202;      /* #B5BDCA */
+  --sb-dim: 119 130 150;        /* #778296 */
+
+  --app-chrome: 255 255 255;    /* #FFFFFF header */
+  --app-bg: 245 247 250;        /* #F5F7FA canvas */
+  --app-surface: 255 255 255;   /* #FFFFFF cards */
+  --app-hover: 248 249 251;     /* #F8F9FB */
+  --app-selected: 238 242 255;  /* #EEF2FF */
+  --app-selected-text: 82 111 240; /* #526FF0 */
+  --app-input: 248 249 251;     /* #F8F9FB */
+  --app-border: 230 234 240;    /* #E6EAF0 */
+  --app-border-strong: 223 228 236; /* #DFE4EC */
+  --app-accent: 82 111 240;     /* #526FF0 */
+  --app-accent-hover: 70 96 225;
+  --app-accent-soft: 86 113 232; /* #5671E8 */
+  --app-text: 32 40 56;         /* #202838 */
+  --app-muted: 108 119 137;     /* #6C7789 */
+  --app-dim: 137 147 162;       /* #8993A2 */
+  --app-ok: 38 155 118;         /* #269B76 */
+  --app-warn: 217 144 54;       /* #D99036 */
+  --app-err: 217 56 72;         /* #D93848 */
+  --app-scroll-thumb: 203 213 225;
+  --app-scroll-hover: 148 163 184;
+
+  --well-indigo-bg: #eef2ff;
+  --well-indigo-fg: #5478f6;
+  --well-ok-bg: #eaf7f2;
+  --well-ok-fg: #269b76;
+  --well-slate-bg: #f0f2f8;
+  --well-slate-fg: #67768d;
+  --well-warn-bg: #fff5e9;
+  --well-warn-fg: #d99036;
+
+  --banner-warn-bg: #fff8ed;
+  --banner-warn-text: #925614;
+  --banner-warn-border: #f5d8aa;
+  --pill-ok-bg: #eaf7f2;
+  --pill-ok-text: #1f8a68;
+  --pill-ok-border: #bfe8d8;
+  --pill-warn-bg: #fff5e9;
+  --pill-warn-text: #b87320;
+  --pill-warn-border: #f7dcb6;
+  --pill-err-bg: #fef2f2;
+  --pill-err-text: #c2313f;
+  --pill-err-border: #fecaca;
+  --pill-acc-bg: #eef2ff;
+  --pill-acc-text: #4c68e4;
+  --pill-acc-border: #d0dcff;
+  --pill-mut-bg: #f0f2f8;
+  --pill-mut-text: #4b596e;
+  --pill-mut-border: #dfe4ec;
+}
+
+/* Midnight Indigo Theme (Design Spec 518: Appearance Dark) — placed AFTER :root to win cascade cleanly */
 [data-theme='dark'] {
-  --app-chrome: 33 37 45;
-  --app-bg: 40 44 52;
-  --app-surface: 49 54 66;
-  --app-hover: 59 66 80;
-  --app-selected: 47 79 128;
-  --app-selected-text: 244 247 252;
-  --app-input: 35 40 49;
-  --app-border: 66 74 92;
-  --app-border-strong: 88 100 122;
-  --app-accent: 56 122 232;
-  --app-accent-hover: 83 148 250;
-  --app-accent-soft: 134 185 255;
-  --app-text: 226 232 240;
-  --app-muted: 168 179 198;
-  --app-dim: 146 158 178;
-  --app-ok: 52 211 153;
-  --app-warn: 251 191 36;
-  --app-err: 248 113 113;
-  --app-scroll-thumb: 84 96 118;
-  --app-scroll-hover: 108 122 148;
+  --sb-bg: 11 16 32;            /* #0B1020 */
+  --sb-card: 17 24 39;          /* #111827 */
+  --sb-hover: 23 34 53;         /* #172235 */
+  --sb-active: 38 52 73;        /* #263449 */
+  --sb-accent: 114 144 255;     /* #7290FF */
+  --sb-border: 41 52 73;        /* #293449 */
+  --sb-text: 248 250 252;       /* #F8FAFC */
+  --sb-muted: 203 213 225;      /* #CBD5E1 */
+  --sb-dim: 148 163 184;        /* #94A3B8 */
+
+  --app-chrome: 15 22 36;       /* #0F1624 */
+  --app-bg: 17 24 39;           /* #111827 */
+  --app-surface: 23 34 53;      /* #172235 */
+  --app-hover: 30 43 66;        /* #1E2B42 */
+  --app-selected: 41 52 74;     /* #29344A */
+  --app-selected-text: 199 210 254;
+  --app-input: 15 22 36;        /* #0F1624 */
+  --app-border: 41 52 73;       /* #293449 */
+  --app-border-strong: 56 71 96;
+  --app-accent: 99 102 241;     /* #6366F1 */
+  --app-accent-hover: 129 140 248;
+  --app-accent-soft: 165 180 252;
+  --app-text: 248 250 252;      /* #F8FAFC */
+  --app-muted: 148 163 184;     /* #94A3B8 */
+  --app-dim: 100 116 139;       /* #64748B */
+  --app-ok: 52 211 153;         /* #34D399 */
+  --app-warn: 251 191 36;       /* #FBBF24 */
+  --app-err: 248 113 113;       /* #F87171 */
+  --app-scroll-thumb: 51 65 85;
+  --app-scroll-hover: 71 85 105;
+
+  --well-indigo-bg: rgba(99, 102, 241, 0.16);
+  --well-indigo-fg: #a5b4fc;
+  --well-ok-bg: rgba(52, 211, 153, 0.15);
+  --well-ok-fg: #6ee7b7;
+  --well-slate-bg: rgba(148, 163, 184, 0.15);
+  --well-slate-fg: #cbd5e1;
+  --well-warn-bg: rgba(251, 191, 36, 0.15);
+  --well-warn-fg: #fcd34d;
+
   --banner-warn-bg: rgba(251, 191, 36, 0.14);
   --banner-warn-text: #fde68a;
   --banner-warn-border: rgba(251, 191, 36, 0.36);
@@ -36,53 +119,16 @@
   --pill-err-bg: rgba(248, 113, 113, 0.14);
   --pill-err-text: #fca5a5;
   --pill-err-border: rgba(248, 113, 113, 0.30);
-  --pill-acc-bg: rgba(96, 165, 250, 0.16);
-  --pill-acc-text: #93c5fd;
-  --pill-acc-border: rgba(96, 165, 250, 0.32);
+  --pill-acc-bg: rgba(99, 102, 241, 0.18);
+  --pill-acc-text: #c7d2fe;
+  --pill-acc-border: rgba(129, 140, 248, 0.35);
   --pill-mut-bg: rgba(148, 163, 184, 0.14);
   --pill-mut-text: #cbd5e1;
   --pill-mut-border: rgba(148, 163, 184, 0.24);
 }
 
-[data-theme='light'] {
-  --app-chrome: 239 242 247;
-  --app-bg: 245 247 251;
-  --app-surface: 255 255 255;
-  --app-hover: 234 239 246;
-  --app-selected: 224 236 255;
-  --app-selected-text: 30 58 138;
-  --app-input: 241 245 249;
-  --app-border: 214 220 230;
-  --app-border-strong: 184 196 212;
-  --app-accent: 37 99 235;
-  --app-accent-hover: 29 78 216;
-  --app-accent-soft: 29 78 216;
-  --app-text: 15 23 42;
-  --app-muted: 65 78 98;
-  --app-dim: 88 102 124;
-  --app-ok: 4 120 87;
-  --app-warn: 180 83 9;
-  --app-err: 185 28 28;
-  --app-scroll-thumb: 186 198 214;
-  --app-scroll-hover: 140 155 176;
-  --banner-warn-bg: #fffbeb;
-  --banner-warn-text: #92400e;
-  --banner-warn-border: #fcd34d;
-  --pill-ok-bg: #ecfdf5;
-  --pill-ok-text: #047857;
-  --pill-ok-border: #a7f3d0;
-  --pill-warn-bg: #fffbeb;
-  --pill-warn-text: #b45309;
-  --pill-warn-border: #fde68a;
-  --pill-err-bg: #fef2f2;
-  --pill-err-text: #b91c1c;
-  --pill-err-border: #fecaca;
-  --pill-acc-bg: #eff6ff;
-  --pill-acc-text: #1d4ed8;
-  --pill-acc-border: #bfdbfe;
-  --pill-mut-bg: #f1f5f9;
-  --pill-mut-text: #475569;
-  --pill-mut-border: #cbd5e1;
+:root {
+  --app-code-size: 13px;
 }
 
 @layer base {
@@ -95,12 +141,16 @@
   html, body, #root {
     width: 100%;
     height: 100%;
-    font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
-    background: rgb(var(--app-chrome));
+    font-family: Inter, 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    background: rgb(var(--app-bg));
     color: rgb(var(--app-text));
     overflow: hidden;
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
+  }
+
+  code, pre {
+    font-size: var(--app-code-size);
   }
 
   ::-webkit-scrollbar {
@@ -122,25 +172,25 @@
   }
 
   ::selection {
-    background: rgba(59, 130, 246, 0.28);
+    background: rgba(82, 111, 240, 0.24);
   }
 }
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] bg-app-accent hover:bg-app-accent-hover text-white rounded-md
-           font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[36px] bg-app-accent hover:bg-app-accent-hover text-white rounded-[7px]
+           font-semibold text-[13px] shadow-sm transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/60 focus-visible:ring-offset-1 focus-visible:ring-offset-app-bg;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] bg-app-surface hover:bg-app-hover text-app-text rounded-md
-           font-medium text-[13px] border border-app-border-strong transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[36px] bg-app-surface hover:bg-app-hover text-app-text rounded-[7px]
+           font-semibold text-[13px] border border-app-border-strong transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[34px] rounded-md font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[36px] rounded-[7px] font-semibold text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-err/60;
     background: var(--pill-err-bg);
     color: var(--pill-err-text);
@@ -149,16 +199,36 @@
 
   .btn-ghost {
     @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-h-[32px] hover:bg-app-hover text-app-muted hover:text-app-text
-           rounded-md font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
+           rounded-[7px] font-medium text-[13px] transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none cursor-pointer
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50;
   }
 
   .surface {
-    @apply bg-app-surface border border-app-border rounded-lg;
+    @apply bg-app-surface border border-app-border rounded-[10px];
+  }
+
+  .well-indigo {
+    background: var(--well-indigo-bg);
+    color: var(--well-indigo-fg);
+  }
+
+  .well-ok {
+    background: var(--well-ok-bg);
+    color: var(--well-ok-fg);
+  }
+
+  .well-slate {
+    background: var(--well-slate-bg);
+    color: var(--well-slate-fg);
+  }
+
+  .well-warn {
+    background: var(--well-warn-bg);
+    color: var(--well-warn-fg);
   }
 
   .input {
-    @apply w-full px-3 py-1.5 min-h-[36px] bg-app-input border border-app-border-strong rounded-md
+    @apply w-full px-3 py-1.5 min-h-[36px] bg-app-input border border-app-border-strong rounded-[8px]
            text-app-text text-[13px] placeholder:text-app-dim
            focus:outline-none focus:border-app-accent focus:ring-2 focus:ring-app-accent/20
            transition-colors duration-150;
@@ -173,7 +243,7 @@
   }
 
   .pill {
-    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium leading-none whitespace-nowrap shrink-0;
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium leading-tight whitespace-nowrap shrink-0;
   }
 
   .pill-ok {
@@ -212,15 +282,26 @@
   }
 
   .banner-warn {
-    @apply rounded-md px-3.5 py-2.5 text-xs flex items-start gap-2;
+    @apply rounded-[8px] px-3.5 py-2.5 text-xs flex items-start gap-2;
     background: var(--banner-warn-bg);
     color: var(--banner-warn-text);
     border: 1px solid var(--banner-warn-border);
   }
 
   .kbd {
-    @apply inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono bg-app-input border border-app-border-strong rounded text-app-dim;
+    @apply inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono bg-app-surface border border-app-border-strong rounded text-app-dim;
   }
+}
+
+[data-density='compact'] .surface {
+  border-radius: 8px;
+}
+
+[data-density='compact'] .btn-primary,
+[data-density='compact'] .btn-secondary {
+  min-height: 30px;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
 }
 
 .wails-drag {

@@ -6,12 +6,14 @@ import {
   Check,
   CheckCircle2,
   Code2,
+  Columns2,
   Copy,
   Edit3,
   ExternalLink,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
+  GitMerge,
   KeyRound,
   Loader2,
   Lock,
@@ -45,11 +47,14 @@ import {
   findMismatchedCommits,
   fixMismatchedCommits,
   getCommitFullMessage,
+  getConflictFileDetail,
   getFileDiff,
+  getRepoRemotes,
   getWorkingTree,
   inspectRepoSafety,
   installHook,
   listCheckpoints,
+  listCommitGraph,
   listCommits,
   listRepoBranches,
   listWorkspaces,
@@ -59,12 +64,15 @@ import {
   previewConfigAction,
   removeHook,
   reauthorCommit,
-  restoreCheckpoint,
-  rewordCommit,
+  resolveConflictFile,
   resolveRepoContext,
+  restoreCheckpoint,
+  revertRepoCommit,
+  rewordCommit,
   safeCommitRepo,
   safePushRepo,
   safeSyncRepo,
+  safeSyncRepoWithStrategy,
   scrubRepoUnpushedFile,
   stageRepoFiles,
   suggestCommitMessage,
@@ -77,8 +85,10 @@ import {
 import type {
   Account,
   CheckpointInfo,
+  CommitGraphNode,
   CommitInfo,
   ConfigPreviewResult,
+  ConflictFileDetail,
   DashboardStats,
   DirectoryRule,
   MismatchedCommit,
@@ -86,6 +96,7 @@ import type {
   RepoBranchInfo,
   RepoConfigInspection,
   RepoContextResult,
+  RepoRemoteInfo,
   RepoSafetyReport,
   SafePushResult,
   WorkingTreeFile,
@@ -96,6 +107,7 @@ import { useToast } from '../components/Toast';
 
 export type NavPage =
   | 'overview'
+  | 'projects'
   | 'workspace'
   | 'accounts'
   | 'devices'
@@ -187,6 +199,20 @@ export default function WorkspaceView({
   const [shipAlert, setShipAlert] = useState<{ tone: 'warn' | 'err'; message: string; blockedBy?: string; pushResult?: SafePushResult } | null>(null);
   const [discardTarget, setDiscardTarget] = useState<WorkingTreeFile | null>(null);
   const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
+
+  // Split Diff, Conflict Resolver, Pull Strategy, Remotes & Commit Graph (Design Parity)
+  const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>('split');
+  const [pullStrategyOpen, setPullStrategyOpen] = useState(false);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [conflictTargetPath, setConflictTargetPath] = useState('');
+  const [conflictDetail, setConflictDetail] = useState<ConflictFileDetail | null>(null);
+  const [conflictManualMode, setConflictManualMode] = useState(false);
+  const [conflictManualText, setConflictManualText] = useState('');
+  const [conflictLoading, setConflictLoading] = useState(false);
+  const [historyViewMode, setHistoryViewMode] = useState<'list' | 'graph'>('graph');
+  const [commitGraphNodes, setCommitGraphNodes] = useState<CommitGraphNode[]>([]);
+  const [detailedRemotes, setDetailedRemotes] = useState<RepoRemoteInfo[]>([]);
+  const [revertOpTarget, setRevertOpTarget] = useState<CommitInfo | null>(null);
 
   // Commits state
   const [commits, setCommits] = useState<CommitInfo[]>([]);
@@ -352,13 +378,17 @@ export default function WorkspaceView({
     }
     setCommitsLoading(true);
     try {
-      const [list, ckpts] = await Promise.all([
+      const [list, ckpts, graphNodes, remList] = await Promise.all([
         listCommits(target, 20),
         listCheckpoints(target).catch(() => []),
+        listCommitGraph(target, 30).catch(() => []),
+        getRepoRemotes(target).catch(() => []),
       ]);
       if (seq !== commitsSeqRef.current) return;
       setCommits(list);
       setCheckpoints(ckpts);
+      setCommitGraphNodes(graphNodes);
+      setDetailedRemotes(remList);
       try {
         const mis = await findMismatchedCommits(target, 30);
         if (seq === commitsSeqRef.current) {
@@ -889,32 +919,72 @@ export default function WorkspaceView({
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={Boolean(busyAction)}
-                onClick={async () => {
-                  setBusyAction('sync');
-                  setShipAlert(null);
-                  try {
-                    const res = await safeSyncRepo(effectiveRepo);
-                    if (!res.success) {
-                      setShipAlert({ tone: 'warn', message: res.summary });
-                    } else {
-                      toast(res.summary, 'success');
+              <div className="inline-flex items-center rounded-[7px] border border-app-border overflow-hidden">
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={async () => {
+                    setBusyAction('sync');
+                    setShipAlert(null);
+                    try {
+                      const res = await safeSyncRepo(effectiveRepo);
+                      if (!res.success) {
+                        setShipAlert({ tone: 'warn', message: res.summary });
+                      } else {
+                        toast(res.summary, 'success');
+                      }
+                      await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setBusyAction('');
                     }
-                    await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
-                  } catch (err) {
-                    toast(String(err), 'error');
-                  } finally {
-                    setBusyAction('');
-                  }
-                }}
-                className="btn-secondary py-1 px-2.5"
-                title="Safely pull latest changes (pull --rebase --autostash)"
-              >
-                {busyAction === 'sync' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowDownUp className="w-3.5 h-3.5" />}
-                Sync{workingTree && workingTree.behindCount > 0 ? ` (↓${workingTree.behindCount})` : ''}
-              </button>
+                  }}
+                  className="btn-secondary border-0 rounded-none py-1 px-2.5"
+                  title="Safely pull latest changes (pull --rebase --autostash)"
+                >
+                  {busyAction === 'sync' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowDownUp className="w-3.5 h-3.5" />}
+                  Sync{workingTree && workingTree.behindCount > 0 ? ` (↓${workingTree.behindCount})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPullStrategyOpen(true)}
+                  className="btn-secondary border-0 border-l border-app-border rounded-none py-1 px-1.5"
+                  title="Choose Merge vs Rebase pull strategy"
+                  aria-label="Choose pull strategy"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {(workingTree?.conflictedCount || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const firstConflicted = workingTree?.files.find(
+                      (f) => f.code.includes('U') || f.status.toLowerCase().includes('conflict')
+                    ) || workingTree?.files[0];
+                    setConflictModalOpen(true);
+                    if (firstConflicted) {
+                      setConflictTargetPath(firstConflicted.path);
+                      setConflictManualMode(false);
+                      setConflictLoading(true);
+                      try {
+                        const det = await getConflictFileDetail(effectiveRepo, firstConflicted.path);
+                        setConflictDetail(det);
+                        setConflictManualText(det.rawContent);
+                      } catch (err) {
+                        toast(String(err), 'error');
+                      } finally {
+                        setConflictLoading(false);
+                      }
+                    }
+                  }}
+                  className="btn-danger py-1 px-2.5"
+                >
+                  Resolve Conflicts ({workingTree?.conflictedCount})
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1280,37 +1350,125 @@ export default function WorkspaceView({
                 )}
               </div>
 
-              {/* Right Pane: Diff Preview & Safe Commit Box */}
+              {/* Right Pane: Diff Preview (Split vs Unified, Design Spec download (71).svg) & Safe Commit Box */}
               <div className="lg:col-span-7 space-y-3 min-w-0">
                 <div className="surface overflow-hidden">
-                  <div className="px-3.5 py-2 border-b border-app-border flex items-center justify-between text-xs bg-app-input/40">
+                  <div className="px-3.5 py-2 border-b border-app-border flex items-center justify-between gap-2 text-xs bg-app-input/40">
                     <span className="font-mono text-app-text truncate">
                       {selectedFile
                         ? `${selectedFile.staged ? 'Staged Diff' : 'Working Diff'}: ${selectedFile.path}`
                         : 'Select a modified file to inspect diff'}
                     </span>
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded bg-app-surface border border-app-border shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewMode('split')}
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 ${
+                          diffViewMode === 'split' ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:text-app-text'
+                        }`}
+                      >
+                        <Columns2 className="w-3 h-3" /> Split
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDiffViewMode('unified')}
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                          diffViewMode === 'unified' ? 'bg-app-selected text-app-selected-text' : 'text-app-muted hover:text-app-text'
+                        }`}
+                      >
+                        Unified
+                      </button>
+                    </div>
                   </div>
-                  <div className="max-h-64 overflow-y-auto bg-app-input/30 p-3 font-mono text-[11px] leading-relaxed select-text">
+                  <div className="max-h-72 overflow-y-auto bg-app-input/30 font-mono text-[11px] leading-relaxed select-text">
                     {diffLoading ? (
-                      <div className="text-app-muted">Loading diff...</div>
+                      <div className="p-3 text-app-muted">Loading diff...</div>
                     ) : !diffText ? (
-                      <div className="text-app-dim">Select any file on the left to review changes line by line.</div>
-                    ) : (
-                      diffText.split('\n').map((line, i) => {
-                        const cls = line.startsWith('+') && !line.startsWith('+++')
-                          ? 'text-app-ok bg-app-ok/10 px-1 rounded-xs'
-                          : line.startsWith('-') && !line.startsWith('---')
-                          ? 'text-app-err bg-app-err/10 px-1 rounded-xs'
-                          : line.startsWith('@@')
-                          ? 'text-app-accent-soft'
-                          : 'text-app-muted';
-                        return (
-                          <div key={i} className={`whitespace-pre-wrap break-all ${cls}`}>
-                            {line || ' '}
-                          </div>
-                        );
-                      })
-                    )}
+                      <div className="p-3 text-app-dim">Select any file on the left to review changes line by line.</div>
+                    ) : diffViewMode === 'unified' ? (
+                      <div className="p-3">
+                        {diffText.split('\n').map((line, i) => {
+                          const cls = line.startsWith('+') && !line.startsWith('+++')
+                            ? 'text-app-ok bg-app-ok/10 px-1 rounded-xs'
+                            : line.startsWith('-') && !line.startsWith('---')
+                            ? 'text-app-err bg-app-err/10 px-1 rounded-xs'
+                            : line.startsWith('@@')
+                            ? 'text-app-accent-soft'
+                            : 'text-app-muted';
+                          return (
+                            <div key={i} className={`whitespace-pre-wrap break-all ${cls}`}>
+                              {line || ' '}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (() => {
+                      const rows: { oldNo: string; oldLine: string; oldCls: string; newNo: string; newLine: string; newCls: string }[] = [];
+                      let oldN = 0;
+                      let newN = 0;
+                      for (const line of diffText.split('\n')) {
+                        if (line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('---') || line.startsWith('+++')) {
+                          continue;
+                        }
+                        const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+                        if (hunk) {
+                          oldN = Number(hunk[1]);
+                          newN = Number(hunk[2]);
+                          rows.push({
+                            oldNo: '··',
+                            oldLine: line,
+                            oldCls: 'text-app-accent-soft bg-app-selected/25',
+                            newNo: '··',
+                            newLine: '',
+                            newCls: 'text-app-accent-soft bg-app-selected/25',
+                          });
+                        } else if (line.startsWith('-')) {
+                          rows.push({
+                            oldNo: String(oldN++),
+                            oldLine: line.slice(1),
+                            oldCls: 'text-app-err bg-app-err/10',
+                            newNo: '',
+                            newLine: '',
+                            newCls: 'bg-app-hover/30',
+                          });
+                        } else if (line.startsWith('+')) {
+                          rows.push({
+                            oldNo: '',
+                            oldLine: '',
+                            oldCls: 'bg-app-hover/30',
+                            newNo: String(newN++),
+                            newLine: line.slice(1),
+                            newCls: 'text-app-ok bg-app-ok/10',
+                          });
+                        } else {
+                          const content = line.startsWith(' ') ? line.slice(1) : line;
+                          rows.push({
+                            oldNo: oldN > 0 ? String(oldN++) : '',
+                            oldLine: content,
+                            oldCls: 'text-app-muted',
+                            newNo: newN > 0 ? String(newN++) : '',
+                            newLine: content,
+                            newCls: 'text-app-muted',
+                          });
+                        }
+                      }
+                      return (
+                        <div className="divide-y divide-app-border/40">
+                          {rows.map((r, idx) => (
+                            <div key={idx} className="grid grid-cols-2 divide-x divide-app-border">
+                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 overflow-x-auto ${r.oldCls}`}>
+                                <span className="w-7 text-right text-app-dim shrink-0 select-none">{r.oldNo}</span>
+                                <span className="whitespace-pre shrink-0">{r.oldLine || ' '}</span>
+                              </div>
+                              <div className={`px-2 py-0.5 flex gap-2 min-w-0 overflow-x-auto ${r.newCls}`}>
+                                <span className="w-7 text-right text-app-dim shrink-0 select-none">{r.newNo}</span>
+                                <span className="whitespace-pre shrink-0">{r.newLine || ' '}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1346,12 +1504,12 @@ export default function WorkspaceView({
                     placeholder="Commit message (checks locked author & blocks staged .env secrets)..."
                     className="input font-mono text-xs resize-none"
                   />
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <span className="text-[11px] text-app-muted truncate">
+                  <div className="space-y-2.5 text-xs">
+                    <div className="text-[11px] text-app-muted break-words">
                       Commits as <code className="font-mono text-app-text">{inspection?.effectiveEmail || 'unset'}</code>
                       {workingTree.stagedCount === 0 ? ' (will stage non-secret edits)' : ` · ${workingTree.stagedCount} staged`}
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
+                    </div>
+                    <div className="flex items-center justify-end gap-2 flex-wrap">
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
@@ -1906,7 +2064,7 @@ export default function WorkspaceView({
                   value={checkpointLabel}
                   onChange={(e) => setCheckpointLabel(e.target.value)}
                   placeholder="Optional label (e.g., before refactor)"
-                  className="input py-1 text-xs w-48"
+                  className="input py-1 text-xs w-64"
                 />
                 <button
                   type="button"
@@ -2009,6 +2167,26 @@ export default function WorkspaceView({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <div className="inline-flex rounded-[7px] border border-app-border bg-app-input p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryViewMode('graph')}
+                    className={`px-2 py-0.5 rounded font-medium ${
+                      historyViewMode === 'graph' ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted'
+                    }`}
+                  >
+                    Graph View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryViewMode('list')}
+                    className={`px-2 py-0.5 rounded font-medium ${
+                      historyViewMode === 'list' ? 'bg-app-surface text-app-text shadow-sm' : 'text-app-muted'
+                    }`}
+                  >
+                    Author Audit
+                  </button>
+                </div>
                 {unpushedMismatched.length > 0 && (
                   <button
                     type="button"
@@ -2049,6 +2227,66 @@ export default function WorkspaceView({
 
             {commitsLoading ? (
               <div className="p-6 text-center text-xs text-app-muted">Scanning commits...</div>
+            ) : historyViewMode === 'graph' && commitGraphNodes.length > 0 ? (
+              <div className="divide-y divide-app-border">
+                {commitGraphNodes.map((n, idx) => {
+                  const isMerge = (n.parents?.length || 0) > 1;
+                  return (
+                    <div key={n.hash} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-app-hover/40 text-xs">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {/* Visual Commit Rail */}
+                        <div className="flex items-center gap-1 shrink-0 w-7 justify-center relative">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full border-2 ${
+                              n.refs?.length
+                                ? 'bg-app-accent border-app-accent'
+                                : isMerge
+                                ? 'bg-app-warn border-app-warn'
+                                : 'bg-app-surface border-app-accent-soft'
+                            }`}
+                          />
+                          {idx < commitGraphNodes.length - 1 && (
+                            <span className="sr-only">to parent</span>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="pill-accent font-mono">{n.shortHash}</span>
+                            {n.refs?.map((rf) => (
+                              <span key={rf} className="pill-ok font-mono text-[10px]">
+                                {rf}
+                              </span>
+                            ))}
+                            <span className="font-medium text-app-text truncate">{n.subject}</span>
+                          </div>
+                          <div className="text-[11px] font-mono text-app-muted mt-0.5 truncate">
+                            {n.authorName} &lt;{n.authorEmail}&gt; · {new Date(n.date).toLocaleDateString()}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevertOpTarget({
+                            hash: n.hash,
+                            shortHash: n.shortHash,
+                            authorName: n.authorName,
+                            authorEmail: n.authorEmail,
+                            committerName: n.authorName,
+                            committerEmail: n.authorEmail,
+                            subject: n.subject,
+                            date: n.date,
+                            isPushed: n.isPushed,
+                          })
+                        }
+                        className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Recover / Revert...
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             ) : commits.length === 0 ? (
               <div className="p-6 text-center text-xs text-app-dim">No commits in this repository yet.</div>
             ) : (
@@ -2104,6 +2342,15 @@ export default function WorkspaceView({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             Edit Message
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRevertOpTarget(c)}
+                            className="btn-ghost py-1"
+                            title="Revert or soft-reset safely by outcome"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Recover...
                           </button>
                           <button
                             type="button"
@@ -2535,6 +2782,241 @@ export default function WorkspaceView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Pull Integration Strategy (Design Spec download (79).svg) */}
+      <Modal
+        open={pullStrategyOpen}
+        onClose={() => setPullStrategyOpen(false)}
+        title="Choose how to integrate remote changes"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-app-muted">Select a pull strategy for syncing <code className="font-mono">{effectiveRepo}</code>:</p>
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={async () => {
+                setPullStrategyOpen(false);
+                setBusyAction('sync');
+                try {
+                  const res = await safeSyncRepoWithStrategy(effectiveRepo, 'rebase');
+                  toast(res.summary, res.success ? 'success' : 'warning');
+                  await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+              className="w-full p-3.5 rounded-[10px] border border-app-border hover:border-app-accent text-left bg-app-surface space-y-1 transition-colors"
+            >
+              <div className="font-semibold text-app-text">Rebase + Auto-Stash (Recommended)</div>
+              <div className="text-app-muted">Saves local edits safely, replays your unpushed commits cleanly on top of upstream history.</div>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={async () => {
+                setPullStrategyOpen(false);
+                setBusyAction('sync');
+                try {
+                  const res = await safeSyncRepoWithStrategy(effectiveRepo, 'merge');
+                  toast(res.summary, res.success ? 'success' : 'warning');
+                  await Promise.all([loadWorkingTree(effectiveRepo), loadCommits(effectiveRepo), onRefresh()]);
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+              className="w-full p-3.5 rounded-[10px] border border-app-border hover:border-app-accent text-left bg-app-surface space-y-1 transition-colors"
+            >
+              <div className="font-semibold text-app-text">Merge Commit</div>
+              <div className="text-app-muted">Preserves both local and remote histories and creates a standard merge commit when needed.</div>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal: 3-Way Interactive Merge Conflict Editor (Design Spec download (72).svg) */}
+      <Modal
+        open={conflictModalOpen}
+        onClose={() => setConflictModalOpen(false)}
+        title={`Merge Conflict Editor — ${conflictTargetPath || 'Conflicted Files'}`}
+        width="max-w-3xl"
+      >
+        <div className="space-y-3 text-xs">
+          {workingTree && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {workingTree.files
+                .filter((f) => f.code.includes('U') || f.status.toLowerCase().includes('conflict'))
+                .map((cf) => (
+                  <button
+                    key={cf.path}
+                    type="button"
+                    onClick={async () => {
+                      setConflictTargetPath(cf.path);
+                      setConflictManualMode(false);
+                      setConflictLoading(true);
+                      try {
+                        const det = await getConflictFileDetail(effectiveRepo, cf.path);
+                        setConflictDetail(det);
+                        setConflictManualText(det.rawContent);
+                      } finally {
+                        setConflictLoading(false);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-[7px] font-mono ${
+                      conflictTargetPath === cf.path ? 'bg-app-selected text-app-selected-text font-semibold' : 'bg-app-input text-app-muted'
+                    }`}
+                  >
+                    {cf.path}
+                  </button>
+                ))}
+            </div>
+          )}
+
+          {conflictLoading ? (
+            <div className="py-8 text-center text-app-muted">Parsing conflict markers...</div>
+          ) : !conflictDetail ? (
+            <div className="surface p-6 text-center text-app-muted">Select a conflicted file above to inspect markers.</div>
+          ) : conflictManualMode ? (
+            <div className="space-y-2">
+              <textarea
+                rows={12}
+                value={conflictManualText}
+                onChange={(e) => setConflictManualText(e.target.value)}
+                className="input font-mono text-xs"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setConflictManualMode(false)} className="btn-secondary">
+                  Back to Side-by-Side
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await resolveConflictFile(effectiveRepo, conflictDetail.filePath, 'manual', conflictManualText);
+                      toast(`Resolved & staged ${conflictDetail.filePath}`, 'success');
+                      setConflictModalOpen(false);
+                      await loadWorkingTree(effectiveRepo);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
+                  }}
+                  className="btn-primary"
+                >
+                  Save Manual Resolution &amp; Stage
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {conflictDetail.hunks.length === 0 ? (
+                <div className="p-4 rounded bg-app-input border border-app-border text-app-muted">
+                  No standard conflict markers found; switch to Manual Edit if needed.
+                </div>
+              ) : (
+                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                  {conflictDetail.hunks.map((h) => (
+                    <div key={h.index} className="surface overflow-hidden">
+                      <div className="grid grid-cols-2 divide-x divide-app-border border-b border-app-border bg-app-input/70 text-[11px] font-mono">
+                        <div className="px-3 py-1.5 text-app-accent-soft font-semibold">CURRENT · {h.currentLabel}</div>
+                        <div className="px-3 py-1.5 text-app-ok font-semibold">INCOMING · {h.incomingLabel}</div>
+                      </div>
+                      <div className="grid grid-cols-2 divide-x divide-app-border font-mono text-[11px]">
+                        <pre className="p-3 overflow-x-auto whitespace-pre-wrap text-app-text bg-app-accent/5">{h.currentText || ' '}</pre>
+                        <pre className="p-3 overflow-x-auto whitespace-pre-wrap text-app-text bg-app-ok/5">{h.incomingText || ' '}</pre>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-app-border">
+                <span className="text-[11px] text-app-muted">
+                  {detailedRemotes.length > 0 ? `Remote: ${detailedRemotes[0].name}` : 'Apply resolution and mark file resolved:'}
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(['current', 'incoming', 'both'] as const).map((strategy) => (
+                    <button
+                      key={strategy}
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await resolveConflictFile(effectiveRepo, conflictDetail.filePath, strategy);
+                          toast(`Resolved '${conflictDetail.filePath}' (${strategy}) & staged`, 'success');
+                          setConflictModalOpen(false);
+                          await loadWorkingTree(effectiveRepo);
+                        } catch (err) {
+                          toast(String(err), 'error');
+                        }
+                      }}
+                      className={strategy === 'current' ? 'btn-secondary py-1' : 'btn-primary py-1'}
+                    >
+                      Accept {strategy}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setConflictManualMode(true)}
+                    className="btn-ghost py-1"
+                  >
+                    Edit manually
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Modal: Outcome-Based History Recovery (Design Spec download (73).svg) */}
+      <Modal
+        open={Boolean(revertOpTarget)}
+        onClose={() => setRevertOpTarget(null)}
+        title={`Recover Commit: ${revertOpTarget?.shortHash || ''}`}
+      >
+        {revertOpTarget && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-[8px] bg-app-input border border-app-border">
+              <div className="font-semibold text-app-text">{revertOpTarget.subject}</div>
+              <div className="font-mono text-[11px] text-app-muted mt-0.5">
+                {revertOpTarget.authorName} &lt;{revertOpTarget.authorEmail}&gt;
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busyAction === 'revert-commit'}
+              onClick={async () => {
+                setBusyAction('revert-commit');
+                try {
+                  await revertRepoCommit(effectiveRepo, revertOpTarget.hash);
+                  toast(`Created revert commit undoing ${revertOpTarget.shortHash}`, 'success');
+                  setRevertOpTarget(null);
+                  await Promise.all([loadCommits(effectiveRepo), loadWorkingTree(effectiveRepo)]);
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+              className="w-full p-3.5 rounded-[10px] border border-app-border hover:border-app-accent text-left bg-app-surface space-y-1 transition-colors"
+            >
+              <div className="font-semibold text-app-text">Revert commit (Safe on shared branches)</div>
+              <div className="text-app-muted">Creates a new commit that cleanly undoes the changes without rewriting existing history.</div>
+            </button>
+            <button
+              type="button"
+              disabled={!workingTree?.canUndoCommit}
+              onClick={() => {
+                setRevertOpTarget(null);
+                setConfirmUndoOpen(true);
+              }}
+              className="w-full p-3.5 rounded-[10px] border border-app-border hover:border-app-accent text-left bg-app-surface space-y-1 transition-colors disabled:opacity-50"
+            >
+              <div className="font-semibold text-app-text">Soft reset HEAD~1 (Local unpushed work only)</div>
+              <div className="text-app-muted">Uncommits the latest local commit while keeping all edited files staged cleanly.</div>
+            </button>
+          </div>
+        )}
       </Modal>
     </div>
   );

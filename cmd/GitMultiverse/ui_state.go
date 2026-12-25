@@ -11,37 +11,55 @@ import (
 
 var uiStateMu sync.Mutex
 
-// WorkbenchUIState stores persistent VS Code-style window dimensions, zoom level,
-// panel visibility, and last active context so reopening restores the workspace seamlessly.
-type WorkbenchUIState struct {
-	WindowWidth  int      `json:"windowWidth"`
-	WindowHeight int      `json:"windowHeight"`
-	Maximized    bool     `json:"maximized"`
-	ZoomLevel    float64  `json:"zoomLevel"`
-	Theme        string   `json:"theme"`
-	ExplorerOpen bool     `json:"explorerOpen"`
-	OutputOpen   bool     `json:"outputOpen"`
-	ActiveTab    string   `json:"activeTab"`
-	ActiveRepo   string   `json:"activeRepo"`
-	AccountsSub  string   `json:"accountsSub"`
-	ReposSub     string   `json:"reposSub"`
-	SystemSub    string   `json:"systemSub"`
-	ScanRoots    []string `json:"scanRoots,omitempty"`
+// ProjectGroup lets users organize related local repositories into a named project view.
+type ProjectGroup struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	RepoPaths   []string `json:"repoPaths"`
 }
+
+// WorkbenchUIState stores persistent desktop window dimensions, zoom level, theme/density,
+// pinned/grouped projects, panel visibility, and last active context across restarts.
+type WorkbenchUIState struct {
+	VisualSpecVersion int            `json:"visualSpecVersion,omitempty"`
+	WindowWidth       int            `json:"windowWidth"`
+	WindowHeight      int            `json:"windowHeight"`
+	Maximized         bool           `json:"maximized"`
+	ZoomLevel         float64        `json:"zoomLevel"`
+	Theme             string         `json:"theme"`
+	Density           string         `json:"density,omitempty"`
+	CodeFontSize      int            `json:"codeFontSize,omitempty"`
+	ExplorerOpen      bool           `json:"explorerOpen"`
+	OutputOpen        bool           `json:"outputOpen"`
+	ActiveTab         string         `json:"activeTab"`
+	ActiveRepo        string         `json:"activeRepo"`
+	AccountsSub       string         `json:"accountsSub"`
+	ReposSub          string         `json:"reposSub"`
+	SystemSub         string         `json:"systemSub"`
+	ScanRoots         []string       `json:"scanRoots,omitempty"`
+	PinnedRepos       []string       `json:"pinnedRepos,omitempty"`
+	ProjectGroups     []ProjectGroup `json:"projectGroups,omitempty"`
+}
+
+const currentVisualSpecVersion = 2
 
 func defaultWorkbenchUIState() WorkbenchUIState {
 	return WorkbenchUIState{
-		WindowWidth:  1240,
-		WindowHeight: 800,
-		Maximized:    false,
-		ZoomLevel:    1.0,
-		Theme:        "dark",
-		ExplorerOpen: true,
-		OutputOpen:   false,
-		ActiveTab:    "overview",
-		AccountsSub:  "profiles",
-		ReposSub:     "clone",
-		SystemSub:    "general",
+		VisualSpecVersion: currentVisualSpecVersion,
+		WindowWidth:       1280,
+		WindowHeight:      820,
+		Maximized:         false,
+		ZoomLevel:         1.0,
+		Theme:             "light",
+		Density:           "comfortable",
+		CodeFontSize:      13,
+		ExplorerOpen:      true,
+		OutputOpen:        false,
+		ActiveTab:         "overview",
+		AccountsSub:       "profiles",
+		ReposSub:          "clone",
+		SystemSub:         "general",
 	}
 }
 
@@ -58,6 +76,14 @@ func workbenchStateFilePath() string {
 
 func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 	def := defaultWorkbenchUIState()
+	if st.VisualSpecVersion < currentVisualSpecVersion {
+		// Upgrade legacy pre-spec dark default once so upgraded installations open in the design-matched theme;
+		// user theme toggles afterward save VisualSpecVersion = 2 and persist indefinitely.
+		if st.Theme == "" || st.Theme == "dark" {
+			st.Theme = def.Theme
+		}
+		st.VisualSpecVersion = currentVisualSpecVersion
+	}
 	if st.WindowWidth < 820 || st.WindowWidth > 3840 {
 		st.WindowWidth = def.WindowWidth
 	}
@@ -73,11 +99,19 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 			st.ZoomLevel = 1.60
 		}
 	}
-	if st.Theme != "light" {
-		st.Theme = "dark"
+	switch st.Theme {
+	case "light", "dark", "system":
+	default:
+		st.Theme = def.Theme
+	}
+	if st.Density != "compact" {
+		st.Density = "comfortable"
+	}
+	if st.CodeFontSize < 12 || st.CodeFontSize > 16 {
+		st.CodeFontSize = def.CodeFontSize
 	}
 	switch st.ActiveTab {
-	case "overview", "workspace", "accounts", "devices", "repos", "rules", "guard", "system":
+	case "overview", "projects", "workspace", "accounts", "devices", "repos", "rules", "guard", "system":
 	default:
 		st.ActiveTab = def.ActiveTab
 	}
@@ -90,10 +124,13 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 	if st.SystemSub == "" {
 		st.SystemSub = def.SystemSub
 	}
-	if len(st.ScanRoots) > 0 {
-		seen := make(map[string]bool, len(st.ScanRoots))
-		cleaned := make([]string, 0, len(st.ScanRoots))
-		for _, r := range st.ScanRoots {
+	cleanPathSlice := func(items []string) []string {
+		if len(items) == 0 {
+			return nil
+		}
+		seen := make(map[string]bool, len(items))
+		cleaned := make([]string, 0, len(items))
+		for _, r := range items {
 			trimmed := strings.TrimSpace(r)
 			if trimmed == "" {
 				continue
@@ -108,7 +145,12 @@ func normalizeWorkbenchUIState(st WorkbenchUIState) WorkbenchUIState {
 				cleaned = append(cleaned, norm)
 			}
 		}
-		st.ScanRoots = cleaned
+		return cleaned
+	}
+	st.ScanRoots = cleanPathSlice(st.ScanRoots)
+	st.PinnedRepos = cleanPathSlice(st.PinnedRepos)
+	for i := range st.ProjectGroups {
+		st.ProjectGroups[i].RepoPaths = cleanPathSlice(st.ProjectGroups[i].RepoPaths)
 	}
 	return st
 }

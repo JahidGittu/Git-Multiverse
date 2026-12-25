@@ -476,20 +476,32 @@ export interface OutputLogEntry {
   message: string;
 }
 
+export interface ProjectGroup {
+  id: string;
+  name: string;
+  description?: string;
+  repoPaths: string[];
+}
+
 export interface WorkbenchUIState {
+  visualSpecVersion?: number;
   windowWidth: number;
   windowHeight: number;
   maximized: boolean;
   zoomLevel: number;
-  theme: 'dark' | 'light';
+  theme: 'dark' | 'light' | 'system';
+  density?: 'comfortable' | 'compact';
+  codeFontSize?: number;
   explorerOpen: boolean;
   outputOpen: boolean;
-  activeTab: 'overview' | 'workspace' | 'accounts' | 'devices' | 'repos' | 'rules' | 'guard' | 'system';
+  activeTab: 'overview' | 'projects' | 'workspace' | 'accounts' | 'devices' | 'repos' | 'rules' | 'guard' | 'system';
   activeRepo: string;
   accountsSub: 'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth';
   reposSub: 'clone' | 'rules';
-  systemSub: 'general' | 'cli' | 'health' | 'backup';
+  systemSub: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help';
   scanRoots?: string[];
+  pinnedRepos?: string[];
+  projectGroups?: ProjectGroup[];
 }
 
 export interface RepoAuthTestResult {
@@ -1235,4 +1247,71 @@ export interface WorkspaceProjectHealthReport {
   manifestNotice?: string;
   projects: ProjectHealthItem[];
   generatedAt: string;
+}
+
+export interface EnvCompareCell {
+  profile: string;
+  state: 'present' | 'missing' | 'empty' | 'encrypted' | string;
+  digest?: string;
+}
+
+export interface EnvCompareRow {
+  key: string;
+  rowStatus: 'same' | 'different' | 'partial' | 'encrypted' | string;
+  cells: EnvCompareCell[];
+}
+
+export interface EnvCompareReport {
+  repoPath: string;
+  profiles: string[];
+  rows: EnvCompareRow[];
+}
+
+export interface ConflictHunk {
+  index: number;
+  currentLabel: string;
+  incomingLabel: string;
+  currentText: string;
+  incomingText: string;
+}
+
+export interface ConflictFileDetail {
+  filePath: string;
+  hunks: ConflictHunk[];
+  rawContent: string;
+}
+
+export interface RuleSimulationMatch {
+  path: string;
+  severity: 'block' | 'warn' | string;
+  rule: string;
+  detail: string;
+}
+
+export interface RuleSimulationReport {
+  repoPath: string;
+  filesChecked: number;
+  wouldBlock: number;
+  wouldWarn: number;
+  identityOk: boolean;
+  matches: RuleSimulationMatch[];
+}
+
+export interface RepoRemoteInfo {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+  protocol: 'ssh' | 'https' | 'local' | 'other' | string;
+}
+
+export interface CommitGraphNode {
+  hash: string;
+  shortHash: string;
+  parents?: string[];
+  refs?: string[];
+  authorName: string;
+  authorEmail: string;
+  subject: string;
+  date: string;
+  isPushed: boolean;
 }

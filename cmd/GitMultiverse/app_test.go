@@ -160,31 +160,34 @@ func TestWorkbenchUIStatePersistenceAndClamping(t *testing.T) {
 	stateFile := filepath.Join(tmpDir, "workbench_state.json")
 	t.Setenv("GITM_UI_STATE_FILE", stateFile)
 
-	// Initial load uses sane defaults
+	// Initial load uses sane design-matched defaults
 	def := LoadWorkbenchUIState()
-	if def.WindowWidth != 1240 || def.WindowHeight != 800 || def.ZoomLevel != 1.0 || !def.ExplorerOpen || def.Theme != "dark" || def.ActiveTab != "overview" {
+	if def.WindowWidth != 1280 || def.WindowHeight != 820 || def.ZoomLevel != 1.0 || !def.ExplorerOpen || def.Theme != "light" || def.ActiveTab != "overview" {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
 	// Out-of-range values clamp cleanly when persisted
 	if err := SaveWorkbenchUIState(WorkbenchUIState{
-		WindowWidth:  1500,
-		WindowHeight: 920,
-		Maximized:    true,
-		ZoomLevel:    2.5,
-		Theme:        "light",
-		ExplorerOpen: false,
-		OutputOpen:   true,
-		ActiveTab:    "rules",
-		ActiveRepo:   `C:\Projects\Demo`,
-		ReposSub:     "clone",
+		VisualSpecVersion: currentVisualSpecVersion,
+		WindowWidth:       1500,
+		WindowHeight:      920,
+		Maximized:         true,
+		ZoomLevel:         2.5,
+		Theme:             "dark",
+		Density:           "compact",
+		CodeFontSize:      15,
+		ExplorerOpen:      false,
+		OutputOpen:        true,
+		ActiveTab:         "rules",
+		ActiveRepo:        `C:\Projects\Demo`,
+		ReposSub:          "clone",
 	}); err != nil {
 		t.Fatalf("SaveWorkbenchUIState: %v", err)
 	}
 
 	loaded := LoadWorkbenchUIState()
-	if loaded.WindowWidth != 1500 || loaded.WindowHeight != 920 || !loaded.Maximized || loaded.Theme != "light" {
-		t.Fatalf("expected saved window bounds 1500x920 maximized + light theme, got %+v", loaded)
+	if loaded.WindowWidth != 1500 || loaded.WindowHeight != 920 || !loaded.Maximized || loaded.Theme != "dark" || loaded.Density != "compact" || loaded.CodeFontSize != 15 {
+		t.Fatalf("expected saved window bounds 1500x920 maximized + dark theme, got %+v", loaded)
 	}
 	if loaded.ZoomLevel != 1.60 {
 		t.Fatalf("expected clamped zoom 1.60, got %v", loaded.ZoomLevel)

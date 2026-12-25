@@ -86,6 +86,11 @@ import type {
   WorkspaceCleanPreview,
   WorkspaceCleanResult,
   WorkspaceProjectHealthReport,
+  EnvCompareReport,
+  ConflictFileDetail,
+  RuleSimulationReport,
+  RepoRemoteInfo,
+  CommitGraphNode,
 } from './types';
 
 declare global {
@@ -462,11 +467,14 @@ let previewInstallStep = 0;
 let previewUninstallStep = 0;
 let previewScanRootsCache: string[] = ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'];
 let previewWorkbenchStateCache: WorkbenchUIState = {
-  windowWidth: 1240,
-  windowHeight: 800,
+  visualSpecVersion: 2,
+  windowWidth: 1280,
+  windowHeight: 820,
   maximized: false,
   zoomLevel: 1.0,
-  theme: 'dark',
+  theme: 'light',
+  density: 'comfortable',
+  codeFontSize: 13,
   explorerOpen: true,
   outputOpen: false,
   activeTab: 'overview',
@@ -474,6 +482,15 @@ let previewWorkbenchStateCache: WorkbenchUIState = {
   accountsSub: 'profiles',
   reposSub: 'clone',
   systemSub: 'general',
+  pinnedRepos: ['C:\\Users\\dev\\Projects\\Git-Multiverse'],
+  projectGroups: [
+    {
+      id: 'grp-dokani',
+      name: 'Dokani SaaS',
+      description: 'Core platform services & client portal',
+      repoPaths: ['C:\\Users\\dev\\Projects\\Git-Multiverse', 'C:\\Users\\dev\\Projects\\ClientSite\\images'],
+    },
+  ],
 };
 
 async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
@@ -1114,11 +1131,14 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'SaveWorkbenchState': {
       const s = (args[0] || {}) as Partial<WorkbenchUIState>;
       previewWorkbenchStateCache = {
-        windowWidth: Number(s.windowWidth) || 1240,
-        windowHeight: Number(s.windowHeight) || 800,
+        visualSpecVersion: 2,
+        windowWidth: Number(s.windowWidth) || 1280,
+        windowHeight: Number(s.windowHeight) || 820,
         maximized: Boolean(s.maximized),
         zoomLevel: Number(s.zoomLevel) || 1.0,
-        theme: s.theme === 'light' ? 'light' : 'dark',
+        theme: s.theme === 'dark' || s.theme === 'system' ? s.theme : 'light',
+        density: s.density === 'compact' ? 'compact' : 'comfortable',
+        codeFontSize: Number(s.codeFontSize) || 13,
         explorerOpen: s.explorerOpen !== false,
         outputOpen: Boolean(s.outputOpen),
         activeTab: s.activeTab || 'overview',
@@ -1126,10 +1146,97 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         accountsSub: s.accountsSub || 'profiles',
         reposSub: s.reposSub || 'clone',
         systemSub: s.systemSub || 'general',
-        scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots.filter((r): r is string => typeof r === 'string') : undefined,
+        scanRoots: Array.isArray(s.scanRoots) ? s.scanRoots.filter((r): r is string => typeof r === 'string') : previewWorkbenchStateCache.scanRoots,
+        pinnedRepos: Array.isArray(s.pinnedRepos) ? s.pinnedRepos : previewWorkbenchStateCache.pinnedRepos,
+        projectGroups: Array.isArray(s.projectGroups) ? s.projectGroups : previewWorkbenchStateCache.projectGroups,
       };
       return undefined as T;
     }
+    case 'CompareRepoEnvironments': {
+      return {
+        repoPath: String(args[0] || ''),
+        profiles: ['.env.development', '.env.staging', '.env.production'],
+        rows: [
+          {
+            key: 'DATABASE_URL',
+            rowStatus: 'different',
+            cells: [
+              { profile: '.env.development', state: 'present', digest: 'a1b2c3d4' },
+              { profile: '.env.staging', state: 'present', digest: 'b2c3d4e5' },
+              { profile: '.env.production', state: 'present', digest: 'c3d4e5f6' },
+            ],
+          },
+          {
+            key: 'APP_ENV',
+            rowStatus: 'same',
+            cells: [
+              { profile: '.env.development', state: 'present', digest: '1111aaaa' },
+              { profile: '.env.staging', state: 'present', digest: '1111aaaa' },
+              { profile: '.env.production', state: 'present', digest: '1111aaaa' },
+            ],
+          },
+          {
+            key: 'SENTRY_DSN',
+            rowStatus: 'partial',
+            cells: [
+              { profile: '.env.development', state: 'missing' },
+              { profile: '.env.staging', state: 'present', digest: '99887766' },
+              { profile: '.env.production', state: 'present', digest: '99887766' },
+            ],
+          },
+        ],
+      } satisfies EnvCompareReport as T;
+    }
+    case 'SaveRepoEnvVariable':
+    case 'CreateRepoEnvProfile':
+    case 'ResolveConflictFile':
+    case 'RevertRepoCommit':
+    case 'DeleteLocalRepositoryDir':
+    case 'SetSessionLockPasscode':
+    case 'ClearSessionLockPasscode':
+      return undefined as T;
+    case 'GetSessionLockEnabled':
+      return false as T;
+    case 'VerifySessionLockPasscode':
+      return true as T;
+    case 'GetConflictFileDetail':
+      return {
+        filePath: String(args[1] || 'src/App.tsx'),
+        rawContent: '<<<<<<< HEAD\nconst route = "/dashboard";\n=======\nconst route = "/workspace";\n>>>>>>> feature',
+        hunks: [
+          {
+            index: 0,
+            currentLabel: 'HEAD (main)',
+            incomingLabel: 'feature/workspace',
+            currentText: 'const route = "/dashboard";',
+            incomingText: 'const route = "/workspace";',
+          },
+        ],
+      } satisfies ConflictFileDetail as T;
+    case 'SimulateRepoRules':
+      return {
+        repoPath: String(args[0] || ''),
+        filesChecked: 48,
+        wouldBlock: 2,
+        wouldWarn: 1,
+        identityOk: true,
+        matches: [
+          { path: '.env.production', severity: 'block', rule: 'Block plaintext .env secret files', detail: 'Unencrypted .env profile detected; encrypt to .env.gitm or ignore via .gitignore.' },
+          { path: 'secrets/dev-key.pem', severity: 'block', rule: 'Block private key material', detail: 'Key/certificate file matches sensitive material policy.' },
+          { path: 'src/config/dev.ts', severity: 'warn', rule: 'Inline token / key pattern', detail: 'Matched test credential pattern in preview scan.' },
+        ],
+      } satisfies RuleSimulationReport as T;
+    case 'GetRepoRemotes':
+      return [
+        { name: 'origin', fetchUrl: 'https://github.com/alex-dev/git-multiverse.git', pushUrl: 'https://github.com/alex-dev/git-multiverse.git', protocol: 'https' },
+      ] satisfies RepoRemoteInfo[] as T;
+    case 'ListCommitGraph':
+      return [
+        { hash: 'a1b2c3d4e5f6', shortHash: 'a1b2c3d', parents: ['99887766'], refs: ['HEAD -> main', 'origin/main'], authorName: 'Alex Dev', authorEmail: 'alex@personal.dev', subject: 'feat: design-matched workbench UI shell', date: new Date().toISOString(), isPushed: true },
+        { hash: '998877665544', shortHash: '9988776', parents: ['11223344'], refs: [], authorName: 'Alex Dev', authorEmail: 'alex@personal.dev', subject: 'feat(auth): GitHub permission scope manager', date: new Date(Date.now() - 3600000).toISOString(), isPushed: true },
+      ] satisfies CommitGraphNode[] as T;
+    case 'SafeSyncRepoWithStrategy':
+      return { success: true, conflict: false, summary: `Synced cleanly via ${String(args[1] || 'rebase')}.` } as T;
     case 'OpenInTerminal':
     case 'OpenInEditor':
       return undefined as T;
@@ -2475,3 +2582,41 @@ export const executeWorkspaceCleanup = (
   extraRepos: string[],
   targetPaths: string[],
 ) => callGo<WorkspaceCleanResult>('ExecuteWorkspaceCleanup', workspaceSlug, extraRepos, targetPaths);
+
+// Design-Matched Studio Capabilities
+export const compareRepoEnvironments = (repoPath: string) =>
+  callGo<EnvCompareReport>('CompareRepoEnvironments', repoPath);
+export const saveRepoEnvVariable = (repoPath: string, fileName: string, key: string, value: string) =>
+  callGo<void>('SaveRepoEnvVariable', repoPath, fileName, key, value);
+export const createRepoEnvProfile = (
+  repoPath: string,
+  fileName: string,
+  initialVars: Record<string, string> = {},
+) => callGo<void>('CreateRepoEnvProfile', repoPath, fileName, initialVars);
+export const getConflictFileDetail = (repoPath: string, relPath: string) =>
+  callGo<ConflictFileDetail>('GetConflictFileDetail', repoPath, relPath);
+export const resolveConflictFile = (
+  repoPath: string,
+  relPath: string,
+  strategy: 'current' | 'incoming' | 'both' | 'manual',
+  manualContent = '',
+) => callGo<void>('ResolveConflictFile', repoPath, relPath, strategy, manualContent);
+export const simulateRepoRules = (repoPath: string) =>
+  callGo<RuleSimulationReport>('SimulateRepoRules', repoPath);
+export const getRepoRemotes = (repoPath: string) =>
+  asList(callGo<RepoRemoteInfo[]>('GetRepoRemotes', repoPath));
+export const listCommitGraph = (repoPath: string, limit = 40) =>
+  asList(callGo<CommitGraphNode[]>('ListCommitGraph', repoPath, limit));
+export const revertRepoCommit = (repoPath: string, hash: string) =>
+  callGo<void>('RevertRepoCommit', repoPath, hash);
+export const safeSyncRepoWithStrategy = (repoPath: string, strategy: 'rebase' | 'merge') =>
+  callGo<{ success: boolean; conflict: boolean; summary: string }>('SafeSyncRepoWithStrategy', repoPath, strategy);
+export const deleteLocalRepositoryDir = (repoPath: string, confirmName: string) =>
+  callGo<void>('DeleteLocalRepositoryDir', repoPath, confirmName);
+export const getSessionLockEnabled = () => callGo<boolean>('GetSessionLockEnabled');
+export const setSessionLockPasscode = (passcode: string) =>
+  callGo<void>('SetSessionLockPasscode', passcode);
+export const verifySessionLockPasscode = (passcode: string) =>
+  callGo<boolean>('VerifySessionLockPasscode', passcode);
+export const clearSessionLockPasscode = (currentPasscode: string) =>
+  callGo<void>('ClearSessionLockPasscode', currentPasscode);

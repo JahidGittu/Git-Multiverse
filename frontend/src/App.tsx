@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckCircle2,
+  Bell,
+  Bookmark,
+  ChevronRight,
   Copy,
   FolderGit2,
   FolderOpen,
@@ -15,11 +17,9 @@ import {
   RefreshCw,
   Search,
   Settings2,
-  ShieldCheck,
   Square,
   Sun,
   Terminal,
-  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -31,7 +31,10 @@ import ActivityDrawer from './components/ActivityDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import Modal from './components/Modal';
 import DiagnoseErrorModal from './components/DiagnoseErrorModal';
+import HelpCenterModal from './components/HelpCenterModal';
+import AppLockOverlay from './components/AppLockOverlay';
 import OverviewView, { repoBelongsToAccount } from './views/OverviewView';
+import ProjectsView from './views/ProjectsView';
 import WorkspaceView, { type NavPage } from './views/WorkspaceView';
 import AccountsView from './views/AccountsView';
 import { CloneAndNewModal } from './views/RepositoriesView';
@@ -53,6 +56,7 @@ import {
   getInitialRepo,
   getPatterns,
   getSSHKeys,
+  getSessionLockEnabled,
   getWorkbenchState,
   importGitAccounts,
   inspectRepoConfig,
@@ -66,6 +70,7 @@ import {
   shouldShowInstaller,
   switchProfile,
   unsetRepoConfig,
+  verifySessionLockPasscode,
   windowClose,
   windowIsMaximized,
   windowMinimize,
@@ -80,6 +85,7 @@ import type {
   GitHubVaultSnapshotSummary,
   OutputLogEntry,
   Pattern,
+  ProjectGroup,
   RepoConfigInspection,
   RepoScanResult,
   SSHKey,
@@ -87,11 +93,14 @@ import type {
 } from './api/types';
 
 const DEFAULT_UI_STATE: WorkbenchUIState = {
-  windowWidth: 1240,
-  windowHeight: 800,
+  visualSpecVersion: 2,
+  windowWidth: 1280,
+  windowHeight: 820,
   maximized: false,
   zoomLevel: 1.0,
-  theme: 'dark',
+  theme: 'light',
+  density: 'comfortable',
+  codeFontSize: 13,
   explorerOpen: true,
   outputOpen: false,
   activeTab: 'overview',
@@ -99,6 +108,8 @@ const DEFAULT_UI_STATE: WorkbenchUIState = {
   accountsSub: 'profiles',
   reposSub: 'clone',
   systemSub: 'general',
+  pinnedRepos: [],
+  projectGroups: [],
 };
 
 function clampZoom(z: number): number {
@@ -107,7 +118,8 @@ function clampZoom(z: number): number {
 }
 
 function normalizePage(tab?: string): NavPage {
-  if (tab === 'workspace' || tab === 'accounts' || tab === 'devices' || tab === 'system') return tab;
+  if (tab === 'projects' || tab === 'workspace' || tab === 'accounts' || tab === 'devices' || tab === 'system') return tab;
+  if (tab === 'repos') return 'projects';
   if (tab === 'rules') return 'accounts';
   if (tab === 'guard') return 'system';
   return 'overview';
@@ -126,14 +138,15 @@ function normalizeAccountsSub(
 function normalizeSystemSub(
   tab?: string,
   sub?: string
-): 'general' | 'cli' | 'health' | 'backup' {
+): 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help' {
   if (tab === 'guard' || sub === 'health' || sub === 'backup') return 'health';
-  if (sub === 'cli') return 'cli';
+  if (sub === 'cli' || sub === 'appearance' || sub === 'security' || sub === 'privacy' || sub === 'help') return sub;
   return 'general';
 }
 
-function normalizeTheme(t?: string): 'dark' | 'light' {
-  return t === 'light' ? 'light' : 'dark';
+function normalizeTheme(t?: string): 'dark' | 'light' | 'system' {
+  if (t === 'dark' || t === 'system') return t;
+  return 'light';
 }
 
 function normalizeReposSub(sub?: string): 'clone' | 'rules' {
@@ -233,12 +246,18 @@ export default function App() {
   );
 }
 
-const NAV_ITEMS: { id: 'overview' | 'accounts' | 'devices' | 'system'; label: string; icon: typeof LayoutDashboard }[] = [
+const WORKSPACE_NAV: { id: 'overview' | 'projects'; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'projects', label: 'Projects', icon: FolderGit2 },
+];
+
+const MANAGE_NAV: { id: 'accounts' | 'devices' | 'system'; label: string; icon: typeof KeyRound }[] = [
   { id: 'accounts', label: 'Accounts & Rules', icon: KeyRound },
   { id: 'devices', label: 'Devices & Sync', icon: Laptop },
   { id: 'system', label: 'Settings & Health', icon: Settings2 },
 ];
+
+const NAV_ITEMS = [...WORKSPACE_NAV, ...MANAGE_NAV];
 
 function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const { toast } = useToast();
@@ -247,10 +266,21 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [accountsSub, setAccountsSub] = useState<'profiles' | 'ssh' | 'rules' | 'workspaces' | 'oauth'>(() =>
     normalizeAccountsSub(initialState.activeTab, initialState.accountsSub)
   );
-  const [systemSub, setSystemSub] = useState<'general' | 'cli' | 'health' | 'backup'>(() =>
+  const [systemSub, setSystemSub] = useState<'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help'>(() =>
     normalizeSystemSub(initialState.activeTab, initialState.systemSub)
   );
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => normalizeTheme(initialState.theme));
+  const [theme, setTheme] = useState<'dark' | 'light' | 'system'>(() => normalizeTheme(initialState.theme));
+  const [density, setDensity] = useState<'comfortable' | 'compact'>(() =>
+    initialState.density === 'compact' ? 'compact' : 'comfortable'
+  );
+  const [codeFontSize, setCodeFontSize] = useState<number>(() =>
+    initialState.codeFontSize && initialState.codeFontSize >= 12 && initialState.codeFontSize <= 16
+      ? initialState.codeFontSize
+      : 13
+  );
+  const [pinnedRepos, setPinnedRepos] = useState<string[]>(() => initialState.pinnedRepos || []);
+  const [projectGroups, setProjectGroups] = useState<ProjectGroup[]>(() => initialState.projectGroups || []);
+  const [sessionLocked, setSessionLocked] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<number>(clampZoom(initialState.zoomLevel || 1.0));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(initialState.activeTab === 'repos');
@@ -301,13 +331,49 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   );
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    try {
-      localStorage.setItem('gitm_theme', theme);
-    } catch {
-      // Ignore storage access errors in restricted webviews.
+    const applyTheme = () => {
+      const resolved =
+        theme === 'system'
+          ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : theme;
+      document.documentElement.setAttribute('data-theme', resolved);
+      try {
+        localStorage.setItem('gitm_theme', theme);
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    applyTheme();
+    if (theme === 'system' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onChange = () => applyTheme();
+      mq.addEventListener?.('change', onChange);
+      return () => mq.removeEventListener?.('change', onChange);
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+    document.documentElement.style.setProperty('--app-code-size', `${codeFontSize}px`);
+  }, [density, codeFontSize]);
+
+  useEffect(() => {
+    getSessionLockEnabled()
+      .then((enabled) => {
+        if (enabled) setSessionLocked(true);
+      })
+      .catch(() => {});
+    const onF1 = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onF1);
+    return () => window.removeEventListener('keydown', onF1);
+  }, []);
 
   useEffect(() => {
     if (bootPhase !== 'done') return;
@@ -371,11 +437,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveWorkbenchState({
-        windowWidth: initialState.windowWidth || 1240,
-        windowHeight: initialState.windowHeight || 800,
+        visualSpecVersion: 2,
+        windowWidth: initialState.windowWidth || 1280,
+        windowHeight: initialState.windowHeight || 820,
         maximized: initialState.maximized,
         zoomLevel,
         theme,
+        density,
+        codeFontSize,
         explorerOpen,
         outputOpen: drawerOpen,
         activeTab: page,
@@ -383,6 +452,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         accountsSub,
         reposSub: 'clone',
         systemSub,
+        pinnedRepos,
+        projectGroups,
       }).catch(() => {});
     }, 200);
     return () => {
@@ -390,6 +461,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     };
   }, [
     theme,
+    density,
+    codeFontSize,
+    pinnedRepos,
+    projectGroups,
     zoomLevel,
     explorerOpen,
     drawerOpen,
@@ -688,16 +763,45 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     setPage('accounts');
   }, []);
 
-  const openSystemTab = useCallback((sub: 'general' | 'cli' | 'health' = 'general', highlightFolders = false) => {
-    setSystemSub(sub);
-    setFocusRootsSection(highlightFolders);
-    setPage('system');
+  const openSystemTab = useCallback(
+    (
+      sub: 'general' | 'appearance' | 'security' | 'cli' | 'health' | 'backup' | 'privacy' | 'help' = 'general',
+      highlightFolders = false
+    ) => {
+      setSystemSub(sub);
+      setFocusRootsSection(highlightFolders);
+      setPage('system');
+    },
+    []
+  );
+
+  const togglePinRepo = useCallback((repoPath: string) => {
+    const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+    const targetKey = norm(repoPath);
+    setPinnedRepos((prev) =>
+      prev.some((p) => norm(p) === targetKey)
+        ? prev.filter((p) => norm(p) !== targetKey)
+        : [...prev, repoPath]
+    );
+  }, []);
+
+  const relinkRepoPath = useCallback((oldPath: string, newPath: string) => {
+    const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+    const oldKey = norm(oldPath);
+    setPinnedRepos((prev) => prev.map((p) => (norm(p) === oldKey ? newPath : p)));
+    setProjectGroups((prev) =>
+      prev.map((g) => ({
+        ...g,
+        repoPaths: g.repoPaths.map((p) => (norm(p) === oldKey ? newPath : p)),
+      }))
+    );
   }, []);
 
   const commandItems = useMemo<CommandItem[]>(() => {
     const repoBase = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : '';
     const base: CommandItem[] = [
-      { id: 'nav-overview', group: 'Navigate', label: 'Overview (Projects & Pre-Push Digest)', kind: 'view', run: () => setPage('overview') },
+      { id: 'nav-overview', group: 'Navigate', label: 'Overview (Workspace Dashboard)', kind: 'view', run: () => setPage('overview') },
+      { id: 'nav-projects', group: 'Navigate', label: 'Projects (All & Grouped Repositories)', kind: 'view', run: () => setPage('projects') },
       { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & Rules (Profiles, Tokens, SSH)', kind: 'view', run: () => openAccountsTab('profiles') },
       { id: 'nav-devices', group: 'Navigate', label: 'Devices & Sync (Projects, Devices, Transfers)', kind: 'view', run: () => setPage('devices') },
       { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (Folders & Clone URLs)', kind: 'repo', run: () => openAccountsTab('rules') },
@@ -937,262 +1041,164 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   return (
     <div className="h-full w-full flex flex-col bg-app-chrome text-app-text overflow-hidden">
       <div id="app-shell" className="h-full w-full flex flex-col min-h-0 overflow-hidden">
-      {/* Top Workbench Header */}
-      <header
-        onDoubleClick={(e) => {
-          if (isFramelessDesktop && (e.target as HTMLElement).closest('.wails-no-drag') === null) {
-            windowToggleMaximize()
-              .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
-              .catch(() => {});
-          }
-        }}
-        className={`h-10 pr-2 ${isMacDesktop ? 'pl-20' : 'pl-3'} bg-app-chrome border-b border-app-border flex items-center justify-between gap-2 select-none wails-drag shrink-0`}
-      >
-        <div className="flex items-center gap-2 wails-no-drag shrink-0">
-          <button
-            type="button"
-            onClick={() => setPage('overview')}
-            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-app-hover transition-colors shrink-0"
-            title="Go to Overview"
-          >
-            <BrandMark className="w-5 h-5 shrink-0" />
-            <span className="text-xs font-semibold tracking-tight text-app-text">GitMultiverse</span>
-          </button>
-
-          {activeRepoPath ? (
-            <div className="flex items-center rounded bg-app-surface border border-app-border-strong max-w-[175px] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setPage('workspace')}
-                className="flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 hover:bg-app-hover text-xs text-app-text transition-colors min-w-0"
-                title={`Active project: ${activeRepoPath}`}
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
-                <span className="truncate font-mono">{repoLabel}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Clear selected project"
-                onClick={() => {
-                  inspectSeqRef.current += 1;
-                  activeRepoRef.current = '';
-                  setActiveRepoPath('');
-                  setInspection(null);
-                  if (page === 'workspace') setPage('overview');
-                }}
-                className="px-1.5 py-1 text-app-dim hover:text-app-text hover:bg-app-hover transition-colors border-l border-app-border shrink-0"
-                title="Close active project"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleBrowseRepo}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-app-surface hover:bg-app-hover border border-app-border-strong text-xs text-app-muted hover:text-app-text transition-colors max-w-[155px]"
-              title="Open Project Folder"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
-              <span className="truncate font-mono">Open Project</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex-1 min-w-0 max-w-md mx-1 wails-no-drag">
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="w-full h-7 px-3 rounded-md bg-app-input hover:bg-app-hover border border-app-border-strong flex items-center justify-between gap-2 text-xs text-app-muted hover:text-app-text transition-colors min-w-0"
-          >
-            <span className="flex items-center gap-2 min-w-0 truncate">
-              <Search className="w-3.5 h-3.5 text-app-accent-soft shrink-0" />
-              <span className="truncate">Search projects, switch account, run fix...</span>
-            </span>
-            <span className="kbd shrink-0">Ctrl+K</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1 wails-no-drag shrink-0">
-          <button
-            type="button"
-            onClick={() => setCloneModalOpen(true)}
-            className="btn-secondary h-7 px-2.5 hidden sm:inline-flex"
-            title="Clone or Start New Repository"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Clone / New</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openDiagnoseModal(activeRepoPath)}
-            className="btn-ghost h-7 px-2 hidden lg:inline-flex text-app-accent-soft"
-            title="Diagnose & Fix Git Error"
-          >
-            <Wrench className="w-3.5 h-3.5" />
-            <span>Diagnose</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPage('devices')}
-            className={`btn-ghost h-7 px-2 hidden sm:inline-flex ${
-              page === 'devices' ? 'bg-app-hover text-app-text' : 'text-app-muted hover:text-app-text'
-            }`}
-            title="Devices & Sync (Projects, Trusted Devices & Transfers)"
-          >
-            <Laptop className="w-3.5 h-3.5 text-app-accent-soft" />
-            <span className="hidden md:inline">Devices</span>
-          </button>
-          <button
-            type="button"
-            aria-label={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            className="h-7 px-2 flex items-center gap-1.5 rounded text-xs text-app-muted hover:text-app-text hover:bg-app-hover transition-colors"
-            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span className="hidden xl:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
-          </button>
-          <button
-            type="button"
-            aria-label="Toggle Projects sidebar"
-            onClick={() => setExplorerOpen((v) => !v)}
-            className={`w-7 h-7 flex items-center justify-center rounded transition-colors ${
-              explorerOpen ? 'text-app-text bg-app-hover' : 'text-app-muted hover:text-app-text hover:bg-app-hover'
-            }`}
-            title="Toggle Projects Sidebar (Ctrl+B)"
-          >
-            <PanelLeft className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="How GitMultiverse works and shortcuts"
-            onClick={() => setHelpOpen(true)}
-            className="w-7 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover transition-colors mr-0.5"
-            title="Guide & Shortcuts"
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
-
-          {isFramelessDesktop && !isMacDesktop && (
-            <>
-              <button
-                type="button"
-                aria-label="Minimize window"
-                onClick={() => windowMinimize()}
-                className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
-                title="Minimize"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-                onClick={() =>
-                  windowToggleMaximize()
-                    .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
-                    .catch(() => {})
-                }
-                className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
-                title={isMaximized ? 'Restore' : 'Maximize'}
-              >
-                {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
-              </button>
-              <button
-                type="button"
-                aria-label="Close window"
-                onClick={() => windowClose()}
-                className="w-8 h-7 flex items-center justify-center rounded text-app-muted hover:text-white hover:bg-[#E81123]"
-                title="Close"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-        </div>
-      </header>
-
-      {/* Main Two-Pane Shell */}
+      {/* Two-Pane Design Spec Shell (Dark Navy Sidebar #171D2A + Crisp Main Shell) */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {explorerOpen ? (
-          <aside className="w-60 bg-app-chrome border-r border-app-border flex flex-col min-h-0 overflow-hidden select-none shrink-0">
-            {/* Clean 3 Global Nav Tabs */}
-            <nav aria-label="Main navigation" className="p-2 space-y-0.5 border-b border-app-border shrink-0">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = page === item.id;
-                let badgeText = '';
-                let badgeWarn = false;
-                if (item.id === 'overview' && allWarnCount > 0) {
-                  badgeText = String(allWarnCount);
-                  badgeWarn = true;
-                } else if (item.id === 'accounts' && (accounts.length > 0 || staleRulesCount > 0)) {
-                  badgeText = String(accounts.length);
-                  badgeWarn = staleRulesCount > 0;
-                } else if (item.id === 'devices') {
-                  const incomingCount = vaultSnapshots.filter((s) => s.fromOtherDevice).length;
-                  if (incomingCount > 0) badgeText = String(incomingCount);
-                }
-                return (
+          <aside className="w-[242px] bg-sb-bg border-r border-sb-border text-sb-muted flex flex-col min-h-0 overflow-hidden select-none shrink-0">
+            {/* Brand Header Lockup (Design Spec downloadll.svg) */}
+            <div className="px-4 pt-4 pb-3 flex items-center justify-between gap-2 shrink-0 wails-drag">
+              <button
+                type="button"
+                onClick={() => setPage('overview')}
+                className="flex items-center gap-2.5 text-left wails-no-drag"
+              >
+                <div className="w-9 h-9 rounded-[11px] bg-[#5478F6] flex items-center justify-center shadow-sm shrink-0">
+                  <BrandMark className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[15px] font-bold text-sb-text leading-tight truncate">GitMultiverse</div>
+                  <div className="text-[9px] font-semibold tracking-[1.3px] text-sb-dim uppercase mt-0.5">
+                    Developer Workspace
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {/* Primary Navigation */}
+            <nav aria-label="Main navigation" className="px-3 py-2 space-y-4 shrink-0">
+              <div className="space-y-1">
+                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                  Workspace
+                </div>
+                {WORKSPACE_NAV.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.id;
+                  const countBadge =
+                    item.id === 'projects' && repos.length > 0
+                      ? String(repos.length)
+                      : item.id === 'overview' && allWarnCount > 0
+                      ? String(allWarnCount)
+                      : '';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setPage(item.id)}
+                      className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                        active
+                          ? 'bg-sb-active text-sb-text font-semibold'
+                          : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                      }`}
+                    >
+                      {active && (
+                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                      )}
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {countBadge && (
+                        <span
+                          className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                            item.id === 'overview' && allWarnCount > 0
+                              ? 'bg-app-warn/20 text-app-warn font-semibold'
+                              : 'bg-sb-card text-sb-dim'
+                          }`}
+                        >
+                          {countBadge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {activeRepoPath && (
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => setPage(item.id)}
-                    className={`w-full px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs transition-colors ${
-                      active
-                        ? 'bg-app-selected text-app-selected-text font-medium'
-                        : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+                    onClick={() => setPage('workspace')}
+                    className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                      page === 'workspace'
+                        ? 'bg-sb-active text-sb-text font-semibold'
+                        : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-app-accent-soft' : 'text-app-dim'}`} />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {badgeText && (
-                      <span
-                        className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                          badgeWarn ? 'text-app-warn font-semibold' : 'text-app-dim'
-                        }`}
-                      >
-                        {badgeText}
-                      </span>
+                    {page === 'workspace' && (
+                      <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
                     )}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Terminal className={`w-4 h-4 shrink-0 ${page === 'workspace' ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                      <span className="truncate font-mono">{repoLabel}</span>
+                    </span>
                   </button>
-                );
-              })}
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                  Manage
+                </div>
+                {MANAGE_NAV.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.id;
+                  const badge =
+                    item.id === 'accounts' && accounts.length > 0
+                      ? String(accounts.length)
+                      : item.id === 'devices' && vaultSnapshots.filter((s) => s.fromOtherDevice).length > 0
+                      ? String(vaultSnapshots.filter((s) => s.fromOtherDevice).length)
+                      : '';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setPage(item.id)}
+                      className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                        active
+                          ? 'bg-sb-active text-sb-text font-semibold'
+                          : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                      }`}
+                    >
+                      {active && (
+                        <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                      )}
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {badge && (
+                        <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-sb-card text-sb-dim">
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </nav>
 
-            {/* Dedicated Projects Sidebar List */}
-            <div className="flex-1 min-h-0 flex flex-col py-2">
-              <div className="px-3 py-1 flex items-center justify-between gap-1 shrink-0">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-app-dim truncate">
-                  {accountFilter === 'all'
-                    ? `Projects (${scopedRepos.length})`
-                    : accountFilter === '__external__'
-                      ? `External / Cloned (${scopedRepos.length})`
-                      : `${accountFilter} (${scopedRepos.length})`}
+            {/* Quick Local Repositories Explorer */}
+            <div className="flex-1 min-h-0 flex flex-col border-t border-sb-border/70 py-2">
+              <div className="px-4 py-1 flex items-center justify-between gap-1 shrink-0">
+                <span className="text-[10px] font-bold uppercase tracking-[1.2px] text-sb-dim truncate">
+                  {accountFilter === 'all' ? `Repositories (${scopedRepos.length})` : `${accountFilter} (${scopedRepos.length})`}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   {warnRepoCount > 0 && (
                     <button
                       type="button"
                       onClick={() => setRepoFilter((f) => (f === 'warn' ? 'all' : 'warn'))}
-                      className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                        repoFilter === 'warn'
-                          ? 'bg-app-warn text-black font-semibold'
-                          : 'text-app-warn hover:bg-app-hover'
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                        repoFilter === 'warn' ? 'bg-app-warn text-black' : 'text-app-warn hover:bg-sb-hover'
                       }`}
-                      title="Show only projects with issues"
+                      title="Toggle issues filter"
                     >
-                      {warnRepoCount} Warn
+                      {warnRepoCount}
                     </button>
                   )}
                   <button
                     type="button"
                     aria-label="Open project folder"
                     onClick={handleBrowseRepo}
-                    className="text-app-muted hover:text-app-text p-1 rounded hover:bg-app-hover"
-                    title="Browse for another project folder"
+                    className="text-sb-dim hover:text-sb-text p-1 rounded hover:bg-sb-hover"
+                    title="Browse for project folder"
                   >
                     <FolderOpen className="w-3.5 h-3.5" />
                   </button>
@@ -1200,7 +1206,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     type="button"
                     aria-label="Rescan projects"
                     onClick={() => scanRepos()}
-                    className="text-app-muted hover:text-app-text p-1 rounded hover:bg-app-hover"
+                    className="text-sb-dim hover:text-sb-text p-1 rounded hover:bg-sb-hover"
                     title="Rescan local projects"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
@@ -1209,36 +1215,21 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               </div>
 
               {scopedRepos.length > 5 && (
-                <div className="px-2.5 pt-1 pb-1 shrink-0">
+                <div className="px-3 pt-1 pb-1.5 shrink-0">
                   <input
                     aria-label="Filter projects"
                     value={repoSearch}
                     onChange={(e) => setRepoSearch(e.target.value)}
-                    placeholder="Filter projects..."
-                    className="input py-1 text-xs"
+                    placeholder="Filter repos..."
+                    className="w-full px-2.5 py-1 rounded-[7px] bg-sb-card border border-sb-border text-xs text-sb-text placeholder:text-sb-dim focus:outline-none focus:border-sb-accent"
                   />
                 </div>
               )}
 
-              <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 px-2">
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 px-2.5">
                 {visibleRepos.length === 0 ? (
-                  <div className="px-2 py-3 text-xs text-app-dim space-y-2">
-                    <div>
-                      {repoFilter === 'warn'
-                        ? 'No issues in this list'
-                        : repoSearch.trim()
-                        ? 'No matching projects'
-                        : 'No local .git folders found'}
-                    </div>
-                    {scopedRepos.length === 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openSystemTab('general', true)}
-                        className="text-app-accent-soft hover:underline block"
-                      >
-                        Manage Watched Folders →
-                      </button>
-                    )}
+                  <div className="px-2 py-2.5 text-[11px] text-sb-dim">
+                    {repoSearch.trim() ? 'No matching repos' : 'No local .git folders found'}
                   </div>
                 ) : (
                   visibleRepos.map((repo) => {
@@ -1246,60 +1237,89 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     const base = segs[segs.length - 1] || repo.path;
                     const parent = segs.length > 1 ? segs[segs.length - 2] : '';
                     const isDup = (dupBaseCounts.get(base.toLowerCase()) || 0) > 1;
-                    const selected =
-                      activeRepoPath && activeRepoPath.toLowerCase() === repo.path.toLowerCase();
+                    const selected = activeRepoPath && activeRepoPath.toLowerCase() === repo.path.toLowerCase();
+                    const isPinned = pinnedRepos.some((p) => p.toLowerCase() === repo.path.toLowerCase());
                     return (
                       <button
                         key={repo.path}
                         type="button"
-                        onClick={() => {
-                          void inspectRepo(repo.path, true);
-                        }}
-                        title={`${repo.path}${repo.hasIssue ? ` — ${repo.issueTag || 'Warning'}` : ' — Healthy'}`}
-                        className={`w-full px-2.5 py-1.5 rounded flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                        onClick={() => void inspectRepo(repo.path, true)}
+                        title={repo.path}
+                        className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center justify-between gap-2 text-left text-xs transition-colors ${
                           selected
-                            ? page === 'workspace'
-                              ? 'bg-app-selected text-app-selected-text font-medium'
-                              : 'bg-app-selected/50 text-app-text font-medium'
-                            : 'text-app-muted hover:bg-app-hover hover:text-app-text'
+                            ? 'bg-sb-active text-sb-text font-medium'
+                            : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
                           <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              repo.hasIssue ? 'bg-app-warn' : 'bg-app-ok'
-                            }`}
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${repo.hasIssue ? 'bg-app-warn' : 'bg-[#4CC49A]'}`}
                             aria-hidden="true"
                           />
-                          <span className="sr-only">{repo.hasIssue ? 'Issue:' : 'Healthy:'}</span>
-                          <span className="truncate font-mono text-xs">
+                          <span className="truncate font-mono text-[11px]">
                             {isDup && parent ? `${parent}/${base}` : base}
                           </span>
                         </span>
-                        {(repo.unpushedCount || 0) > 0 && (
-                          <span
-                            className={`text-[10px] font-mono shrink-0 ${
-                              (repo.unpushedMismatchCount || 0) > 0 ? 'text-app-warn' : 'text-app-dim'
-                            }`}
-                            title={`${repo.unpushedCount} unpushed commit(s)`}
-                          >
-                            ↑{repo.unpushedCount}
-                          </span>
-                        )}
+                        <span className="flex items-center gap-1 shrink-0">
+                          {isPinned && <Bookmark className="w-2.5 h-2.5 text-sb-accent fill-current" />}
+                          {(repo.unpushedCount || 0) > 0 && (
+                            <span className="text-[10px] font-mono text-sb-dim">↑{repo.unpushedCount}</span>
+                          )}
+                        </span>
                       </button>
                     );
                   })
                 )}
               </div>
             </div>
+
+            {/* Bottom Current Device Card + Local Profile Lockup (Design Spec downloadll.svg) */}
+            <div className="p-3 space-y-2.5 border-t border-sb-border shrink-0">
+              <button
+                type="button"
+                onClick={() => setPage('devices')}
+                className="w-full p-2.5 rounded-[9px] bg-sb-card border border-sb-border hover:border-sb-accent/60 text-left flex items-center gap-2.5 transition-colors"
+              >
+                <div className="w-8 h-8 rounded-[8px] bg-[#2E3D55] flex items-center justify-center shrink-0">
+                  <Laptop className="w-4 h-4 text-[#AAB8D1]" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold text-sb-text truncate">This computer</div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-[#8FD8BD]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#4CC49A]" />
+                    <span>{credActive ? 'Protected' : 'Local device'}</span>
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQuickAccountOpen(true)}
+                className="w-full px-1 py-1 rounded-[7px] hover:bg-sb-hover flex items-center justify-between gap-2 text-left transition-colors"
+                title="Switch active Git profile"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-[#34445E] flex items-center justify-center text-[11px] font-bold text-white shrink-0">
+                    {(activeIdentityName.slice(0, 2) || 'GM').toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-sb-text truncate">{activeIdentityName}</div>
+                    <div className="text-[10px] text-sb-dim truncate">{activeIdentityScope} profile</div>
+                  </div>
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-sb-dim shrink-0" />
+              </button>
+            </div>
           </aside>
         ) : (
-          <aside className="w-12 bg-app-chrome border-r border-app-border flex flex-col items-center justify-between py-2 select-none shrink-0">
-            <div className="w-full flex flex-col items-center gap-1">
+          <aside className="w-14 bg-sb-bg border-r border-sb-border flex flex-col items-center justify-between py-3 select-none shrink-0">
+            <div className="w-full flex flex-col items-center gap-2">
+              <div className="w-8 h-8 rounded-[9px] bg-[#5478F6] flex items-center justify-center mb-2">
+                <BrandMark className="w-5 h-5" />
+              </div>
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = page === item.id;
-                const hasBadge = item.id === 'overview' && allWarnCount > 0;
                 return (
                   <button
                     key={item.id}
@@ -1307,52 +1327,208 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                     aria-label={item.label}
                     onClick={() => setPage(item.id)}
                     title={item.label}
-                    className={`relative w-9 h-9 rounded-md flex items-center justify-center transition-colors ${
-                      active
-                        ? 'bg-app-selected text-app-accent-soft'
-                        : 'text-app-dim hover:text-app-text hover:bg-app-hover'
+                    className={`w-9 h-9 rounded-[8px] flex items-center justify-center transition-colors ${
+                      active ? 'bg-sb-active text-sb-accent' : 'text-sb-dim hover:text-sb-text hover:bg-sb-hover'
                     }`}
                   >
                     <Icon className="w-4 h-4" />
-                    {hasBadge && (
-                      <span
-                        className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-app-warn"
-                        aria-hidden="true"
-                      />
-                    )}
                   </button>
                 );
               })}
-              {activeRepoPath && (
-                <button
-                  type="button"
-                  aria-label="Project Details"
-                  onClick={() => setPage('workspace')}
-                  title={`Project Details: ${repoLabel}`}
-                  className={`relative w-9 h-9 rounded-md flex items-center justify-center transition-colors ${
-                    page === 'workspace'
-                      ? 'bg-app-selected text-app-accent-soft'
-                      : 'text-app-dim hover:text-app-text hover:bg-app-hover'
-                  }`}
-                >
-                  <FolderGit2 className="w-4 h-4" />
-                </button>
-              )}
             </div>
             <button
               type="button"
               aria-label="Expand sidebar"
               onClick={() => setExplorerOpen(true)}
-              title="Expand Projects Sidebar (Ctrl+B)"
-              className="w-9 h-9 rounded-md flex items-center justify-center text-app-dim hover:text-app-text hover:bg-app-hover"
+              title="Expand Sidebar (Ctrl+B)"
+              className="w-9 h-9 rounded-[8px] flex items-center justify-center text-sb-dim hover:text-sb-text hover:bg-sb-hover"
             >
               <PanelLeft className="w-4 h-4" />
             </button>
           </aside>
         )}
 
-        {/* Primary Canvas + Docked Activity Log */}
+        {/* Right Workspace Column: Clean Top Header + Canvas + Activity Drawer + Footer */}
         <div className="flex-1 flex flex-col min-w-0 bg-app-bg overflow-hidden">
+          <header
+            onDoubleClick={(e) => {
+              if (isFramelessDesktop && (e.target as HTMLElement).closest('.wails-no-drag') === null) {
+                windowToggleMaximize()
+                  .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
+                  .catch(() => {});
+              }
+            }}
+            className="h-[58px] px-5 bg-app-chrome border-b border-app-border flex items-center justify-between gap-4 select-none wails-drag shrink-0"
+          >
+            {/* Left Breadcrumbs */}
+            <div className="flex items-center gap-2 min-w-0 wails-no-drag">
+              <button
+                type="button"
+                aria-label="Toggle sidebar"
+                onClick={() => setExplorerOpen((v) => !v)}
+                className="p-1.5 rounded-[7px] text-app-muted hover:text-app-text hover:bg-app-hover transition-colors"
+                title="Toggle Sidebar (Ctrl+B)"
+              >
+                <PanelLeft className="w-4 h-4" />
+              </button>
+              <div className="flex items-center gap-1.5 text-xs min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setPage('overview')}
+                  className="text-app-dim hover:text-app-text font-medium shrink-0"
+                >
+                  GitMultiverse
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-app-dim shrink-0" />
+                <span className="font-semibold text-app-text truncate">
+                  {page === 'overview'
+                    ? 'Overview'
+                    : page === 'projects'
+                    ? 'Projects'
+                    : page === 'workspace'
+                    ? repoLabel
+                    : page === 'accounts'
+                    ? 'Accounts & Rules'
+                    : page === 'devices'
+                    ? 'Devices & Sync'
+                    : 'Settings & Health'}
+                </span>
+              </div>
+              {activeRepoPath && page === 'workspace' && (
+                <button
+                  type="button"
+                  aria-label="Close active project"
+                  onClick={() => {
+                    inspectSeqRef.current += 1;
+                    activeRepoRef.current = '';
+                    setActiveRepoPath('');
+                    setInspection(null);
+                    setPage('projects');
+                  }}
+                  className="p-1 rounded hover:bg-app-hover text-app-dim hover:text-app-text"
+                  title="Close repository workspace"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Center Global Search Pill */}
+            <div className="flex-1 max-w-md hidden md:block wails-no-drag">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="w-full h-9 px-3.5 rounded-[8px] bg-app-input hover:bg-app-hover border border-app-border flex items-center justify-between gap-2 text-xs text-app-muted transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0 truncate">
+                  <Search className="w-3.5 h-3.5 text-app-dim shrink-0" />
+                  <span className="truncate">Search anything...</span>
+                </span>
+                <span className="kbd shrink-0">Ctrl K</span>
+              </button>
+            </div>
+
+            {/* Right Controls */}
+            <div className="flex items-center gap-1.5 wails-no-drag shrink-0">
+              <button
+                type="button"
+                onClick={() => setCloneModalOpen(true)}
+                aria-label="Clone or create project"
+                title="Clone or New Project"
+                className="w-8 h-8 rounded-full bg-app-hover hover:bg-app-selected text-app-muted hover:text-app-accent flex items-center justify-center transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen((v) => !v)}
+                aria-label="Notifications & Activity"
+                title="Notifications & Activity Log (Ctrl+J)"
+                className="relative w-8 h-8 rounded-full bg-app-hover hover:bg-app-selected text-app-muted hover:text-app-text flex items-center justify-center transition-colors"
+              >
+                <Bell className="w-4 h-4" />
+                {(allWarnCount > 0 || vaultSnapshots.some((s) => s.fromOtherDevice)) && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E9A64F]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => openDiagnoseModal(activeRepoPath)}
+                title="Diagnose & Fix Git Error"
+                className="btn-ghost px-2.5 py-1 hidden lg:inline-flex text-xs"
+              >
+                <Wrench className="w-3.5 h-3.5 text-app-accent" /> Diagnose
+              </button>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                aria-label="Help Center"
+                title="Help Center & Shortcuts (F1)"
+                className="w-8 h-8 rounded-full hover:bg-app-hover text-app-muted hover:text-app-text flex items-center justify-center transition-colors"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+                aria-label="Toggle Light/Dark theme"
+                title="Switch Light / Dark theme"
+                className="w-8 h-8 rounded-full hover:bg-app-hover text-app-muted hover:text-app-text flex items-center justify-center transition-colors"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              {/* Profile Quick Switcher Pill (Design Spec downloadll.svg) */}
+              <button
+                type="button"
+                onClick={() => setQuickAccountOpen(true)}
+                className="pl-1.5 pr-2.5 py-1 rounded-full hover:bg-app-hover border border-app-border flex items-center gap-2 transition-colors"
+                title="Switch Git Profile"
+              >
+                <span className="w-7 h-7 rounded-full well-indigo text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {(activeIdentityName.slice(0, 2) || 'GM').toUpperCase()}
+                </span>
+                <span className="hidden sm:block text-left leading-tight">
+                  <span className="block text-[11px] font-semibold text-app-text max-w-[90px] truncate">{activeIdentityName}</span>
+                  <span className="block text-[9px] text-app-dim">{activeIdentityScope} profile</span>
+                </span>
+              </button>
+
+              {isFramelessDesktop && !isMacDesktop && (
+                <div className="flex items-center ml-1 pl-1 border-l border-app-border">
+                  <button
+                    type="button"
+                    aria-label="Minimize window"
+                    onClick={() => windowMinimize()}
+                    className="w-7 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+                    onClick={() =>
+                      windowToggleMaximize()
+                        .then(() => windowIsMaximized().then(setIsMaximized).catch(() => {}))
+                        .catch(() => {})
+                    }
+                    className="w-7 h-7 flex items-center justify-center rounded text-app-muted hover:text-app-text hover:bg-app-hover"
+                  >
+                    {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Close window"
+                    onClick={() => windowClose()}
+                    className="w-7 h-7 flex items-center justify-center rounded text-app-muted hover:text-white hover:bg-[#E81123]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </header>
+
           <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto bg-app-bg">
             <ErrorBoundary resetKey={page} onResetHome={() => setPage('overview')}>
               {page === 'overview' && (
@@ -1362,6 +1538,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   rules={rules}
                   repos={repos}
                   vaultSnapshots={vaultSnapshots}
+                  audits={audits}
+                  pinnedRepos={pinnedRepos}
+                  onTogglePin={togglePinRepo}
                   accountFilter={accountFilter}
                   onAccountFilterChange={setAccountFilter}
                   activeRepoPath={activeRepoPath}
@@ -1378,10 +1557,30 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   onOpenDiagnose={(rp) => openDiagnoseModal(rp)}
                   onOpenSettingsFolders={() => openSystemTab('general', true)}
                   onOpenDeviceShelf={() => setPage('devices')}
+                  onOpenProjects={() => setPage('projects')}
                   onRefreshAll={async () => {
                     await refreshAll();
                     if (activeRepoPath) await inspectRepo(activeRepoPath);
                   }}
+                />
+              )}
+
+              {page === 'projects' && (
+                <ProjectsView
+                  repos={repos}
+                  accounts={accounts}
+                  pinnedRepos={pinnedRepos}
+                  projectGroups={projectGroups}
+                  activeRepoPath={activeRepoPath}
+                  scanning={scanning}
+                  onTogglePin={togglePinRepo}
+                  onUpdateProjectGroups={setProjectGroups}
+                  onRelinkRepoPath={relinkRepoPath}
+                  onInspectRepo={async (p) => {
+                    await inspectRepo(p, true);
+                  }}
+                  onScanRepos={scanRepos}
+                  onOpenCloneModal={() => setCloneModalOpen(true)}
                 />
               )}
 
@@ -1451,6 +1650,11 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 <SystemView
                   theme={theme}
                   onThemeChange={setTheme}
+                  density={density}
+                  onDensityChange={setDensity}
+                  codeFontSize={codeFontSize}
+                  onCodeFontSizeChange={setCodeFontSize}
+                  onLockNow={() => setSessionLocked(true)}
                   zoomLevel={zoomLevel}
                   onZoomIn={zoomIn}
                   onZoomOut={zoomOut}
@@ -1475,114 +1679,57 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
             logs={logs}
             audits={audits}
           />
+
+          {/* Bottom Status Strip (Design Spec downloadll.svg) */}
+          <footer className="h-7 px-4 bg-app-chrome border-t border-app-border flex items-center justify-between gap-2 text-[11px] text-app-dim select-none shrink-0">
+            <div className="flex items-center gap-3 min-w-0 truncate">
+              <span className="inline-flex items-center gap-1.5 text-app-muted shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#39A77E]" />
+                Local-first mode
+              </span>
+              <span className="hidden sm:inline">· This device</span>
+              <button
+                type="button"
+                onClick={() => openSystemTab('health')}
+                className="hidden md:inline hover:text-app-text transition-colors"
+              >
+                · {credActive ? 'Per-repo push auth active' : 'OS credential fallback'}
+              </button>
+              {allWarnCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPage('projects')}
+                  className="text-app-warn font-medium hover:underline"
+                >
+                  · {allWarnCount} pending check{allWarnCount > 1 ? 's' : ''}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-0.5 pr-2 border-r border-app-border">
+                <button type="button" aria-label="Zoom out" onClick={zoomOut} className="px-1 hover:text-app-text">
+                  -
+                </button>
+                <button type="button" onClick={zoomReset} className="px-1 font-mono hover:text-app-text">
+                  {zoomPercent}%
+                </button>
+                <button type="button" aria-label="Zoom in" onClick={zoomIn} className="px-1 hover:text-app-text">
+                  +
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen((v) => !v)}
+                className="hover:text-app-text inline-flex items-center gap-1"
+              >
+                <Terminal className="w-3 h-3" />
+                Activity ({logs.length})
+              </button>
+              <span className="hidden sm:inline">· GitMultiverse · Desktop</span>
+            </div>
+          </footer>
         </div>
       </div>
-
-      {/* Status Bar (No duplicate Theme/Sidebar toggles!) */}
-      <footer className="h-6 bg-app-chrome border-t border-app-border flex items-center justify-between gap-2 text-[11px] select-none shrink-0 overflow-hidden">
-        <div className="flex items-center h-full min-w-0 flex-1 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setQuickAccountOpen(true)}
-            className="h-full px-2.5 bg-app-accent hover:bg-app-accent-hover text-white flex items-center gap-1.5 font-medium transition-colors shrink-0"
-            title="Switch account for this project or global fallback"
-          >
-            <UserCheck className="w-3 h-3 shrink-0" />
-            <span className="truncate max-w-[165px]">
-              {activeIdentityName} · {activeIdentityScope}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPage(allWarnCount > 0 ? 'overview' : 'workspace')}
-            className="h-full px-2 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors shrink-0"
-            title="Project health summary"
-          >
-            {allWarnCount > 0 ? (
-              <span className="flex items-center gap-1.5 text-app-muted">
-                <span className="w-1.5 h-1.5 rounded-full bg-app-warn" aria-hidden="true" />
-                {allWarnCount} Issue{allWarnCount > 1 ? 's' : ''}
-              </span>
-            ) : (
-              <span className="text-app-muted flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3 text-app-ok" /> All Clean
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openSystemTab('health')}
-            className="h-full px-2 hover:bg-app-hover hidden sm:flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors min-w-0 truncate"
-            title="Push login isolation status"
-          >
-            {credActive ? (
-              <span className="flex items-center gap-1 text-app-muted truncate">
-                <ShieldCheck className="w-3 h-3 text-app-ok shrink-0" />
-                <span className="truncate">Per-Repo Push Auth</span>
-              </span>
-            ) : (
-              <span className="flex items-center gap-1.5 text-app-muted truncate">
-                <span className="w-1.5 h-1.5 rounded-full bg-app-warn shrink-0" aria-hidden="true" />
-                <span className="truncate">OS-Cached Login</span>
-              </span>
-            )}
-          </button>
-
-          {inspection?.effectiveEmail && (
-            <span className="hidden xl:inline-block px-2 font-mono text-[11px] text-app-dim truncate">
-              {inspection.effectiveName} &lt;{inspection.effectiveEmail}&gt;
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center h-full shrink-0 pr-1">
-          <div
-            className="flex items-center h-full border-r border-app-border pr-1 mr-1"
-            title="UI Zoom (Ctrl+=, Ctrl+-, Ctrl+0)"
-          >
-            <button
-              type="button"
-              aria-label="Zoom out"
-              onClick={zoomOut}
-              className="h-full px-1.5 hover:bg-app-hover text-app-muted hover:text-app-text"
-              title="Zoom Out (Ctrl+-)"
-            >
-              <Minus className="w-2.5 h-2.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Reset zoom to 100%"
-              onClick={zoomReset}
-              className="h-full px-1.5 hover:bg-app-hover font-mono text-[11px] text-app-muted hover:text-app-text"
-              title="Reset Zoom to 100% (Ctrl+0)"
-            >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              aria-label="Zoom in"
-              onClick={zoomIn}
-              className="h-full px-1.5 hover:bg-app-hover text-app-muted hover:text-app-text"
-              title="Zoom In (Ctrl+=)"
-            >
-              <Plus className="w-2.5 h-2.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setDrawerOpen((v) => !v)}
-            className="h-full px-2 hover:bg-app-hover flex items-center gap-1.5 text-app-muted hover:text-app-text transition-colors"
-            title="Toggle Activity Log (Ctrl+J)"
-          >
-            <Terminal className="w-3 h-3" />
-            <span>Activity Log ({logs.length})</span>
-          </button>
-          <span className="px-2 text-[11px] font-mono text-app-dim">v3.0.0</span>
-        </div>
-      </footer>
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={commandItems} />
@@ -1684,34 +1831,22 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         </div>
       </Modal>
 
-      {/* Guide & Shortcuts Modal */}
-      <Modal open={helpOpen} onClose={() => setHelpOpen(false)} title="How GitMultiverse Works & Shortcuts">
-        <div className="space-y-3 text-xs text-app-muted">
-          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-            <div className="font-semibold text-app-text">1. Save Accounts &amp; Credentials</div>
-            <p>Store Personal, Work, and Client profiles with Access Tokens or SSH keys in Accounts &amp; Rules.</p>
-          </div>
-          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-            <div className="font-semibold text-app-text">2. Separate Logins &amp; Auto-Switch by Folder</div>
-            <p>Per-Repo Push Auth stops HTTP 403 collisions; Folder Rules (`includeIf`) bind whole directories automatically.</p>
-          </div>
-          <div className="p-3 rounded-md bg-app-input border border-app-border space-y-1">
-            <div className="font-semibold text-app-text">3. Daily Launchpad &amp; Pre-Push Safety</div>
-            <p>Catch wrong-email unpushed commits before pushing, diagnose 403 errors in 2 clicks, and jump straight into VS Code or Terminal.</p>
-          </div>
-          <div className="p-3 rounded-md bg-app-input border border-app-border flex flex-wrap gap-3 text-[11px]">
-            <span><span className="kbd">Ctrl+K</span> Quick Switch / Search</span>
-            <span><span className="kbd">Ctrl+B</span> Toggle Sidebar</span>
-            <span><span className="kbd">Ctrl+J</span> Toggle Activity Log</span>
-            <span><span className="kbd">Ctrl + / - / 0</span> Zoom</span>
-          </div>
-          <div className="flex justify-end pt-1">
-            <button type="button" onClick={() => setHelpOpen(false)} className="btn-primary">
-              Got It
-            </button>
-          </div>
-        </div>
-      </Modal>
+      <HelpCenterModal
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onOpenDiagnostics={() => openDiagnoseModal(activeRepoPath)}
+        onOpenAccounts={() => openAccountsTab('profiles')}
+        onOpenDevices={() => setPage('devices')}
+      />
+
+      <AppLockOverlay
+        locked={sessionLocked}
+        onUnlock={async (passcode) => {
+          const ok = await verifySessionLockPasscode(passcode);
+          if (ok) setSessionLocked(false);
+          return ok;
+        }}
+      />
       {splashMounted && (
         <SplashOverlay
           visible={bootPhase !== 'done'}

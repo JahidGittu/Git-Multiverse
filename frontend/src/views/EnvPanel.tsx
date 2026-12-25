@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckSquare,
+  Columns2,
   Copy,
+  Edit3,
   Eye,
   EyeOff,
+  FilePlus2,
   KeyRound,
   Loader2,
   Lock,
@@ -15,21 +18,25 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import Modal from '../components/Modal';
 import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
 import {
+  compareRepoEnvironments,
+  createRepoEnvProfile,
   discoverRepoTeammates,
   inspectRepoEnvFiles,
   isAutoShadowEnvEnabled,
   lockRepoEnvFile,
   revealRepoEnvFile,
   rotateRepoEnvFile,
+  saveRepoEnvVariable,
   sealRepoEnvForGitHub,
   setAutoShadowEnvEnabled,
   unlockRepoEnvFile,
   updateRepoEnvTeamSharing,
 } from '../api';
-import type { EnvEntry, EnvFileSummary, RepoTeammateKey, RepoTeammatesDiscovery } from '../api/types';
+import type { EnvCompareReport, EnvEntry, EnvFileSummary, RepoTeammateKey, RepoTeammatesDiscovery } from '../api/types';
 import { useToast } from '../components/Toast';
 
 interface EnvPanelProps {
@@ -60,6 +67,20 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
     selectedTeammates: RepoTeammateKey[];
     removedNames: string[];
   } | null>(null);
+
+  // Compare Environments Matrix + Profile Creator + Variable Editor w/ Unsaved Guard
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [compareReport, setCompareReport] = useState<EnvCompareReport | null>(null);
+  const [newProfOpen, setNewProfOpen] = useState(false);
+  const [newProfName, setNewProfName] = useState('.env.staging');
+  const [newProfInitKey, setNewProfInitKey] = useState('');
+  const [newProfInitVal, setNewProfInitVal] = useState('');
+  const [editVarFile, setEditVarFile] = useState('');
+  const [editVarKey, setEditVarKey] = useState('');
+  const [editVarVal, setEditVarVal] = useState('');
+  const [editDirty, setEditDirty] = useState(false);
+  const [unsavedPromptOpen, setUnsavedPromptOpen] = useState(false);
 
   const loadFiles = useCallback(async () => {
     if (!repoPath) return;
@@ -130,7 +151,7 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
 
   return (
     <div className="space-y-4">
-      <div className="surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="surface p-4 space-y-3">
         <div className="space-y-1">
           <div className="text-xs font-semibold text-app-text flex items-center gap-2 flex-wrap">
             <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
@@ -140,7 +161,7 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
               label={autoShadow ? 'Auto-Encrypt on Commit: ON' : 'Manual Lock'}
             />
           </div>
-          <p className="text-xs text-app-muted">
+          <p className="text-xs text-app-muted leading-relaxed">
             Values stay masked. When Auto-Encrypt is on, every normal{' '}
             <code className="font-mono text-app-text">git commit</code> automatically updates{' '}
             <code className="font-mono text-app-text">.env.gitm</code> while keeping your disk{' '}
@@ -148,7 +169,7 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
             <code className="font-mono text-app-text">gitm env run -- &lt;cmd&gt;</code>.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             disabled={Boolean(busy)}
@@ -175,6 +196,51 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
           >
             <Lock className="w-3.5 h-3.5" />
             {autoShadow ? 'Pause Auto-Shadow' : 'Enable Auto-Shadow'}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              setCompareOpen(true);
+              setCompareLoading(true);
+              try {
+                setCompareReport(await compareRepoEnvironments(repoPath));
+              } catch (err) {
+                toast(String(err), 'error');
+              } finally {
+                setCompareLoading(false);
+              }
+            }}
+            className="btn-secondary"
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+            Compare Profiles
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNewProfName('.env.staging');
+              setNewProfInitKey('');
+              setNewProfInitVal('');
+              setNewProfOpen(true);
+            }}
+            className="btn-secondary"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            New Profile
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const firstPlain = files.find((item) => item.kind === 'plaintext' || item.kind === 'template');
+              setEditVarFile(firstPlain?.name || '.env');
+              setEditVarKey('');
+              setEditVarVal('');
+              setEditDirty(false);
+            }}
+            className="btn-secondary"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            Edit Var
           </button>
           <button
             type="button"
@@ -714,6 +780,260 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
           </div>
         )}
       </ConfirmModal>
+
+      {/* Modal: Compare Environments Masked Matrix (Design Spec download (87).svg) */}
+      <Modal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        title="Compare Environment Profiles (Values Masked)"
+        width="max-w-3xl"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-app-muted">
+            Compares variable keys &amp; cryptographic hashes across local <code className="font-mono">.env*</code> profiles. Raw values never leave disk.
+          </p>
+          {compareLoading ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-app-muted">
+              <Loader2 className="w-4 h-4 animate-spin" /> Comparing environment profiles...
+            </div>
+          ) : !compareReport || compareReport.profiles.length === 0 ? (
+            <div className="surface p-6 text-center text-app-muted">
+              No <code className="font-mono">.env*</code> profiles detected in this repository yet.
+            </div>
+          ) : compareReport.rows.length === 0 ? (
+            <div className="surface p-6 text-center text-app-muted">
+              Found {compareReport.profiles.length} profile(s), with zero variables defined yet.
+            </div>
+          ) : (
+            <div className="surface overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-app-border text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                    <th className="py-2.5 px-3">Variable Key</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    {compareReport.profiles.map((p) => (
+                      <th key={p} className="py-2.5 px-3 font-mono">
+                        {p}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-app-border">
+                  {compareReport.rows.map((row) => (
+                    <tr key={row.key} className="hover:bg-app-hover/50">
+                      <td className="py-2 px-3 font-mono font-semibold text-app-text">{row.key}</td>
+                      <td className="py-2 px-3">
+                        <StatusPill
+                          tone={
+                            row.rowStatus === 'same'
+                              ? 'ok'
+                              : row.rowStatus === 'different'
+                              ? 'warn'
+                              : row.rowStatus === 'partial'
+                              ? 'critical'
+                              : 'info'
+                          }
+                          withIcon={false}
+                          label={row.rowStatus}
+                        />
+                      </td>
+                      {row.cells.map((c) => (
+                        <td key={c.profile} className="py-2 px-3">
+                          {c.state === 'missing' ? (
+                            <span className="pill-err">Missing</span>
+                          ) : c.state === 'encrypted' ? (
+                            <span className="pill-accent">Encrypted</span>
+                          ) : c.state === 'empty' ? (
+                            <span className="pill-warn">Empty</span>
+                          ) : (
+                            <span className="pill-muted font-mono">
+                              Present{c.digest ? ` · ${c.digest.slice(0, 6)}` : ''}
+                            </span>
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Modal: Create Environment Profile (Design Spec download (88).svg) */}
+      <Modal
+        open={newProfOpen}
+        onClose={() => setNewProfOpen(false)}
+        title="Create Environment Profile"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy('create-prof');
+            try {
+              const initVars: Record<string, string> = {};
+              if (newProfInitKey.trim()) initVars[newProfInitKey.trim()] = newProfInitVal;
+              await createRepoEnvProfile(repoPath, newProfName.trim(), initVars);
+              toast(`Created ${newProfName.trim()} (automatically gitignored if secret)`, 'success');
+              setNewProfOpen(false);
+              await loadFiles();
+            } catch (err) {
+              toast(String(err), 'error');
+            } finally {
+              setBusy('');
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="field-label">Profile File Name *</label>
+            <input
+              required
+              value={newProfName}
+              onChange={(e) => setNewProfName(e.target.value)}
+              placeholder=".env.staging"
+              className="input font-mono"
+            />
+            <div className="flex gap-1.5 flex-wrap pt-1.5">
+              {['.env', '.env.development', '.env.staging', '.env.production'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setNewProfName(preset)}
+                  className="pill-muted hover:border-app-accent cursor-pointer font-mono"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="field-label">Optional Initial Key</label>
+              <input
+                value={newProfInitKey}
+                onChange={(e) => setNewProfInitKey(e.target.value)}
+                placeholder="APP_ENV"
+                className="input font-mono"
+              />
+            </div>
+            <div>
+              <label className="field-label">Initial Value</label>
+              <input
+                value={newProfInitVal}
+                onChange={(e) => setNewProfInitVal(e.target.value)}
+                placeholder="staging"
+                className="input font-mono"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setNewProfOpen(false)} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy === 'create-prof'} className="btn-primary">
+              Create Profile
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Edit / Upsert Env Variable w/ Unsaved Changes Guard (...484.svg) */}
+      <Modal
+        open={Boolean(editVarFile)}
+        onClose={() => {
+          if (editDirty) setUnsavedPromptOpen(true);
+          else setEditVarFile('');
+        }}
+        title={`Edit Environment Variable: ${editVarFile}`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy('save-env-var');
+            try {
+              await saveRepoEnvVariable(repoPath, editVarFile, editVarKey.trim(), editVarVal);
+              toast(`Saved ${editVarKey.trim()} in ${editVarFile}`, 'success');
+              setEditDirty(false);
+              setEditVarFile('');
+              await loadFiles();
+            } catch (err) {
+              toast(String(err), 'error');
+            } finally {
+              setBusy('');
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="field-label">Target Profile</label>
+            <input
+              value={editVarFile}
+              onChange={(e) => {
+                setEditVarFile(e.target.value);
+                setEditDirty(true);
+              }}
+              className="input font-mono"
+            />
+          </div>
+          <div>
+            <label className="field-label">Variable Name *</label>
+            <input
+              required
+              value={editVarKey}
+              onChange={(e) => {
+                setEditVarKey(e.target.value);
+                setEditDirty(true);
+              }}
+              placeholder="PAYMENT_API_SECRET"
+              className="input font-mono"
+            />
+          </div>
+          <div>
+            <label className="field-label">Value</label>
+            <input
+              type="password"
+              value={editVarVal}
+              onChange={(e) => {
+                setEditVarVal(e.target.value);
+                setEditDirty(true);
+              }}
+              placeholder="Enter secret value..."
+              className="input font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (editDirty) setUnsavedPromptOpen(true);
+                else setEditVarFile('');
+              }}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={!editVarKey.trim() || busy === 'save-env-var'} className="btn-primary">
+              Save Variable
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={unsavedPromptOpen}
+        onClose={() => setUnsavedPromptOpen(false)}
+        danger
+        title="Unsaved environment changes"
+        description={`You edited variables for ${editVarFile} that have not been saved. Discard changes or stay to save?`}
+        confirmLabel="Discard Changes"
+        onConfirm={() => {
+          setUnsavedPromptOpen(false);
+          setEditDirty(false);
+          setEditVarFile('');
+        }}
+      />
     </div>
   );
 }
