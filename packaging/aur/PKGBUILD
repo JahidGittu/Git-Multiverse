@@ -1,6 +1,6 @@
 # Maintainer: Jahid Hossen <https://github.com/JahidGittu>
 pkgname=gitmultiverse-bin
-pkgver=3.0.1
+pkgver=3.0.2
 pkgrel=1
 pkgdesc="Multi-account Git identity isolation, age-encrypted .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff"
 arch=('x86_64' 'aarch64')
@@ -11,8 +11,8 @@ provides=('gitmultiverse' 'gitm')
 conflicts=('gitmultiverse')
 source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/GitMultiverse-Linux-amd64-${pkgver}.tar.gz")
 source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/GitMultiverse-Linux-arm64-${pkgver}.tar.gz")
-sha256sums_x86_64=('61a1346b72474159edf449db15abdbad1fd6398745980960c5c36bc9e5825644')
-sha256sums_aarch64=('f0677f790589a101ed2a4f8240fd9c024be18968f102766f4b2e1b52a2965dfe')
+sha256sums_x86_64=('c81b2810c1c9adbe244b78c1dcf7f8e6d59159d79336f81097f187bca3614d9a')
+sha256sums_aarch64=('f18f32b4d24590c793fc92feb6910d2bd6961774903618e6bbba9102bab9aeb8')
 
 package() {
   install -Dm755 "${srcdir}/gitm" "${pkgdir}/usr/bin/gitm"

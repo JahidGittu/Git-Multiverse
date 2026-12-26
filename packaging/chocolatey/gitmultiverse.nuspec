@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>gitmultiverse</id>
-    <version>3.0.1</version>
+    <version>3.0.2</version>
     <title>GitMultiverse (gitm CLI)</title>
     <authors>Jahid Hossen</authors>
     <owners>JahidGittu</owners>
@@ -16,7 +16,7 @@
     <tags>git cli multi-account ssh env dotenv secrets devtools security</tags>
     <summary>Multi-account Git identity isolation, age-encrypted .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff.</summary>
     <description>GitMultiverse isolates per-folder Git identities, HTTPS credentials, and SSH keys so personal, freelance, and client work never collide with identity/403 conflicts. Includes native GitHub browser sign-in (Device Flow), age-encrypted .env vaults with disk-free child-env execution, hidden pre-AI checkpoints, fail-closed commit/push secret guards, local workspace isolation, and encrypted .gmshelf bundles for transferring unfinished work across laptops.</description>
-    <releaseNotes>https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.1</releaseNotes>
+    <releaseNotes>https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.2</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />

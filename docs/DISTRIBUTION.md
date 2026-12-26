@@ -40,7 +40,7 @@ packaging/winget/manifests/j/JahidGittu/GitMultiverse/<version>/
 ### Validate Locally on Windows
 
 ```powershell
-winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\3.0.1
+winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\3.0.2
 ```
 
 ### Submit to Microsoft WinGet (`microsoft/winget-pkgs`)
@@ -48,13 +48,13 @@ winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse
 Run the one-command submission helper after signing into GitHub CLI as `JahidGittu` (`gh auth login`):
 
 ```powershell
-.\scripts\submit-winget-pr.ps1 -Version 3.0.1
+.\scripts\submit-winget-pr.ps1 -Version 3.0.2
 ```
 
 Or manually:
 1. Fork [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) on GitHub.
-2. Copy `packaging/winget/manifests/j/JahidGittu/GitMultiverse/3.0.1/` into `manifests/j/JahidGittu/GitMultiverse/3.0.1/` in your fork.
-3. Open a Pull Request titled `New version: JahidGittu.GitMultiverse version 3.0.1` (or `New package: ...` if the initial submission is not merged yet).
+2. Copy `packaging/winget/manifests/j/JahidGittu/GitMultiverse/3.0.2/` into `manifests/j/JahidGittu/GitMultiverse/3.0.2/` in your fork.
+3. Open a Pull Request titled `New version: JahidGittu.GitMultiverse version 3.0.2` (or `New package: ...` if the initial submission is not merged yet).
 4. Microsoft's automated validation pipeline verifies the SHA-256 hashes, VirusTotal/SmartScreen scan, and portable command shim (`gitm`), then merges it into the global Windows Package Manager catalog.
 5. After the first PR is merged, add a `WINGET_GITHUB_TOKEN` PAT (with `public_repo` scope) in repository Actions Secrets — `.github/workflows/release.yml` will automatically open Microsoft WinGet update PRs on every future `v*` release.
 

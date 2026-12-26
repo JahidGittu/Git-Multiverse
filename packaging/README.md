@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
 | Manager | Location / Repository | Notes |
 | --- | --- | --- |
-| **Microsoft WinGet** | [`winget/manifests/j/JahidGittu/GitMultiverse/`](./winget/manifests/j/JahidGittu/GitMultiverse/) | `x64` & `arm64` portable `gitm` manifests (`3.0.0` PR `#512444` queued, `3.0.1` ready) |
+| **Microsoft WinGet** | [`winget/manifests/j/JahidGittu/GitMultiverse/`](./winget/manifests/j/JahidGittu/GitMultiverse/) | `x64` & `arm64` portable `gitm` manifests (`3.0.0` PR `#512444` queued, `3.0.2` ready) |
 | **Chocolatey** | [`chocolatey/`](./chocolatey/README.md) | Windows `nuspec` + verified SHA-256 install script |
 | **Arch Linux AUR** | [`aur/`](./aur/README.md) | `gitmultiverse-bin` `PKGBUILD` + `.SRCINFO` (`x86_64` & `aarch64`) |
 | **Scoop (Windows)** | [`JahidGittu/scoop-bucket`](https://github.com/JahidGittu/scoop-bucket) | Auto-published bucket on `v*` releases |
