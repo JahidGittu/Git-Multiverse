@@ -1112,335 +1112,270 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               </button>
             </div>
 
-            {/* Contextual Navigation Matching Design Specs (downloadll, 1, 3, 7, 14, 20) */}
+            {/* Unified Contextual Accordion Navigation (Sub-items nested cleanly directly under parent) */}
             <nav aria-label="Main navigation" className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-4">
-              {page === 'workspace' ? (
-                <>
-                  <div className="space-y-1">
-                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                      Main Navigation
-                    </div>
-                    {[
-                      { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
-                      { id: 'projects' as const, label: 'Projects', icon: FolderGit2 },
-                      { id: 'accounts' as const, label: 'Accounts & Rules', icon: KeyRound },
-                      { id: 'devices' as const, label: 'Devices & Sync', icon: Laptop },
-                      { id: 'system' as const, label: 'Settings & Health', icon: Settings2 },
-                    ].map((item) => {
-                      const Icon = item.icon;
-                      const active = item.id === 'projects';
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setPage(item.id)}
-                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center gap-2.5 text-xs transition-colors ${
-                            active
-                              ? 'bg-sb-active text-sb-text font-semibold'
-                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                          }`}
-                        >
-                          {active && (
-                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                          )}
+              <div className="space-y-1">
+                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                  Workspace
+                </div>
+                {WORKSPACE_NAV.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    item.id === 'projects'
+                      ? page === 'projects' || page === 'workspace'
+                      : page === item.id;
+                  return (
+                    <div key={item.id} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => setPage(item.id)}
+                        className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                          active
+                            ? 'bg-sb-active text-sb-text font-semibold'
+                            : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                        }`}
+                      >
+                        {active && (
+                          <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                        )}
+                        <span className="flex items-center gap-2.5 min-w-0">
                           <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
                           <span className="truncate">{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </span>
+                        {item.id === 'overview' && allWarnCount > 0 && (
+                          <span className="w-2 h-2 rounded-full bg-app-warn shrink-0" title={`${allWarnCount} pending checks`} />
+                        )}
+                      </button>
 
-                  <div className="pt-3 border-t border-sb-border/60 space-y-1.5">
-                    <div className="px-2 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                      Workspace
-                    </div>
-                    {repos.length > 0 ? (
-                      <div className="px-1 pb-1">
-                        <select
-                          aria-label="Switch workspace repository"
-                          value={activeRepoPath}
-                          onChange={(e) => {
-                            if (e.target.value) void inspectRepo(e.target.value, true);
-                          }}
-                          className="w-full px-2.5 py-1.5 rounded-[7px] bg-sb-card border border-sb-border text-[11px] font-mono text-sb-text focus:outline-none focus:border-sb-accent"
-                        >
-                          {!activeRepoPath && <option value="">Select repository...</option>}
-                          {repos.map((r) => {
-                            const nm = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
-                            return (
-                              <option key={r.path} value={r.path}>
-                                {nm}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                    ) : (
-                      <div className="px-2 text-[11px] font-mono text-sb-dim truncate">{repoLabel}</div>
-                    )}
-                    {(
-                      [
-                        ['changes', 'Changes & Ship'],
-                        ['env', 'Secrets'],
-                        ['identity', 'Identity & Auth'],
-                        ['history', 'History & Config'],
-                      ] as const
-                    ).map(([id, label]) => {
-                      const active = workspaceSub === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setWorkspaceSub(id)}
-                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center gap-2 text-xs transition-colors ${
-                            active
-                              ? 'bg-sb-active text-sb-text font-semibold'
-                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                          }`}
-                        >
-                          {active && (
-                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                          )}
-                          <span className="truncate">{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="space-y-1">
-                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                      Workspace
-                    </div>
-                    {WORKSPACE_NAV.map((item) => {
-                      const Icon = item.icon;
-                      const active = page === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setPage(item.id)}
-                          className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
-                            active
-                              ? 'bg-sb-active text-sb-text font-semibold'
-                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                          }`}
-                        >
-                          {active && (
-                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                          )}
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
-                            <span className="truncate">{item.label}</span>
-                          </span>
-                          {item.id === 'overview' && allWarnCount > 0 && (
-                            <span className="w-2 h-2 rounded-full bg-app-warn shrink-0" title={`${allWarnCount} pending checks`} />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                      Manage
-                    </div>
-                    {MANAGE_NAV.map((item) => {
-                      const Icon = item.icon;
-                      const active = page === item.id;
-                      return (
-                        <div key={item.id} className="space-y-1">
+                      {item.id === 'projects' && page === 'projects' && (
+                        <div className="pt-0.5 pb-1 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                          {(
+                            [
+                              ['all', 'All repositories', repos.length],
+                              ['pinned', 'Pinned', pinnedReposCount],
+                              ['external', 'External', externalReposCount],
+                            ] as const
+                          ).map(([mode, label, count]) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => setProjectsFilter(mode)}
+                              className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center justify-between text-xs transition-colors ${
+                                projectsFilter === mode
+                                  ? 'bg-sb-active text-sb-text font-semibold'
+                                  : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                              }`}
+                            >
+                              <span>{label}</span>
+                              <span className="text-[10px] font-mono text-sb-dim">{String(count).padStart(2, '0')}</span>
+                            </button>
+                          ))}
                           <button
                             type="button"
-                            onClick={() => {
-                              if (item.id === 'system') openSystemTab('overview');
-                              else if (item.id === 'devices') openDevicesTab('overview');
-                              else setPage(item.id);
-                            }}
-                            className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
-                              active
+                            onClick={() => setProjectsFilter(projectsFilter === 'protected' ? 'all' : 'protected')}
+                            className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center justify-between text-xs transition-colors ${
+                              projectsFilter === 'protected'
                                 ? 'bg-sb-active text-sb-text font-semibold'
                                 : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
                             }`}
                           >
-                            {active && (
-                              <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
-                            )}
-                            <span className="flex items-center gap-2.5 min-w-0">
-                              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
-                              <span className="truncate">{item.label}</span>
+                            <span className="flex items-center gap-2">
+                              <span className="w-2 h-2 rounded-full bg-[#4CC49A]" />
+                              Protected
                             </span>
-                            {item.id === 'devices' && incomingVaultCount > 0 && (
-                              <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-sb-card text-sb-dim">
-                                {incomingVaultCount}
-                              </span>
-                            )}
+                            <span className="text-[10px] font-mono text-sb-dim">{String(protectedReposCount).padStart(2, '0')}</span>
                           </button>
-
-                          {active && item.id === 'accounts' && (
-                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
-                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
-                                Accounts &amp; Rules
-                              </div>
-                              {(
-                                [
-                                  ['profiles', 'Accounts'],
-                                  ['ssh', 'SSH Keys'],
-                                  ['rules', 'Rules & Policies'],
-                                  ['workspaces', 'Workspaces'],
-                                ] as const
-                              ).map(([sub, label]) => (
-                                <button
-                                  key={sub}
-                                  type="button"
-                                  onClick={() => setAccountsSub(sub)}
-                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
-                                    accountsSub === sub
-                                      ? 'bg-sb-active text-sb-text font-semibold'
-                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          {active && item.id === 'devices' && (
-                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
-                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
-                                Devices &amp; Sync
-                              </div>
-                              {(
-                                [
-                                  ['overview', 'Overview'],
-                                  ['devices', 'Devices'],
-                                  ['scope', 'Sync scope'],
-                                  ['transfers', 'Transfers'],
-                                  ['shelf', 'Device shelf'],
-                                ] as const
-                              ).map(([sub, label]) => (
-                                <button
-                                  key={sub}
-                                  type="button"
-                                  onClick={() => setDevicesSub(sub)}
-                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
-                                    devicesSub === sub
-                                      ? 'bg-sb-active text-sb-text font-semibold'
-                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          {active && item.id === 'system' && (
-                            <div className="pt-1 pb-1.5 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
-                              <div className="px-2.5 py-1 text-[9px] font-bold tracking-[1.1px] uppercase text-sb-dim">
-                                System
-                              </div>
-                              {(
-                                [
-                                  ['overview', 'Overview'],
-                                  ['general', 'General'],
-                                  ['appearance', 'Appearance'],
-                                  ['security', 'Security & Guards'],
-                                  ['cli', 'Diagnostics'],
-                                  ['backup', 'Backup & Restore'],
-                                  ['health', 'Recovery'],
-                                ] as const
-                              ).map(([sub, label]) => (
-                                <button
-                                  key={sub}
-                                  type="button"
-                                  onClick={() => openSystemTab(sub)}
-                                  className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
-                                    systemSub === sub
-                                      ? 'bg-sb-active text-sb-text font-semibold'
-                                      : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {page === 'projects' && (
-                    <>
-                      <div className="pt-3 border-t border-sb-border/60 space-y-1">
-                        <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                          Project Filters
-                        </div>
-                        {(
-                          [
-                            ['all', 'All repositories', repos.length],
-                            ['pinned', 'Pinned', pinnedReposCount],
-                            ['external', 'External', externalReposCount],
-                          ] as const
-                        ).map(([mode, label, count]) => (
                           <button
-                            key={mode}
                             type="button"
-                            onClick={() => setProjectsFilter(mode)}
-                            className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
-                              projectsFilter === mode
+                            onClick={() => setProjectsFilter(projectsFilter === 'attention' ? 'all' : 'attention')}
+                            className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center justify-between text-xs transition-colors ${
+                              projectsFilter === 'attention'
                                 ? 'bg-sb-active text-sb-text font-semibold'
                                 : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
                             }`}
                           >
-                            <span>{label}</span>
-                            <span className="text-[10px] font-mono text-sb-dim">{String(count).padStart(2, '0')}</span>
+                            <span className="flex items-center gap-2">
+                              <span className="w-2 h-2 rounded-full bg-[#E9A64F]" />
+                              Needs attention
+                            </span>
+                            <span className="text-[10px] font-mono text-sb-dim">{String(allWarnCount).padStart(2, '0')}</span>
                           </button>
-                        ))}
-                      </div>
-
-                      <div className="pt-2 space-y-1">
-                        <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
-                          Repository Status
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setProjectsFilter(projectsFilter === 'protected' ? 'all' : 'protected')}
-                          className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
-                            projectsFilter === 'protected'
-                              ? 'bg-sb-active text-sb-text font-semibold'
-                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-[#4CC49A]" />
-                            Protected
+                      )}
+
+                      {item.id === 'projects' && page === 'workspace' && (
+                        <div className="pt-0.5 pb-1 pl-3 ml-2 border-l border-sb-border/60 space-y-1">
+                          {repos.length > 0 ? (
+                            <select
+                              aria-label="Switch workspace repository"
+                              value={activeRepoPath}
+                              onChange={(e) => {
+                                if (e.target.value) void inspectRepo(e.target.value, true);
+                              }}
+                              className="w-full px-2 py-1.5 rounded-[7px] bg-sb-card border border-sb-border text-[11px] font-mono text-sb-text focus:outline-none focus:border-sb-accent"
+                            >
+                              {!activeRepoPath && <option value="">Select repository...</option>}
+                              {repos.map((r) => {
+                                const nm = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+                                return (
+                                  <option key={r.path} value={r.path}>
+                                    {nm}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          ) : (
+                            <div className="px-2 text-[11px] font-mono text-sb-dim truncate">{repoLabel}</div>
+                          )}
+                          {(
+                            [
+                              ['changes', 'Changes & Ship'],
+                              ['env', 'Secrets'],
+                              ['identity', 'Identity & Auth'],
+                              ['history', 'History & Config'],
+                            ] as const
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => setWorkspaceSub(id)}
+                              className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                workspaceSub === id
+                                  ? 'bg-sb-active text-sb-text font-semibold'
+                                  : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-2 pb-1 text-[10px] font-bold tracking-[1.2px] uppercase text-sb-dim">
+                  Manage
+                </div>
+                {MANAGE_NAV.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.id;
+                  return (
+                    <div key={item.id} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (item.id === 'system') openSystemTab('overview');
+                          else if (item.id === 'devices') openDevicesTab('overview');
+                          else setPage(item.id);
+                        }}
+                        className={`relative w-full px-3 py-2 rounded-[9px] flex items-center justify-between gap-2 text-xs transition-colors ${
+                          active
+                            ? 'bg-sb-active text-sb-text font-semibold'
+                            : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                        }`}
+                      >
+                        {active && (
+                          <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-sb-accent" aria-hidden="true" />
+                        )}
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sb-accent' : 'text-sb-dim'}`} />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.id === 'devices' && incomingVaultCount > 0 && (
+                          <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full bg-sb-card text-sb-dim">
+                            {incomingVaultCount}
                           </span>
-                          <span className="text-[10px] font-mono text-sb-dim">{String(protectedReposCount).padStart(2, '0')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setProjectsFilter(projectsFilter === 'attention' ? 'all' : 'attention')}
-                          className={`w-full px-3 py-1.5 rounded-[8px] flex items-center justify-between text-xs transition-colors ${
-                            projectsFilter === 'attention'
-                              ? 'bg-sb-active text-sb-text font-semibold'
-                              : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-[#E9A64F]" />
-                            Needs attention
-                          </span>
-                          <span className="text-[10px] font-mono text-sb-dim">{String(allWarnCount).padStart(2, '0')}</span>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
+                        )}
+                      </button>
+
+                      {active && item.id === 'accounts' && (
+                        <div className="pt-0.5 pb-1 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                          {(
+                            [
+                              ['profiles', 'Accounts'],
+                              ['ssh', 'SSH Keys'],
+                              ['rules', 'Rules & Policies'],
+                              ['workspaces', 'Workspaces'],
+                            ] as const
+                          ).map(([sub, label]) => (
+                            <button
+                              key={sub}
+                              type="button"
+                              onClick={() => setAccountsSub(sub)}
+                              className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                accountsSub === sub
+                                  ? 'bg-sb-active text-sb-text font-semibold'
+                                  : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {active && item.id === 'devices' && (
+                        <div className="pt-0.5 pb-1 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                          {(
+                            [
+                              ['overview', 'Overview'],
+                              ['devices', 'Devices'],
+                              ['scope', 'Sync scope'],
+                              ['transfers', 'Transfers'],
+                              ['shelf', 'Device shelf'],
+                            ] as const
+                          ).map(([sub, label]) => (
+                            <button
+                              key={sub}
+                              type="button"
+                              onClick={() => setDevicesSub(sub)}
+                              className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                devicesSub === sub
+                                  ? 'bg-sb-active text-sb-text font-semibold'
+                                  : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {active && item.id === 'system' && (
+                        <div className="pt-0.5 pb-1 pl-3 ml-2 border-l border-sb-border/60 space-y-0.5">
+                          {(
+                            [
+                              ['overview', 'Overview'],
+                              ['general', 'General'],
+                              ['appearance', 'Appearance'],
+                              ['security', 'Security & Guards'],
+                              ['cli', 'Diagnostics'],
+                              ['backup', 'Backup & Restore'],
+                              ['health', 'Recovery'],
+                            ] as const
+                          ).map(([sub, label]) => (
+                            <button
+                              key={sub}
+                              type="button"
+                              onClick={() => openSystemTab(sub)}
+                              className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-xs transition-colors ${
+                                systemSub === sub
+                                  ? 'bg-sb-active text-sb-text font-semibold'
+                                  : 'text-sb-muted hover:bg-sb-hover hover:text-sb-text'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </nav>
 
             {/* Bottom Current Device Card (Overview Spec downloadll) + Local Profile Lockup */}
