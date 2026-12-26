@@ -290,17 +290,21 @@ Examples:
 				uiKV("Push Auth", "Ready (SSH remote configured)")
 			}
 		case remoteURL != "" && (strings.HasPrefix(strings.ToLower(remoteURL), "https://") || strings.HasPrefix(strings.ToLower(remoteURL), "http://")):
-			if hasPAT || res.CredentialHelper {
-				uiKV("Push Auth", "Ready (HTTPS via !gitm credential helper)")
+			if hasPAT {
+				uiKV("Push Auth", "Ready (HTTPS token verified & !gitm credential isolated)")
+			} else if res.CredentialHelper {
+				uiKV("Push Auth", "HTTPS isolated (will prompt to sign in on first git push)")
 			} else {
 				uiKV("Push Auth", "HTTPS remote (will prompt automatically on your first git push)")
 			}
 		case hasPAT && hasSSH:
 			uiKV("Push Auth", "Ready (HTTPS PAT + SSH key configured)")
-		case hasPAT || res.CredentialHelper:
+		case hasPAT:
 			uiKV("Push Auth", "Ready (HTTPS via !gitm credential helper)")
 		case hasSSH:
 			uiKV("Push Auth", fmt.Sprintf("Ready (SSH key %s bound)", res.SSHKey))
+		case res.CredentialHelper:
+			uiKV("Push Auth", "Credential helper isolated (run 'gitm auth login' or push when ready)")
 		default:
 			uiKV("Push Auth", "Will prompt automatically on your first git push")
 		}

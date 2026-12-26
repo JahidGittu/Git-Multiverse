@@ -61,7 +61,32 @@ func validateWorkspaceRootPath(rawRoot string) (string, error) {
 	return display, nil
 }
 
+func isReadOnlySQLiteDB(ctx context.Context, db *gorm.DB) bool {
+	if db == nil {
+		return false
+	}
+	var ro int
+	if err := db.WithContext(ctx).Raw("PRAGMA query_only").Scan(&ro).Error; err == nil && ro != 0 {
+		return true
+	}
+	return false
+}
+
+func defaultPersonalWorkspaceModel(userID uuid.UUID) *models.Workspace {
+	return &models.Workspace{
+		ID:                uuid.Nil,
+		OwnerUserID:       userID,
+		Name:              "Personal",
+		Slug:              "personal",
+		Kind:              models.WorkspaceKindPersonal,
+		SyncPolicyHint:    models.WorkspaceSyncPaused,
+		IsDefaultPersonal: true,
+		IsActive:          true,
+	}
+}
+
 // EnsurePersonalWorkspace guarantees that userID has an active Personal workspace and owner membership.
+// On read-only SQLite handles (mode=ro), it never attempts DB writes and returns a virtual Personal descriptor when none is persisted yet.
 func EnsurePersonalWorkspace(ctx context.Context, db *gorm.DB, userID uuid.UUID) (*models.Workspace, error) {
 	if db == nil {
 		return nil, errors.New("database unavailable")
@@ -69,22 +94,34 @@ func EnsurePersonalWorkspace(ctx context.Context, db *gorm.DB, userID uuid.UUID)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	readOnly := isReadOnlySQLiteDB(ctx, db)
 	if userID == uuid.Nil {
-		guest, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
-		if err != nil {
-			return nil, err
+		if guest, gErr := repository.NewUserRepository(db).FindGuest(ctx); gErr == nil && guest != nil {
+			userID = guest.ID
+		} else if readOnly {
+			return defaultPersonalWorkspaceModel(uuid.Nil), nil
+		} else {
+			guest, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+			if err != nil {
+				return nil, err
+			}
+			userID = guest.ID
 		}
-		userID = guest.ID
 	}
 
 	var existing models.Workspace
 	err := db.WithContext(ctx).Where("owner_user_id = ? AND is_default_personal = ?", userID, true).First(&existing).Error
 	if err == nil {
-		ensureWorkspaceMembershipTx(ctx, db, existing.ID, userID, models.WorkspaceRoleOwner, models.MembershipStatusActive)
+		if !readOnly {
+			ensureWorkspaceMembershipTx(ctx, db, existing.ID, userID, models.WorkspaceRoleOwner, models.MembershipStatusActive)
+		}
 		return &existing, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
+	}
+	if readOnly {
+		return defaultPersonalWorkspaceModel(userID), nil
 	}
 
 	ws := models.Workspace{
@@ -255,19 +292,29 @@ func ListWorkspaces(ctx context.Context, db *gorm.DB, userID uuid.UUID) ([]model
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := EnsurePersonalWorkspace(ctx, db, userID); err != nil {
+	personalWS, err := EnsurePersonalWorkspace(ctx, db, userID)
+	if err != nil {
 		return nil, err
+	}
+	if userID == uuid.Nil && personalWS != nil {
+		userID = personalWS.OwnerUserID
 	}
 
 	var workspaces []models.Workspace
-	if err := db.WithContext(ctx).Where("owner_user_id = ? AND is_active = ?", userID, true).
-		Order("is_default_personal DESC, created_at ASC").
-		Find(&workspaces).Error; err != nil {
-		return nil, err
+	if userID != uuid.Nil {
+		if err := db.WithContext(ctx).Where("owner_user_id = ? AND is_active = ?", userID, true).
+			Order("is_default_personal DESC, created_at ASC").
+			Find(&workspaces).Error; err != nil {
+			return nil, err
+		}
 	}
 
-	out := make([]models.WorkspaceSummary, 0, len(workspaces))
+	out := make([]models.WorkspaceSummary, 0, len(workspaces)+1)
+	hasPersonal := false
 	for _, ws := range workspaces {
+		if ws.IsDefaultPersonal {
+			hasPersonal = true
+		}
 		role := models.WorkspaceRoleOwner
 		status := models.MembershipStatusActive
 		var m models.WorkspaceMembership
@@ -291,6 +338,19 @@ func ListWorkspaces(ctx context.Context, db *gorm.DB, userID uuid.UUID) ([]model
 			MembershipStatus:   status,
 			BoundRepoCount:     int(repoCount),
 		})
+	}
+	if !hasPersonal && personalWS != nil {
+		out = append([]models.WorkspaceSummary{{
+			ID:                "personal",
+			Name:              personalWS.Name,
+			Slug:              personalWS.Slug,
+			Kind:              personalWS.Kind,
+			SyncPolicyHint:    personalWS.SyncPolicyHint,
+			IsDefaultPersonal: true,
+			Role:              models.WorkspaceRoleOwner,
+			MembershipStatus:  models.MembershipStatusActive,
+			BoundRepoCount:    0,
+		}}, out...)
 	}
 	return out, nil
 }

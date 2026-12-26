@@ -504,14 +504,22 @@ func lookupWorkspaceOwnedOrActive(ctx context.Context, db *gorm.DB, userID uuid.
 	if db == nil {
 		return nil, errors.New("database unavailable")
 	}
+	readOnly := isReadOnlySQLiteDB(ctx, db)
 	if userID == uuid.Nil {
-		guest, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
-		if err != nil {
-			return nil, err
+		if guest, gErr := repository.NewUserRepository(db).FindGuest(ctx); gErr == nil && guest != nil {
+			userID = guest.ID
+		} else if !readOnly {
+			guest, err := repository.NewUserRepository(db).FindOrCreateGuest(ctx, "GitMultiverse User")
+			if err != nil {
+				return nil, err
+			}
+			userID = guest.ID
 		}
-		userID = guest.ID
 	}
 	ws, _, err := lookupActiveWorkspaceForUser(ctx, db, userID, workspaceIdentifier, time.Now().UTC())
+	if err != nil && readOnly && strings.EqualFold(strings.TrimSpace(workspaceIdentifier), "personal") {
+		return defaultPersonalWorkspaceModel(userID), nil
+	}
 	return ws, err
 }
 

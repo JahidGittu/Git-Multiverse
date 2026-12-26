@@ -65,6 +65,9 @@ func resolveShelfPassphrase(confirmTwice bool) (string, error) {
 	if !shelfAskPassphrase {
 		return "", nil
 	}
+	if !IsInteractiveTTY() || services.IsNonInteractiveEnv() {
+		return "", fmt.Errorf("interactive passphrase prompt (-p) requires a terminal; pass --passphrase <secret> or set GITM_SHELF_PASSPHRASE")
+	}
 	pass, err := InputPassword("Enter shelf passphrase:", true)
 	if err != nil {
 		return "", err

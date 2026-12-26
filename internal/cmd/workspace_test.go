@@ -93,6 +93,44 @@ func TestWorkspaceCLI_UnknownSubcommandExits2(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCLI_ReadOnlyDBWithAccountDoesNotFailWithReadonlyWrite(t *testing.T) {
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	repoDir := filepath.Join(t.TempDir(), "sample-repo")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an account so SQLite DB exists, while no workspaces row has been persisted yet.
+	if stdout, stderr, code := runCLI(t, bin, home, home, nil,
+		"account", "add", "--name", "dev", "--email", "dev@example.com", "--username", "devuser", "--provider", "github"); code != 0 {
+		t.Fatalf("account add failed: code=%d stderr=%s stdout=%s", code, stderr, stdout)
+	}
+	if stdout, stderr, code := runCLI(t, bin, repoDir, home, nil, "init", repoDir, "--account", "dev"); code != 0 {
+		t.Fatalf("init failed: code=%d stderr=%s stdout=%s", code, stderr, stdout)
+	}
+
+	for _, args := range [][]string{
+		{"workspace", "list", "--json"},
+		{"workspace", "resolve", "--json", repoDir},
+		{"workspace", "sync-policy", "get", "personal", "--json"},
+		{"workspace", "device", "list", "personal", "--json"},
+		{"workspace", "vault", "status", "personal", "--json"},
+		{"workspace", "lease", "list", "personal", "--json"},
+		{"workspace", "insights", "personal", "--json"},
+		{"workspace", "health", "personal", "--json"},
+		{"workspace", "clean", "personal", "--json"},
+	} {
+		stdout, stderr, code := runCLI(t, bin, repoDir, home, nil, args...)
+		if code != 0 {
+			t.Fatalf("%v exited %d on existing DB without persisted workspaces: stderr=%s stdout=%s", args, code, stderr, stdout)
+		}
+		if strings.TrimSpace(stdout) == "" {
+			t.Fatalf("%v produced empty JSON output", args)
+		}
+	}
+}
+
 func TestWorkspaceCLI_CreateAssignResolveSensitiveEndToEnd(t *testing.T) {
 	bin := buildTestGitmBinary(t)
 	home := t.TempDir()
