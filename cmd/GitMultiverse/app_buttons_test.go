@@ -838,15 +838,24 @@ func TestAppScanRepositories_IncludesInitialAndAssignedRepos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanRepositories(\"\") failed: %v", err)
 	}
+	wantReal, evalErr := filepath.EvalSymlinks(customRepo)
+	if evalErr != nil || wantReal == "" {
+		wantReal = customRepo
+	}
+	wantClean := filepath.Clean(wantReal)
 	found := false
 	for _, r := range scanned {
-		if strings.EqualFold(filepath.Clean(r.Path), filepath.Clean(customRepo)) {
+		gotReal, gErr := filepath.EvalSymlinks(r.Path)
+		if gErr != nil || gotReal == "" {
+			gotReal = r.Path
+		}
+		if strings.EqualFold(filepath.Clean(gotReal), wantClean) || strings.EqualFold(filepath.Clean(r.Path), filepath.Clean(customRepo)) {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected initialRepoPath %s in ScanRepositories(\"\"), got %+v", customRepo, scanned)
+		t.Fatalf("expected initialRepoPath %s (resolved %s) in ScanRepositories(\"\"), got %+v", customRepo, wantClean, scanned)
 	}
 
 	info, err := app.GetSystemInfo()
