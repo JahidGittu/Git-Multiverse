@@ -7,6 +7,7 @@ export interface CommandItem {
   group: string;
   label: string;
   detail?: string;
+  keywords?: string;
   kind: 'view' | 'switch' | 'repo' | 'rescue';
   run: () => void;
 }
@@ -48,7 +49,8 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
       (i) =>
         i.label.toLowerCase().includes(q) ||
         i.group.toLowerCase().includes(q) ||
-        (i.detail && i.detail.toLowerCase().includes(q))
+        (i.detail && i.detail.toLowerCase().includes(q)) ||
+        (i.keywords && i.keywords.toLowerCase().includes(q))
     );
   }, [items, query]);
 
@@ -159,7 +161,14 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
 
         <div id={listboxId} role="listbox" className="max-h-80 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-app-dim">No matching action</div>
+            <div className="py-8 px-4 text-center space-y-1">
+              <div className="text-xs font-medium text-app-muted">
+                No matching commands or repositories{query.trim() ? ` for "${query.trim()}"` : ''}
+              </div>
+              <div className="text-[11px] text-app-dim">
+                Try searching accounts, sync, rules, env, ssh, or a repository name.
+              </div>
+            </div>
           ) : (
             filtered.map((item, i) => (
               <button

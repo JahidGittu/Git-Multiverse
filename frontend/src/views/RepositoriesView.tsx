@@ -128,7 +128,8 @@ export function CloneAndNewContent({
       const cleanDir = cloneDir.trim().replace(/[\\/]+$/, '');
       if (!slug) return cleanDir;
       const base = cleanDir.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() || '';
-      return base === slug.toLowerCase() ? cleanDir : `${cleanDir}\\${slug}`;
+      const sep = cleanDir.includes('\\') ? '\\' : '/';
+      return base === slug.toLowerCase() ? cleanDir : `${cleanDir}${sep}${slug}`;
     }
     return `~/Projects/${slug || '<repo>'}`;
   }, [cloneURL, cloneDir]);
@@ -252,8 +253,9 @@ export function CloneAndNewContent({
           </div>
 
           <div>
-            <label className="field-label">Repository URL</label>
+            <label htmlFor="clone-url-input" className="field-label">Repository URL</label>
             <input
+              id="clone-url-input"
               required
               value={cloneURL}
               onChange={(e) => handleURLChange(e.target.value)}
@@ -288,9 +290,10 @@ export function CloneAndNewContent({
           )}
 
           <div>
-            <label className="field-label">Parent or Destination Folder</label>
+            <label htmlFor="clone-dir-input" className="field-label">Parent or Destination Folder</label>
             <div className="flex gap-2">
               <input
+                id="clone-dir-input"
                 value={cloneDir}
                 onChange={(e) => setCloneDir(e.target.value)}
                 placeholder="Default: ~/Projects"
@@ -315,8 +318,9 @@ export function CloneAndNewContent({
           </div>
 
           <div>
-            <label className="field-label">Account to Use</label>
+            <label htmlFor="clone-acct-select" className="field-label">Account to Use</label>
             <select
+              id="clone-acct-select"
               value={cloneAcct}
               onChange={(e) => {
                 const v = e.target.value;
@@ -352,9 +356,10 @@ export function CloneAndNewContent({
             </div>
 
             <div>
-              <label className="field-label">Main Project Folder</label>
+              <label htmlFor="init-dir-input" className="field-label">Main Project Folder</label>
               <div className="flex gap-2">
                 <input
+                  id="init-dir-input"
                   value={initDir}
                   onChange={(e) => setInitDir(e.target.value)}
                   placeholder="C:\Users\...\Desktop\Project"
@@ -391,7 +396,7 @@ export function CloneAndNewContent({
             )}
 
             <div>
-              <label className="field-label">Account for This Project</label>
+              <label htmlFor="init-acct-select" className="field-label">Account for This Project</label>
               {accounts.length === 0 ? (
                 <div className="p-2.5 rounded-md bg-app-input border border-dashed border-app-border-strong flex items-center justify-between gap-2 text-xs">
                   <span className="text-app-muted">No saved account yet.</span>
@@ -408,6 +413,7 @@ export function CloneAndNewContent({
                 </div>
               ) : (
                 <select
+                  id="init-acct-select"
                   value={initAcct || accounts[0]?.name || ''}
                   onChange={(e) => setInitAcct(e.target.value)}
                   className="select"

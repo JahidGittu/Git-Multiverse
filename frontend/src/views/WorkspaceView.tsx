@@ -2875,7 +2875,10 @@ export default function WorkspaceView({
           {rewordTarget?.isPushed && (
             <div className="banner-warn">
               <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
-              <span>This commit is already pushed. Editing it rewrites history and requires `git push --force-with-lease`.</span>
+              <span>
+                This commit is already pushed. Editing it rewrites history and requires{' '}
+                <code className="font-mono">git push --force-with-lease</code>.
+              </span>
             </div>
           )}
           <textarea
@@ -2930,7 +2933,10 @@ export default function WorkspaceView({
           {reauthorTarget?.isPushed && (
             <div className="banner-warn">
               <AlertTriangle className="w-4 h-4 text-app-warn shrink-0 mt-0.5" />
-              <span>This commit is already pushed. Changing author rewrites history and requires `git push --force-with-lease`.</span>
+              <span>
+                This commit is already pushed. Changing author rewrites history and requires{' '}
+                <code className="font-mono">git push --force-with-lease</code>.
+              </span>
             </div>
           )}
           <div>

@@ -892,9 +892,26 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ScanRepositories':
       return [...previewState.repos] as T;
     case 'DetectAccount': {
-      const url = String(args[0] || '');
-      const matched = url.toLowerCase().includes('acme') ? previewState.accounts[1] : previewState.accounts[0];
-      return { account: matched, pattern: url.toLowerCase().includes('acme') ? 'org: acme-corp' : 'org: alex-dev', confidence: 0.94 } as T;
+      const url = String(args[0] || '').trim();
+      const lower = url.toLowerCase();
+      const ownerMatch = /(?:[:/])([A-Za-z0-9_.-]+)\/[A-Za-z0-9_.-]+(?:\.git)?$/i.exec(url);
+      const owner = ownerMatch?.[1] || '';
+      if (lower.includes('acme')) {
+        return { account: previewState.accounts[1], pattern: 'org: acme-corp', confidence: 0.94, remoteOwner: owner || 'acme-corp' } as T;
+      }
+      if (lower.includes('alex-dev')) {
+        return { account: previewState.accounts[0], pattern: 'owner: alex-dev', confidence: 0.95, remoteOwner: 'alex-dev' } as T;
+      }
+      if (lower.includes('client-org')) {
+        return { account: previewState.accounts[2] || previewState.accounts[0], pattern: 'org: client-org', confidence: 0.92, remoteOwner: 'client-org' } as T;
+      }
+      return {
+        account: previewState.accounts[0],
+        pattern: '',
+        confidence: 0.0,
+        isFallbackOnly: Boolean(owner),
+        remoteOwner: owner,
+      } as T;
     }
     case 'RunDiagnostics':
       return [
@@ -1846,7 +1863,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           name: 'Personal',
           slug: 'personal',
           kind: 'personal',
-          defaultAccountName: 'JahidGittu',
+          defaultAccountName: 'alex-personal',
           syncPolicyHint: 'inherit',
           isDefaultPersonal: true,
           role: 'head',
@@ -1858,7 +1875,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           name: 'Client Alpha',
           slug: 'client-alpha',
           kind: 'client',
-          defaultAccountName: 'work',
+          defaultAccountName: 'acme-work',
           syncPolicyHint: 'isolated',
           isDefaultPersonal: false,
           role: 'member',
@@ -1881,8 +1898,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         },
         workspaceRole: 'head',
         workspaceSource: 'personal-fallback',
-        accountName: 'JahidGittu',
-        accountEmail: 'jahid@example.com',
+        accountName: 'alex-personal',
+        accountEmail: 'alex@personal.dev',
         accountSource: 'local-git-config',
       } satisfies RepoContextResult as T;
     case 'GetWorkspaceGovernance':
@@ -1892,7 +1909,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           name: 'Client Alpha',
           slug: String(args[0] || 'client-alpha'),
           kind: 'client',
-          defaultAccountName: 'work',
+          defaultAccountName: 'acme-work',
           syncPolicyHint: 'isolated',
           isDefaultPersonal: false,
           role: 'head',

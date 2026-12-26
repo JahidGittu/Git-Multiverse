@@ -323,6 +323,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const didInitRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const notifRef = useRef<HTMLDivElement | null>(null);
   const [inspection, setInspection] = useState<RepoConfigInspection | null>(null);
   const [scanning, setScanning] = useState(false);
   const [inspecting, setInspecting] = useState(false);
@@ -377,6 +378,28 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     window.addEventListener('keydown', onF1);
     return () => window.removeEventListener('keydown', onF1);
   }, []);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    if (paletteOpen || cloneModalOpen || diagnoseOpen || helpOpen || quickAccountOpen || drawerOpen) {
+      setNotifOpen(false);
+      return;
+    }
+    const onDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [notifOpen, paletteOpen, cloneModalOpen, diagnoseOpen, helpOpen, quickAccountOpen, drawerOpen]);
 
   useEffect(() => {
     if (bootPhase !== 'done') return;
@@ -808,13 +831,47 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const commandItems = useMemo<CommandItem[]>(() => {
     const repoBase = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() : '';
     const base: CommandItem[] = [
-      { id: 'nav-overview', group: 'Navigate', label: 'Overview (Workspace Dashboard)', kind: 'view', run: () => setPage('overview') },
-      { id: 'nav-projects', group: 'Navigate', label: 'Projects (All & Grouped Repositories)', kind: 'view', run: () => setPage('projects') },
-      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & Rules (Profiles, Tokens, SSH)', kind: 'view', run: () => openAccountsTab('profiles') },
-      { id: 'nav-devices', group: 'Navigate', label: 'Devices & Sync (Projects, Devices, Transfers)', kind: 'view', run: () => setPage('devices') },
-      { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (Folders & Clone URLs)', kind: 'repo', run: () => openAccountsTab('rules') },
-      { id: 'nav-workspaces', group: 'Navigate', label: 'Workspaces & Circles (Policies, Teams, Manifests)', kind: 'view', run: () => openAccountsTab('workspaces') },
-      { id: 'nav-system', group: 'Navigate', label: 'Settings & Health (CLI, Doctor, Backup)', kind: 'view', run: () => openSystemTab('general') },
+      { id: 'nav-overview', group: 'Navigate', label: 'Overview (Workspace Dashboard)', keywords: 'home summary dashboard', kind: 'view', run: () => setPage('overview') },
+      { id: 'nav-projects', group: 'Navigate', label: 'Projects (All & Grouped Repositories)', keywords: 'repos external protected folder', kind: 'view', run: () => setPage('projects') },
+      ...(activeRepoPath
+        ? [
+            {
+              id: 'nav-workspace-env',
+              group: 'Navigate',
+              label: `Env & Secrets (${repoBase})`,
+              detail: 'Encrypt, unlock, or share .env.gitm secrets with your team',
+              keywords: 'env dotenv secrets lock vault encrypt team',
+              kind: 'view' as const,
+              run: () => {
+                setWorkspaceSub('env');
+                setPage('workspace');
+              },
+            },
+          ]
+        : [
+            {
+              id: 'nav-env-pick',
+              group: 'Navigate',
+              label: 'Env & Secrets (Select a Project Repository)',
+              detail: 'Open Projects to manage .env / .env.gitm encryption and team sharing',
+              keywords: 'env dotenv secrets lock vault encrypt team',
+              kind: 'view' as const,
+              run: () => {
+                if (repos.length > 0) {
+                  setWorkspaceSub('env');
+                  void inspectRepo(repos[0].path, true);
+                } else {
+                  setPage('projects');
+                }
+              },
+            },
+          ]),
+      { id: 'nav-accounts', group: 'Navigate', label: 'Accounts & Rules (Profiles, Tokens, Scopes)', keywords: 'oauth pat permissions scopes profiles', kind: 'view', run: () => openAccountsTab('profiles') },
+      { id: 'nav-ssh', group: 'Navigate', label: 'SSH Keys (Generate, Import, Upload to GitHub)', keywords: 'ssh ed25519 key fingerprint public', kind: 'view', run: () => openAccountsTab('ssh') },
+      { id: 'nav-devices', group: 'Navigate', label: 'Devices & Sync (Paired Devices, Vault, Transfers)', keywords: 'sync gmshelf handoff backup device vault', kind: 'view', run: () => setPage('devices') },
+      { id: 'nav-rules', group: 'Navigate', label: 'Auto-Switch Rules (Folders & Clone URLs)', keywords: 'rules simulation match folder pattern', kind: 'repo', run: () => openAccountsTab('rules') },
+      { id: 'nav-workspaces', group: 'Navigate', label: 'Workspaces & Circles (Policies, Teams, Manifests)', keywords: 'workspace circle isolation rbac grant manifest', kind: 'view', run: () => openAccountsTab('workspaces') },
+      { id: 'nav-system', group: 'Navigate', label: 'Settings & Health (CLI, Doctor, Backup)', keywords: 'doctor health cli theme lock backup recovery', kind: 'view', run: () => openSystemTab('general') },
       { id: 'act-clone', group: 'Action', label: 'Clone or New Project...', kind: 'repo', run: () => setCloneModalOpen(true) },
       { id: 'act-diagnose', group: 'Action', label: 'Diagnose & Fix Git Error...', kind: 'rescue', run: () => openDiagnoseModal(activeRepoPath) },
       { id: 'act-open', group: 'Action', label: 'Open Project Folder...', kind: 'repo', run: handleBrowseRepo },
@@ -1100,9 +1157,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                 onClick={() => setPage('overview')}
                 className="flex items-center gap-2.5 text-left wails-no-drag"
               >
-                <div className="w-9 h-9 rounded-[11px] bg-[#5478F6] flex items-center justify-center shadow-sm shrink-0">
-                  <BrandMark className="w-6 h-6" />
-                </div>
+                <BrandMark className="w-9 h-9 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[15px] font-bold text-sb-text leading-tight truncate">GitMultiverse</div>
                   <div className="text-[9px] font-semibold tracking-[1.3px] text-sb-dim uppercase mt-0.5">
@@ -1421,9 +1476,14 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         ) : (
           <aside className="w-14 bg-sb-bg border-r border-sb-border flex flex-col items-center justify-between py-3 select-none shrink-0">
             <div className="w-full flex flex-col items-center gap-2">
-              <div className="w-8 h-8 rounded-[9px] bg-[#5478F6] flex items-center justify-center mb-2">
-                <BrandMark className="w-5 h-5" />
-              </div>
+              <button
+                type="button"
+                aria-label="Go to Overview"
+                onClick={() => setPage('overview')}
+                className="mb-2 flex items-center justify-center"
+              >
+                <BrandMark className="w-8 h-8 shrink-0" />
+              </button>
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = page === item.id;
@@ -1560,9 +1620,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
               >
                 <Plus className="w-4 h-4" />
               </button>
-              <div className="relative">
+              <div ref={notifRef} className="relative">
                 <button
                   type="button"
+                  aria-expanded={notifOpen}
                   onClick={() => setNotifOpen((v) => !v)}
                   aria-label="Notifications & Activity"
                   title="Notifications & Alerts"
@@ -1607,7 +1668,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                           >
                             <span className="flex items-center gap-1.5 font-medium">
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                              {allWarnCount} project{allWarnCount === 1 ? '' : 's'} need attention
+                              {allWarnCount} {allWarnCount === 1 ? 'project needs' : 'projects need'} attention
                             </span>
                             <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                           </button>

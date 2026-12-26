@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import StatusPill from '../components/StatusPill';
+import ConfirmModal from '../components/ConfirmModal';
 import {
   approveVaultAccessLease,
   approveWorkspaceVaultDevice,
@@ -136,6 +137,13 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
   const [activitySummary, setActivitySummary] = useState<WorkspaceActivitySummary | null>(null);
   const [healthReport, setHealthReport] = useState<WorkspaceProjectHealthReport | null>(null);
   const [cleanPreview, setCleanPreview] = useState<WorkspaceCleanPreview | null>(null);
+  const [govTab, setGovTab] = useState<'teams' | 'access' | 'vaults' | 'sync' | 'health'>('teams');
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const toggleAdvanced = (next: boolean) => {
     setAdvancedMode(next);
@@ -284,7 +292,13 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               Advanced
             </button>
           </div>
-          <button type="button" onClick={() => void reloadAll()} className="btn-secondary">
+          <button
+            type="button"
+            onClick={() => void reloadAll()}
+            aria-label="Refresh workspaces"
+            title="Refresh workspaces"
+            className="btn-secondary"
+          >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
           <button type="button" onClick={() => setCreateOpen((v) => !v)} className="btn-primary">
@@ -299,8 +313,9 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
           <div className="text-xs font-semibold text-app-text">Create Isolated Workspace</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="field-label">Workspace Name *</label>
+              <label htmlFor="ws-name-input" className="field-label">Workspace Name *</label>
               <input
+                id="ws-name-input"
                 required
                 value={wsName}
                 onChange={(e) => setWsName(e.target.value)}
@@ -309,8 +324,9 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               />
             </div>
             <div>
-              <label className="field-label">Type</label>
+              <label htmlFor="ws-kind-select" className="field-label">Type</label>
               <select
+                id="ws-kind-select"
                 value={wsKind}
                 onChange={(e) => {
                   const k = e.target.value as 'client' | 'organization' | 'personal';
@@ -325,8 +341,9 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               </select>
             </div>
             <div>
-              <label className="field-label">Sync Protection</label>
+              <label htmlFor="ws-sync-select" className="field-label">Sync Protection</label>
               <select
+                id="ws-sync-select"
                 value={wsSync}
                 onChange={(e) => setWsSync(e.target.value as 'isolated' | 'paused' | 'inherit')}
                 className="select"
@@ -340,8 +357,8 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="field-label">Default Account Profile (Optional)</label>
-              <select value={wsAcct} onChange={(e) => setWsAcct(e.target.value)} className="select">
+              <label htmlFor="ws-acct-select" className="field-label">Default Account Profile (Optional)</label>
+              <select id="ws-acct-select" value={wsAcct} onChange={(e) => setWsAcct(e.target.value)} className="select">
                 <option value="">None (Assign per repo)</option>
                 {accounts.map((a) => (
                   <option key={a.id} value={a.name}>
@@ -351,9 +368,10 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               </select>
             </div>
             <div>
-              <label className="field-label">Boundary Root Folder (Optional)</label>
+              <label htmlFor="ws-root-input" className="field-label">Boundary Root Folder (Optional)</label>
               <div className="flex gap-1.5">
                 <input
+                  id="ws-root-input"
                   value={wsRoot}
                   onChange={(e) => setWsRoot(e.target.value)}
                   placeholder="D:\Work\ClientAlpha"
@@ -361,6 +379,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                 />
                 <button
                   type="button"
+                  aria-label="Browse workspace boundary folder"
                   onClick={async () => {
                     const picked = await selectDirectory('Select Workspace Boundary Folder').catch(() => '');
                     if (picked) setWsRoot(picked);
@@ -404,11 +423,15 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                   <span className="text-sm font-semibold text-app-text truncate">{w.name}</span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <StatusPill tone={w.kind === 'personal' ? 'muted' : 'info'} withIcon={false} label={w.kind} />
+                  <StatusPill
+                    tone={w.kind === 'personal' ? 'muted' : 'info'}
+                    withIcon={false}
+                    label={w.kind === 'personal' ? 'Personal' : w.kind === 'organization' ? 'Organization' : 'Client'}
+                  />
                   <StatusPill
                     tone={w.syncPolicyHint === 'paused' ? 'warn' : w.syncPolicyHint === 'isolated' ? 'ok' : 'muted'}
                     withIcon={false}
-                    label={w.syncPolicyHint}
+                    label={w.syncPolicyHint === 'paused' ? 'Paused' : w.syncPolicyHint === 'isolated' ? 'Isolated' : 'Inherit'}
                   />
                 </div>
               </div>
@@ -436,9 +459,35 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
         })}
       </div>
 
-      {/* Advanced Governance Section (Progressive Disclosure for Workspace Heads) */}
+      {/* Advanced Governance Section (Clean Segmented Sub-Tabs for Workspace Heads) */}
       {advancedMode && activeWs && (
         <div className="space-y-4 pt-1">
+          <div className="flex items-center gap-1 border-b border-app-border pb-2 overflow-x-auto text-xs">
+            {(
+              [
+                ['teams', 'Teams & Grants'],
+                ['access', 'Roles & Evaluator'],
+                ['vaults', 'Manifests & Vaults'],
+                ['sync', 'Sync Routes'],
+                ['health', 'Health & Cleaner'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setGovTab(id)}
+                className={`px-3 py-1.5 rounded-[7px] font-medium whitespace-nowrap transition-colors ${
+                  govTab === id
+                    ? 'bg-app-accent text-white shadow-sm'
+                    : 'text-app-muted hover:text-app-text hover:bg-app-hover'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {govTab === 'teams' && (
           <div className="surface p-4 space-y-4">
             <div className="flex items-center justify-between gap-2 border-b border-app-border pb-2.5">
               <div className="flex items-center gap-2">
@@ -556,13 +605,23 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                 <div className="text-xs font-semibold text-app-text">
                   Explicit Project Grants ({gov?.projectGrants?.length || 0})
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                  <select value={grantProjSlug} onChange={(e) => setGrantProjSlug(e.target.value)} className="select">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+                  <select
+                    aria-label="Project to grant access to"
+                    value={grantProjSlug}
+                    onChange={(e) => setGrantProjSlug(e.target.value)}
+                    className="select lg:col-span-2"
+                  >
                     {(gov?.projects || []).map((p) => (
                       <option key={p.id} value={p.slug}>{p.name}</option>
                     ))}
                   </select>
-                  <select value={grantSubjType} onChange={(e) => setGrantSubjType(e.target.value as 'user' | 'team' | 'workspace')} className="select">
+                  <select
+                    aria-label="Grant subject type"
+                    value={grantSubjType}
+                    onChange={(e) => setGrantSubjType(e.target.value as 'user' | 'team' | 'workspace')}
+                    className="select lg:col-span-2"
+                  >
                     <option value="team">Team</option>
                     <option value="workspace">Partner Workspace</option>
                     <option value="user">User Email / ID</option>
@@ -571,13 +630,13 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                     value={grantSubj}
                     onChange={(e) => setGrantSubj(e.target.value)}
                     placeholder="slug, email, or UUID"
-                    className="input"
+                    className="input lg:col-span-3"
                   />
                   <input
                     value={grantPerms}
                     onChange={(e) => setGrantPerms(e.target.value)}
                     placeholder="project.read,repository.push"
-                    className="input font-mono"
+                    className="input font-mono lg:col-span-3"
                   />
                   <button
                     type="button"
@@ -595,7 +654,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                         setBusy('');
                       }
                     }}
-                    className="btn-secondary"
+                    className="btn-secondary lg:col-span-2"
                   >
                     Grant Access
                   </button>
@@ -603,8 +662,10 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               </div>
             )}
           </div>
+          )}
 
           {/* Scoped Role Bindings + Live Authorization Evaluator */}
+          {govTab === 'access' && (
           <div className="surface p-4 space-y-4">
             <div className="flex items-center justify-between gap-2 border-b border-app-border pb-2.5">
               <div className="flex items-center gap-2">
@@ -771,14 +832,17 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               )}
             </div>
           </div>
+          )}
 
-          {/* Signed Workspace Manifest MVP (ADR-007) */}
+          {/* Signed Workspace Manifests & Bound Vaults */}
+          {govTab === 'vaults' && (
+          <div className="space-y-4">
           <div className="surface p-4 space-y-4">
             <div className="flex items-center justify-between gap-2 border-b border-app-border pb-2.5">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-app-accent-soft" />
                 <span className="text-xs font-semibold text-app-text">
-                  Signed Workspace Manifest (TUF-Inspired Chain)
+                  Signed Workspace Manifest
                 </span>
               </div>
               {gov?.latestManifest && (
@@ -835,15 +899,18 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                     {!sk.is_revoked && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await revokeWorkspaceSignerKey(activeWs.slug, sk.key_id);
-                            await loadGovernance(activeWs.slug);
-                            toast(`Revoked signer ${sk.key_id}`, 'info');
-                          } catch (err) {
-                            toast(String(err), 'error');
-                          }
-                        }}
+                        onClick={() =>
+                          setConfirmAction({
+                            title: `Revoke Signer Key ${sk.key_id}`,
+                            description: `Revoking '${sk.label}' prevents future manifests signed with this key from passing verification.`,
+                            confirmLabel: 'Revoke Signer Key',
+                            onConfirm: async () => {
+                              await revokeWorkspaceSignerKey(activeWs.slug, sk.key_id);
+                              await loadGovernance(activeWs.slug);
+                              toast(`Revoked signer ${sk.key_id}`, 'info');
+                            },
+                          })
+                        }
                         className="btn-ghost text-app-err py-0.5 text-[11px]"
                       >
                         Revoke
@@ -915,13 +982,13 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
             )}
           </div>
 
-          {/* Stage 4 (ADR-008): Device Encryption Key Enrollment, Metadata-Bound Vault v3 & Break-Glass Access Leases */}
+          {/* Team Vault Devices, Bound v3 Tiers & Break-Glass Access Leases */}
           <div className="surface p-4 space-y-4">
             <div className="flex items-center justify-between gap-2 border-b border-app-border pb-2.5 flex-wrap">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-app-accent-soft" />
                 <span className="text-xs font-semibold text-app-text">
-                  Team Vault Devices, Bound v3 Tiers &amp; Break-Glass Access Leases
+                  Team Vault Devices, Bound Tiers &amp; Temporary Access Leases
                 </span>
               </div>
               <button
@@ -979,11 +1046,18 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                       {dev.status !== 'revoked' && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            await revokeWorkspaceVaultDevice(activeWs.slug, dev.device_id);
-                            await loadGovernance(activeWs.slug);
-                            toast(`Revoked ${dev.device_id} — rotate vaults to drop its DEK slot`, 'info');
-                          }}
+                          onClick={() =>
+                            setConfirmAction({
+                              title: `Revoke Vault Device ${dev.device_id}`,
+                              description: `Revoke '${dev.device_name}' from this workspace vault? Rotate existing encrypted .env vaults afterward to drop its key slot.`,
+                              confirmLabel: 'Revoke Device',
+                              onConfirm: async () => {
+                                await revokeWorkspaceVaultDevice(activeWs.slug, dev.device_id);
+                                await loadGovernance(activeWs.slug);
+                                toast(`Revoked ${dev.device_id} — rotate vaults to drop its DEK slot`, 'info');
+                              },
+                            })
+                          }
                           className="btn-ghost text-app-err py-0.5 text-[11px]"
                         >
                           Revoke
@@ -1173,15 +1247,18 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                       {l.status === 'active' && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await revokeVaultAccessLease(activeWs.slug, l.id);
-                              await loadGovernance(activeWs.slug);
-                              toast('Revoked Access Lease', 'info');
-                            } catch (err) {
-                              toast(String(err), 'error');
-                            }
-                          }}
+                          onClick={() =>
+                            setConfirmAction({
+                              title: 'Revoke Break-Glass Access Lease',
+                              description: `Immediately revoke '${l.permission}' access (${l.environment_tier}) before its scheduled expiration?`,
+                              confirmLabel: 'Revoke Lease',
+                              onConfirm: async () => {
+                                await revokeVaultAccessLease(activeWs.slug, l.id);
+                                await loadGovernance(activeWs.slug);
+                                toast('Revoked Access Lease', 'info');
+                              },
+                            })
+                          }
                           className="btn-ghost text-app-err py-0.5 text-[11px]"
                         >
                           Revoke
@@ -1193,14 +1270,17 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               )}
             </div>
           </div>
+          </div>
+          )}
 
-          {/* Stage 5: Per-Workspace Sync Destination Allowlists, Offline Trust Refresh & Transfer Audit */}
+          {/* Per-Workspace Sync Destination Allowlists, Offline Trust Refresh & Transfer Audit */}
+          {govTab === 'sync' && (
           <div className="surface p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-app-ok" />
                 <h3 className="text-sm font-semibold text-app-text">
-                  Sync Routes, Destination Allowlists &amp; Offline Trust Refresh (Stage 5)
+                  Sync Routes, Destination Allowlists &amp; Trust Refresh
                 </h3>
                 {syncPolicy && (
                   <StatusPill
@@ -1342,14 +1422,16 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               </div>
             )}
           </div>
+          )}
 
-          {/* Stage 7: Activity Insights, Project Health & Safe Artifact Cleaner */}
+          {/* Activity Insights, Project Health & Safe Artifact Cleaner */}
+          {govTab === 'health' && (
           <div className="surface p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-app-ok" />
                 <h3 className="text-sm font-semibold text-app-text">
-                  Activity Insights, Project Health &amp; Safe Cleaner (Stage 7)
+                  Activity Insights, Project Health &amp; Temp Cleaner
                 </h3>
                 {healthReport && (
                   <StatusPill
@@ -1388,27 +1470,32 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
                   <button
                     type="button"
                     disabled={busy === 'exec-clean'}
-                    onClick={async () => {
-                      setBusy('exec-clean');
-                      try {
-                        const extra = activeRepoPath ? [activeRepoPath] : [];
-                        const paths = cleanPreview.cleanableItems.map((i) => i.path);
-                        const res = await executeWorkspaceCleanup(activeWs.slug, extra, paths);
-                        toast(`Cleaned ${res.removedCount} artifact(s) (${(res.bytesReclaimed / 1024).toFixed(1)} KB)`, 'success');
-                        const [nextRep, nextPrev, act] = await Promise.all([
-                          inspectWorkspaceProjectHealth(activeWs.slug, extra),
-                          previewWorkspaceCleanup(activeWs.slug, extra, 0),
-                          getWorkspaceActivityInsights(activeWs.slug),
-                        ]);
-                        setHealthReport(nextRep);
-                        setCleanPreview(nextPrev);
-                        setActivitySummary(act);
-                      } catch (err) {
-                        toast(String(err), 'error');
-                      } finally {
-                        setBusy('');
-                      }
-                    }}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `Clean ${cleanPreview.artifactCount} Temp Artifact(s)`,
+                        description: `Remove ${cleanPreview.artifactCount} removable conflict/.gmshelf temp files (${(cleanPreview.totalBytes / 1024).toFixed(1)} KB)? Your source code and encrypted vaults are never touched.`,
+                        confirmLabel: 'Remove Temp Artifacts',
+                        onConfirm: async () => {
+                          setBusy('exec-clean');
+                          try {
+                            const extra = activeRepoPath ? [activeRepoPath] : [];
+                            const paths = cleanPreview.cleanableItems.map((i) => i.path);
+                            const res = await executeWorkspaceCleanup(activeWs.slug, extra, paths);
+                            toast(`Cleaned ${res.removedCount} artifact(s) (${(res.bytesReclaimed / 1024).toFixed(1)} KB)`, 'success');
+                            const [nextRep, nextPrev, act] = await Promise.all([
+                              inspectWorkspaceProjectHealth(activeWs.slug, extra),
+                              previewWorkspaceCleanup(activeWs.slug, extra, 0),
+                              getWorkspaceActivityInsights(activeWs.slug),
+                            ]);
+                            setHealthReport(nextRep);
+                            setCleanPreview(nextPrev);
+                            setActivitySummary(act);
+                          } finally {
+                            setBusy('');
+                          }
+                        },
+                      })
+                    }
                     className="btn-primary"
                   >
                     Clean {cleanPreview.artifactCount} Temp Artifact(s)
@@ -1478,8 +1565,31 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
               </div>
             )}
           </div>
+          )}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        danger
+        busy={busy === 'confirm-modal'}
+        title={confirmAction?.title || ''}
+        description={confirmAction?.description || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirm'}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          setBusy('confirm-modal');
+          try {
+            await confirmAction.onConfirm();
+            setConfirmAction(null);
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusy('');
+          }
+        }}
+      />
     </div>
   );
 }

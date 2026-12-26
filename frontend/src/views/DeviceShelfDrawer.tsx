@@ -332,7 +332,8 @@ export default function DeviceShelfDrawer({
                 {activeRepoPath ? `Selected Repo: ${activeRepoPath.split(/[\\/]/).pop()}` : 'Import / Receive Ready'}
               </div>
               <p className="text-[11px] text-app-dim">
-                Encrypted `.gmshelf` transfers exclude raw `.env` unless &ldquo;Encrypted .env pocket&rdquo; is enabled.
+                Encrypted <code className="font-mono">.gmshelf</code> transfers exclude raw{' '}
+                <code className="font-mono">.env</code> unless &ldquo;Encrypted .env pocket&rdquo; is enabled.
               </p>
             </div>
             <label className="inline-flex items-center gap-1.5 text-[11px] text-app-muted cursor-pointer">

@@ -316,7 +316,8 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
         <div className="surface p-6 text-center space-y-1.5">
           <div className="text-xs font-medium text-app-text">No .env or .env.gitm files in this repository</div>
           <p className="text-xs text-app-dim">
-            When a `.env` file exists here, you can lock it cleanly into `.env.gitm` without risking plaintext secret leaks.
+            When a <code className="font-mono">.env</code> file exists here, you can lock it cleanly into{' '}
+            <code className="font-mono">.env.gitm</code> without risking plaintext secret leaks.
           </p>
         </div>
       ) : (
@@ -514,7 +515,9 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
                         <div>
                           <div className="font-semibold text-app-text flex items-center gap-1.5">
                             <Users className="w-3.5 h-3.5 text-app-accent-soft" />
-                            Team `.env.gitm` Encryption Recipients
+                            <span>
+                              Team <code className="font-mono">.env.gitm</code> Encryption Recipients
+                            </span>
                           </div>
                           <p className="text-[11px] text-app-muted">
                             {teamData?.sourceNote || 'Select all ready collaborators or pick specific teammates. Your local PQ key is always included.'}
@@ -646,7 +649,7 @@ export default function EnvPanel({ repoPath }: EnvPanelProps) {
 
                       {removedExisting && (
                         <div className="p-2 rounded bg-app-warn/10 border border-app-warn/30 text-[11px] text-app-warn">
-                          Removing an existing teammate rotates `.env.gitm` keys for future commits. Remember to also rotate any upstream API/DB secrets they already read.
+                          Removing an existing teammate rotates <code className="font-mono">.env.gitm</code> keys for future commits. Remember to also rotate any upstream API/DB secrets they already read.
                         </div>
                       )}
 
