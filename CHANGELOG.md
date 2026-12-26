@@ -1,6 +1,19 @@
 # Changelog
 
-All notable security, reliability, and CLI changes to **GitMultiverse** are documented in this file.
+All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
+
+## [3.0.1] - 2026-12-26
+
+### Fixed & Improved
+- **Strict Read-Only CLI Inspection (`PR #5` / `3966578`):** `gitm agent signal` and read-only config lookups now use `OpenDBReadOnlyIfExists` cleanly across empty SQLite paths, `:memory:`, and non-SQLite configs without creating or touching database files.
+- **Desktop Workbench Redesign (`v3.0.1` UI Standard):**
+  - Aligned the shell to dual-theme Hybrid Light (`#171D2A` navy sidebar / `#F5F7FA` canvas) and Midnight Dark tokens across Overview, Projects, Workspace, Accounts, Rules, Workspaces, Devices & Sync, and System Health views.
+  - Made `Projects` filter counts and open `Workspace` sub-navigation expand inline directly under `Projects`, removed duplicate headings, and removed the solid square background around the sidebar logo.
+  - Fixed `Accounts` table `•••` row action menus clipping inside scrollable tables via `createPortal` + auto flip-up, Escape/outside-click dismissal.
+  - Redesigned the **GitHub Permissions & Scopes** dialog with an account header card, 2-column permission grid, explicit opt-in acknowledgment for sensitive scopes, and a 3-tab auth switcher (`Browser OAuth`, `Classic PAT`, `CLI & Custom`).
+  - Replaced the vertical scroll wall in `Workspaces & Circles` Advanced mode with 5 clean sub-tabs (`Teams & Grants`, `Roles & Evaluator`, `Manifests & Vaults`, `Sync Routes`, `Health & Cleaner`) backed by `ConfirmModal` safeguards.
+  - Fixed the Step 3 → Step 4 button auto-submit bug in the 4-step **Add a Git account** wizard, added outside-click/Escape auto-dismissal and grammar polish to Notifications, expanded `Ctrl+K` Command Palette search keywords, and fixed external clone preview detection.
+- **Scanner Performance & Shelf Watch:** Raised per-repo scan deadlines cleanly, cached repeated `git config --show-scope` lookups, added explicit `gitm shelf watch`/`unwatch` commands, and aligned repo build/documentation versions consistently to `v3.0.1`.
 
 ## [3.0.0] - 2026-12-17
 

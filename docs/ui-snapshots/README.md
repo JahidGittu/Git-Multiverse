@@ -1,6 +1,6 @@
-# GitMultiverse UI & UX Architecture Snapshots (`v2.6.2`)
+# GitMultiverse UI & UX Architecture Snapshots (`v2.6.2` Blueprint)
 
-Semantic, **code-based SVG** snapshots of every GitMultiverse Workbench screen, tab, modal, drawer, and standalone wizard — calibrated directly against live rendered captures of `v2.6.2`.
+Semantic, **code-based SVG** snapshots mapping GitMultiverse's core screens, modals, drawers, and standalone wizards (originally captured on `v2.6.2` as an agent-readable layout baseline; live `v3.0.1` hybrid Light/Dark Desktop Workbench screenshots live in [`assets/screenshots/`](../../assets/screenshots/)).
 
 > **Why code-based SVG?** Each file contains readable vector geometry, semantic `<g id="...">` regions, exact button/badge text, status-pill tones, and `data-component` / `<title>` / `<desc>` metadata so both humans and AI coding agents can parse layouts, user flows, and controls without raster guesswork.
 

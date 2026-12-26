@@ -4,9 +4,11 @@
 
 # GitMultiverse
 
-**One Developer. Multiple Accounts. Complete Control.**
+**One developer. Multiple Git accounts. Zero crossed wires.**
 
-Isolate multi-account Git identities to reduce wrong-account and identity collisions, protect `.env` secrets with an age-based encrypted vault, snapshot pre-AI edits outside branch history, and move unfinished work across laptops with encrypted `.gmshelf` bundles — all from one local-first CLI (`gitm`) and cross-platform Desktop Workbench.
+If you keep a personal GitHub, a day-job organization account, and freelance client repos on the same machine, Git eventually mixes them up. You accidentally commit with your personal email on a company repo, hit HTTP `403` errors because the OS credential cache holds the wrong token, lose track of which `.env` file belongs where, or wipe uncommitted edits while experimenting with coding agents.
+
+I built **GitMultiverse** (`gitm` CLI + cross-platform Desktop Workbench) to handle all of that locally on your own disk—with strict per-folder identity isolation, encrypted `.env` vaults, pre-AI checkpoints, and encrypted `.gmshelf` bundles for moving work between laptops.
 
 [![CI](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml/badge.svg)](https://github.com/JahidGittu/Git-Multiverse/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/JahidGittu/Git-Multiverse?display_name=tag&sort=semver)](https://github.com/JahidGittu/Git-Multiverse/releases/latest)
@@ -16,35 +18,49 @@ Isolate multi-account Git identities to reduce wrong-account and identity collis
 
 ---
 
-## Intro Video (Bangla)
+## Desktop Workbench
+
+The CLI and Desktop app share the same local SQLite database and encrypted key store—changes made in one show up immediately in the other.
+
+| Hybrid Light Overview | Midnight Dark Overview |
+| :---: | :---: |
+| ![GitMultiverse Overview Light](assets/screenshots/overview-light.png) | ![GitMultiverse Overview Dark](assets/screenshots/overview-dark.png) |
+
+| GitHub Permissions & Scopes Manager | Workspaces & Access Governance |
+| :---: | :---: |
+| ![GitHub Permissions Manager](assets/screenshots/permissions-modal.png) | ![Workspaces Governance](assets/screenshots/workspaces-governance.png) |
+
+---
+
+## Walkthrough Video (Bangla)
 
 https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
-> **Full HD (1080p):** [Download / Watch `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) · High-level product intro in Bangla — see [Feature Status (`v3.0.0`)](#feature-status-v300) and [Security Claim Boundaries](#security-claim-boundaries) below for exact current capabilities and limits.
+> **Full HD (1080p):** [Download `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) — Walkthrough in Bangla covering everyday multi-account workflows. See [What's Implemented vs. Planned](#whats-implemented-vs-whats-planned-v301) and [Security Limits](#security-limits--honest-expectations) below for exact current behavior.
 
 ---
 
 ## 10-Second Quick Start
 
-Only **Git** (`2.25+`) is required — no external `gh` CLI, Go, or Node runtime needed.
+Only **Git `2.25+`** is required at runtime—no external `gh` CLI, Go, or Node toolchain needed.
 
 ```bash
-# 1. Sign in directly from your browser (native GitHub Device Flow — zero gh CLI required)
+# 1. Sign in directly from your browser (native GitHub Device Flow — no external gh CLI needed)
 gitm auth login
 
-# 2. Initialize or bind any folder (zero-command .env auto-shadow enabled automatically!)
+# 2. Initialize or bind a project folder (auto-enables .env shadow protection)
 gitm init ./client-app --account work
 gitm use personal
 
-# 3. Normal git commit auto-encrypts changed .env -> .env.gitm while keeping disk .env gitignored
+# 3. Normal git commits automatically update .env.gitm while keeping plaintext .env gitignored
 git add . && git commit -m "feat: stripe setup"
 gitm env run -- npm run dev
 
-# 4. Save an invisible pre-AI checkpoint & restore cleanly if an agent breaks files
+# 4. Save a hidden checkpoint before running an AI coding agent, and restore if needed
 gitm checkpoint save "before agent refactor"
 gitm checkpoint restore
 
-# 5. Explicitly allowed multi-device sync (Sync Folder / private GitHub vault; LAN P2P opt-in via GITM_EXPERIMENTAL_LAN=1)
+# 5. Explicitly allowlist repos and hand off unfinished work + .env safely across devices
 gitm shelf policy auto --include-env --auto-commit
 gitm shelf sync
 gitm shelf pull fintech-api --apply
@@ -52,75 +68,78 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## Why GitMultiverse?
+## Why Use It Instead of Hand-Rolled Configs?
 
-| Capability | GitMultiverse (`gitm`) | Manual `includeIf` | `dotenvx` | `gh` CLI | `git stash` |
-| :-- | :-- | :-- | :-- | :-- | :-- |
-| **Wrong-account / identity-collision prevention** | Native browser sign-in, per-folder `user.name/email`, `!gitm credential` isolation, `IdentitiesOnly` SSH, diagnostics and recovery for authentication failures | Manual `.gitconfig` + `~/.ssh/config` edits | No | GitHub-only auth | No |
-| **`.env` vault + child-env execution** | Age hybrid recipient slots when every recipient is hybrid; whole-file MAC (`GITM-VAULT-VER=2`, plus local workspace-bound `V3`); explicit legacy SSH compatibility (mixed vaults are non-PQ-only); `env run` avoids writing plaintext `.env` to disk | No | Yes (`secp256k1`) | No | No |
-| **Pre-AI non-destructive checkpoints** | Per-worktree hidden `refs/gitm-checkpoints/<wt>/`, selective path restore, auto undo backup, never indexes `.env` | No | No | No | Pollutes stash stack / drops untracked |
-| **Fail-closed commit & push guards** | Blocks `.env`, PEM keys, API tokens, `>95 MB` blobs across push range, and merge conflict markers (`exit 3`) | Manual hooks | Pre-commit only | Server-side GH013 | No |
-| **Encrypted offline laptop handoff** | `.gmshelf` bundle (unpushed commits + untracked files + optional `.env` pocket), masked `-p` prompt, dry-run default | No | No | Requires push | Local only |
+| Workflow Pain | GitMultiverse (`gitm`) | Manual `includeIf` | `dotenvx` | `gh` CLI | `git stash` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Account & credential collisions** | Browser sign-in, per-folder `user.name/email`, `!gitm credential` helper isolation, `IdentitiesOnly` SSH, live 403 rescue | Hand-editing `.gitconfig` + `~/.ssh/config` | No | GitHub only | No |
+| **Encrypted `.env` & child-env launch** | Diff-readable `.env.gitm` (age hybrid recipients by default, per-key AES-GCM, `V2`/`V3` MAC); `env run` injects vars without disk `.env` | No | Yes (`secp256k1`) | No | No |
+| **Safe restore before AI edits** | Per-worktree hidden `refs/gitm-checkpoints/<wt>/`, selective path restore, automatic undo backup | No | No | No | Pollutes stash / drops untracked |
+| **Commit & push guardrails** | Fails closed (`exit 3`) on staged `.env`, PEM keys, tokens, `>95 MB` blobs across push range, and merge conflict markers | Custom hooks | Pre-commit only | Server-side push rules | No |
+| **Moving unfinished work across laptops** | Encrypted `.gmshelf` bundle (unpushed commits + untracked files + optional `.env` pocket), masked `-p` passphrase, dry-run default | No | No | Requires pushing branch | Same machine only |
 
-### Feature Status (`v3.0.0`)
+---
 
-| Status | Capabilities | Notes / Source |
+## What's Implemented vs. What's Planned (`v3.0.1`)
+
+| Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |
-| **IMPLEMENTED (`v3.0.0` Local-First)** | Multi-account identity routing (`use`, `init`, `auth login`, `rescue`), `.env.gitm` (`V2` & workspace-bound `V3`), `env run` (child-env injection without disk `.env`), `gitm checkpoint`, `gitm agent init/signal`, local isolated Workspaces, team/project role bindings, Git-native signed manifests, allowlisted `.gmshelf` / private GitHub vault sync (`Stages 1–5`), redacted insights & cleaner (`Stage 7`) | Verified via [docs/ADR_AND_RELEASE_GATE.md](docs/ADR_AND_RELEASE_GATE.md) |
-| **EXPERIMENTAL (Opt-In)** | Direct LAN P2P sync (`GITM_EXPERIMENTAL_LAN=1`), `PATH` wrapper (`git-interceptor` via `gitm install`) | Disabled by default until broader field testing finishes |
-| **PLANNED (`Not in v3.0.0`)** | **Stage 6 (`Hosted Control Plane`)** & Commercial Extensions: centralized server-side policy enforcement, realtime approvals/revocation relay, org compliance dashboards, SSO/SAML/OIDC, plus future optional MCP bridge | See [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md) & [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) |
+| **Implemented (Local-First)** | Multi-account identity routing (`use`, `init`, `auth login`, `rescue`), read-only `whoami`/`agent signal`, `.env.gitm` (`V2` + local workspace-bound `V3`), `env run`, `gitm checkpoint`, `gitm agent init/signal`, local isolated Workspaces, team/project role bindings, Git-native signed manifests, allowlisted `.gmshelf` / private GitHub vault sync (`Stages 1–5`), redacted insights & cleaner (`Stage 7`), full Wails Desktop Workbench | [ADR Registry & Release Gate](docs/ADR_AND_RELEASE_GATE.md) |
+| **Experimental (Opt-In)** | Direct LAN P2P sync (`GITM_EXPERIMENTAL_LAN=1`), `PATH` wrapper (`git-interceptor` via `gitm install`) | Off by default ([interceptor decision notes](docs/design/git-interceptor-decision.md)) |
+| **Planned (Not Built Yet)** | **Stage 6 (Hosted Control Plane)** & commercial sync relay: centralized server policy enforcement, real-time org revocation relay, SSO/SAML/OIDC, compliance dashboards, optional MCP bridge | [Architecture Spec](docs/ARCHITECTURE_SPEC_V1.md) · [Open-Core Boundary](docs/OPEN_CORE_SPLIT.md) |
 
-### Security Claim Boundaries
+---
 
-- **Identity & HTTP `403` routing:** Helps prevent wrong-account and identity collisions locally, but cannot guarantee every HTTP `403` is eliminated; provider permissions, SSO, token scopes, branch protection, and provider policy remain authoritative.
-- **Local guardrails vs. OS owner boundary:** Local Git config, client hooks, and Desktop UI controls are strong safety belts, not an unbypassable security boundary against an unsandboxed process running as the same local machine owner.
-- **`.env` execution & recipients:** `gitm env run` avoids writing a plaintext `.env` file to disk by default, while the launched child process receives and can read injected variables. A vault is PQ-only only when every usable recipient path is hybrid/PQ; any classical SSH or standard age path makes it non-PQ-only.
-- **Cryptographic revocation limit:** Removing or revoking a recipient blocks future envelope wrapping and new versions; it cannot remotely erase plaintext secrets previously decrypted or copied onto an unmanaged device. Rotate upstream credentials after offboarding.
+## Security Limits & Honest Expectations
+
+No local CLI tool can override server rules or defend against a malicious process already running under your own OS user account. A few clear boundaries to keep in mind:
+
+- **HTTP `403` errors:** GitMultiverse prevents sending the wrong account or stale OS credentials from your machine, but server-side repository permissions, GitHub Organization SSO, token scopes, and branch protection rules are still enforced by the remote host.
+- **Same-user OS boundary:** Local Git config, client hooks, and the Desktop UI act as strong guardrails against mistakes—they cannot isolate against unsandboxed code running as the same local user.
+- **Hybrid PQ vs. classical SSH recipients:** A `.env.gitm` vault uses age hybrid recipients (`X25519 + ML-KEM-768`) by default, and stays PQ-only **only** when every recipient slot is hybrid/PQ. Adding a teammate via legacy SSH or standard `age` key makes that vault mixed/non-PQ.
+- **`.env` execution & offboarding:** `gitm env run` avoids leaving a plaintext `.env` file on disk, though any child process you launch can read the environment variables passed to it. Revoking a teammate's key blocks *future* encrypted versions, so you should still rotate upstream API or database secrets after someone leaves.
 
 ---
 
 ## Installation
 
-All release binaries are built in GitHub Actions and published with consolidated SHA-256 `checksums.txt`.
+All release binaries are built cleanly via GitHub Actions with verified SHA-256 `checksums.txt`.
 
 ### Windows
 
-- **Scoop (CLI — fastest):**
+- **Scoop (CLI — quickest):**
   ```powershell
   scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket
   scoop install gitmultiverse
   ```
-- **Desktop Workbench + CLI Installer (`.exe`):** Download `GitMultiverse-Windows-amd64-<version>.exe` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
-- **PowerShell One-Liner (SHA-256 verified):**
+- **Desktop Workbench Installer (`.exe`):** Grab `GitMultiverse-Windows-amd64-<version>.exe` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
+- **PowerShell Script (SHA-256 verified):**
   ```powershell
   irm https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.ps1 | iex
   ```
 - **Portable CLI Zip (`amd64` / `arm64`):** Download `GitMultiverse-Windows-<arch>-<version>.zip` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
-- **WinGet:** Manifest ready in [`packaging/winget/`](packaging/winget/) (submission to `microsoft/winget-pkgs` in progress).
+- **WinGet:** Package manifests live under [`packaging/winget/`](packaging/winget/) (`microsoft/winget-pkgs` submission pending review).
 
 ### macOS & Linux
 
-- **Homebrew (CLI — fastest):**
+- **Homebrew (CLI):**
   ```bash
   brew install JahidGittu/tap/gitmultiverse
   ```
-- **Shell One-Liner (SHA-256 verified):**
+- **Shell Script (SHA-256 verified):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.sh | bash
   ```
-- **Linux Native Packages (`.deb`, `.rpm`, `.apk`):** Download `gitmultiverse_<version>_linux_<arch>.{deb,rpm,apk}` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
+- **Linux Packages (`.deb`, `.rpm`, `.apk`):** Available on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 - **Desktop Workbench App:** Download `GitMultiverse-Desktop-macOS-<arm64|x86_64>-<version>.tar.gz` or `GitMultiverse-Desktop-Linux-amd64-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
 
-### Go (`go install` — Any OS, Go 1.26+)
+### Go Toolchain & Docker
 
 ```bash
+# Go 1.26+
 go install github.com/JahidGittu/Git-Multiverse/cmd/gitm@main
-gitm version
-```
 
-### Docker (`ghcr.io` — Multi-Arch `amd64` / `arm64`)
-
-```bash
+# Docker (linux/amd64, linux/arm64)
 docker run --rm ghcr.io/jahidgittu/git-multiverse:latest version
 ```
 
@@ -140,9 +159,9 @@ go build -o gitm ./cmd/gitm
 ```bash
 # Accounts, native browser sign-in & folder isolation
 gitm auth login                                      # Native GitHub browser sign-in (Device Flow), PAT, or SSH
-gitm auth status                                     # Read-only auth readiness check across all accounts
-gitm account import                                  # Discover existing Git/SSH accounts
-gitm use work                                        # Atomically bind folder identity, token, SSH & signing keys
+gitm auth status                                     # Read-only auth readiness check across all saved accounts
+gitm account import                                  # Discover existing Git/SSH accounts on disk
+gitm use work                                        # Bind folder author, token, SSH & commit signing atomically
 gitm rule add --dir ~/work --account work            # Auto-switch every repo under ~/work via includeIf
 gitm whoami                                          # Fast read-only effective identity check (zero disk writes)
 gitm rescue                                          # Diagnose & auto-fix HTTP 403 / identity conflicts
@@ -152,81 +171,62 @@ gitm commit -m "feat: add billing"                   # Blocks .env, secrets, and
 gitm commit --suggest                                # Redacted commit draft (local Ollama / BYOK / heuristic)
 gitm push                                            # Pre-scans unpushed history + interactive 403/401 rescue
 gitm sync                                            # Safe pull --rebase --autostash
-gitm undo --move feat/wip                            # Move unpushed commits to new branch & rewind source safely
+gitm undo --move feat/wip                            # Move unpushed commits to new branch & rewind safely
 gitm fix --apply                                     # Fix wrong-email unpushed commits (protects signed commits)
 
 # Encrypted .env vault & sharing (age-hybrid by default)
 gitm env lock .env --to github:teammate              # Diff-readable .env.gitm (preserves existing teammates)
 gitm env unlock .env.gitm                            # Byte-identical local .env restore
-gitm env run -- npm run dev                          # Inject secrets into child env (avoids plaintext .env on disk)
-gitm env seal secrets.tfvars --to github:teammate    # Opaque whole-file encryption for non-dotenv files
+gitm env run -- npm run dev                          # Inject secrets into child env without disk .env
+gitm env seal secrets.tfvars --to github:teammate    # Whole-file encryption for non-dotenv files
 gitm env share .env --loopback                       # Bot-proof 1-time secret link (#fragment key)
 gitm env fetch "<url>" --pin "<sha256/...>"          # Decrypt a share link directly in the CLI
 
-# Pre-AI checkpoints
-gitm checkpoint save "before agent edit"             # Isolated per-worktree snapshot (never indexes .env)
-gitm checkpoint diff <id>                            # Inspect changes since checkpoint
+# Pre-AI checkpoints & offline .gmshelf handoff
+gitm checkpoint save "before agent edit"             # Isolated per-worktree snapshot (skips .env)
+gitm checkpoint diff <id>                            # Review changes since checkpoint
 gitm checkpoint restore <id> -- src/app.ts           # Selective or full restore with automatic undo snapshot
-
-# Encrypted offline laptop handoff (.gmshelf)
-gitm shelf export -p --include-env                   # Bundle unpushed commits + untracked files (masked passphrase)
-gitm shelf import repo.gmshelf                       # Dry-run preview by default
-gitm shelf import repo.gmshelf ./repo --apply -p     # Extract cleanly into target repo (auto-locks identity)
+gitm shelf export -p --include-env                   # Encrypted .gmshelf archive (unpushed commits + untracked + .env)
+gitm shelf import repo.gmshelf                       # Dry-run preview by default (--apply to extract cleanly)
 ```
 
 ---
 
-## Project Structure
+## Project Layout
 
 ```text
 Git-Multiverse/
 ├── cmd/
 │   ├── gitm/                 # Primary CLI entrypoint (`go install .../cmd/gitm`)
-│   ├── GitMultiverse/        # Wails v2 cross-platform Desktop Workbench + setup/uninstall wizard
+│   ├── GitMultiverse/        # Wails v2 Desktop Workbench + setup/uninstall wizard
 │   ├── backend/              # Hardened local HTTP API server
 │   ├── git-interceptor/      # Opt-in experimental PATH wrapper
 │   └── installer/            # Unix TUI installer
 ├── internal/
-│   ├── cmd/                  # Cobra commands, interactive pickers, exit-code contract
-│   ├── services/             # Vault crypto, OS keystore, .env encrypted vault, checkpoints, shelf, push safety
-│   ├── config/               # XDG / GITM_CONFIG_DIR resolution & app configuration
-│   ├── database/             # Local SQLite store & migrations
-│   ├── handlers/             # Local API handlers & middleware
-│   └── models/               # Core domain models
+│   ├── cmd/                  # Cobra commands, interactive pickers, exit codes
+│   ├── services/             # Vault crypto, OS keystore, .env vault, checkpoints, shelf, push guard
+│   ├── config/               # XDG / GITM_CONFIG_DIR resolution & app config
+│   ├── database/             # Local SQLite schema & migrations
+│   └── models/               # Domain models
 ├── pkg/
 │   ├── git/                  # Safe Git subprocess wrapper & strict URL parser
-│   └── detection/            # Multi-account org/pattern detection engine
+│   └── detection/            # Multi-account org/pattern detection
 ├── frontend/                 # React + TypeScript + Tailwind Desktop UI
-├── packaging/                # Microsoft WinGet, Chocolatey & Arch AUR package manifests
-├── action/                   # GitHub Action for CI commit-identity enforcement
-├── shell/                    # Bash, Zsh, PowerShell & Starship prompt snippets
-└── docs/                     # User guide, CLI reference, exit codes, security design notes
+├── packaging/                # WinGet, Chocolatey & Arch AUR package manifests
+├── action/                   # GitHub Action for CI commit-identity checks
+└── docs/                     # User guides, CLI reference, crypto design & UI notes
 ```
-
----
-
-## Experimental Features
-
-Features marked `[experimental]` are disabled by default until threat modeling and field testing finish:
-
-- **Direct LAN Sync & LAN `env share`**: opt in via `GITM_EXPERIMENTAL_LAN=1` (loopback `gitm env share --loopback`, `.gmshelf` export/import, and Sync Folder routing are always enabled).
-- **PATH `git-interceptor`** (`gitm install`): opt-in experimental wrapper; standard `git` already honors `includeIf`, `!gitm credential`, and `gitm hook install` without replacing `git` in `PATH`. See [docs/design/git-interceptor-decision.md](docs/design/git-interceptor-decision.md).
 
 ---
 
 ## Documentation & Community
 
-- **Getting Started & Full Guide:** [docs/getting-started.md](docs/getting-started.md) · [docs/GUIDE.md](docs/GUIDE.md)
-- **CLI Reference & Exit Codes (`0`/`1`/`2`/`3`):** [docs/cli-reference.md](docs/cli-reference.md) · [docs/exit-codes.md](docs/exit-codes.md)
-- **Distribution & Package Managers (Scoop, Homebrew, WinGet, Linux):** [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)
-- **Desktop UI & Modal SVG Snapshots (18 Screens):** [docs/ui-snapshots/](docs/ui-snapshots/README.md)
-- **Security Policy & Architecture Notes:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/keystore.md](docs/design/keystore.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
-- **Open-Core Boundary & Changelog:** [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md) · [CHANGELOG.md](CHANGELOG.md)
-- **Contributing & Code of Conduct:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Getting Started & User Guide:** [docs/getting-started.md](docs/getting-started.md) · [docs/GUIDE.md](docs/GUIDE.md)
+- **CLI Reference & Exit Codes:** [docs/cli-reference.md](docs/cli-reference.md) · [docs/exit-codes.md](docs/exit-codes.md)
+- **Desktop & CLI Parity:** [docs/SOFTWARE_CLI_PARITY.md](docs/SOFTWARE_CLI_PARITY.md)
+- **Distribution & Packaging:** [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)
+- **Security & Architecture:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
+- **Changelog & Open-Core Notes:** [CHANGELOG.md](CHANGELOG.md) · [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md)
 
----
-
-## Requirements & License
-
-- **Requirements:** Git `2.25+` (`2.38+` recommended). No Go, Node, or `gh` CLI runtime required for end users.
-- **License:** MIT — see [LICENSE](LICENSE).
+Built and maintained by **Jahid Hossen** ([@JahidGittu](https://github.com/JahidGittu)).  
+Bug reports, UX feedback, and focused pull requests are always welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under [MIT](LICENSE).

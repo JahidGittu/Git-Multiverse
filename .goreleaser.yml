@@ -140,7 +140,7 @@ nfpms:
       - git-interceptor
     vendor: GitMultiverse
     homepage: "https://github.com/JahidGittu/Git-Multiverse"
-    maintainer: "GitMultiverse Team <team@gitmultiverse.dev>"
+    maintainer: "Jahid Hossen <jahid.hossen.me@gmail.com>"
     description: "Multi-account Git identity manager"
     license: "MIT"
     formats:
@@ -153,8 +153,8 @@ dockers:
   - ids:
       - gitm
     image_templates:
-      - "ghcr.io/jahidgittu/gitm:{{ .Version }}"
-      - "ghcr.io/jahidgittu/gitm:latest"
+      - "ghcr.io/jahidgittu/git-multiverse:{{ .Version }}"
+      - "ghcr.io/jahidgittu/git-multiverse:latest"
     dockerfile: Dockerfile
     build_flag_templates:
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"

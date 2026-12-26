@@ -28,13 +28,22 @@ Download the latest release for your platform from [GitHub Releases](https://git
 ### Option 5: Docker
 
 ```bash
-docker pull ghcr.io/jahidgittu/gitm:latest
-docker run --rm -it -v ~/.ssh:/root/.ssh:ro -v ~/.gitconfig:/root/.gitconfig:ro ghcr.io/jahidgittu/gitm:latest
+docker pull ghcr.io/jahidgittu/git-multiverse:latest
+docker run --rm -it -v ~/.ssh:/root/.ssh:ro -v ~/.gitconfig:/root/.gitconfig:ro ghcr.io/jahidgittu/git-multiverse:latest
 ```
 
 ## First Steps
 
-### 1. Add Your Git Accounts
+### 1. Sign In or Add Your Git Accounts
+
+Easiest way (uses native GitHub Device Flow in your browser—no `gh` CLI needed):
+
+```bash
+gitm auth login
+gitm auth status
+```
+
+Or add profiles directly from the command line:
 
 ```bash
 # Add your work account
@@ -54,15 +63,6 @@ gitm account add \
 # Verify
 gitm account list
 ```
-
-### 2. Or Import from GitHub Automatically
-
-```bash
-# Import using a Personal Access Token
-gitm auth github --token ghp_your_token_here
-```
-
-This automatically imports your profile, organizations, and creates detection patterns.
 
 ### 3. Set Up Directory Rules
 

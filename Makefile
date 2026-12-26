@@ -1,7 +1,7 @@
 .PHONY: all build cli server interceptor clean test install dev doctor scan \
        build-all frontend-build wails-build wails-dev docker release e2e
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "2.1.0")
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "3.0.1")
 LDFLAGS := -s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$(VERSION) -X main.version=$(VERSION) -X main.appVersion=$(VERSION)
 
 # ─── Core Builds ───────────────────────────────────────────────
@@ -53,10 +53,9 @@ build-windows-amd64:
 frontend-build:
 	cd frontend && npm install && npm run build
 
-wails-build: frontend-build build
+wails-build: frontend-build cli interceptor
 	mkdir -p cmd/GitMultiverse/bin/
 	cp bin/gitm cmd/GitMultiverse/bin/gitm.exe
-	cp bin/gitmultiverse-server cmd/GitMultiverse/bin/gitmultiverse-server.exe
 	cp bin/git-interceptor cmd/GitMultiverse/bin/git-interceptor.exe
 	GOOS=windows GOARCH=amd64 go build -tags desktop,production -ldflags="$(LDFLAGS) -H=windowsgui" -o bin/GitMultiverse.exe ./cmd/GitMultiverse
 
@@ -69,10 +68,10 @@ gen-assets:
 # ─── Docker ────────────────────────────────────────────────────
 
 docker:
-	docker build -t ghcr.io/jahidgittu/gitm:$(VERSION) -t ghcr.io/jahidgittu/gitm:latest -f Dockerfile.build .
+	docker build -t ghcr.io/jahidgittu/git-multiverse:$(VERSION) -t ghcr.io/jahidgittu/git-multiverse:latest -f Dockerfile.build .
 
 docker-run:
-	docker run --rm -it -v ~/.ssh:/root/.ssh:ro -v ~/.gitconfig:/root/.gitconfig:ro ghcr.io/jahidgittu/gitm:latest
+	docker run --rm -it -v ~/.ssh:/root/.ssh:ro -v ~/.gitconfig:/root/.gitconfig:ro ghcr.io/jahidgittu/git-multiverse:latest
 
 # ─── Release (requires goreleaser) ────────────────────────────
 

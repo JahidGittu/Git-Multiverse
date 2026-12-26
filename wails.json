@@ -7,15 +7,15 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
-    "name": "GitMultiverse Team",
-    "email": "team@gitmultiverse.dev"
+    "name": "Jahid Hossen",
+    "email": "jahid.hossen.me@gmail.com"
   },
   "info": {
-    "companyName": "GitMultiverse",
+    "companyName": "Jahid Hossen",
     "productName": "GitMultiverse",
-    "productVersion": "3.0.0",
-    "copyright": "Copyright 2026 GitMultiverse Team",
-    "comments": "Multi-Account Git Identity & Transport Workbench"
+    "productVersion": "3.0.1",
+    "copyright": "Copyright 2026 Jahid Hossen",
+    "comments": "Multi-Account Git Identity & Encrypted Environment Workbench"
   },
   "frontend:dir": "frontend",
   "wailsjsdir": "frontend/src/wailsjs"

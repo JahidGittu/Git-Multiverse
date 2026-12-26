@@ -4,13 +4,13 @@
 
 > Stop switching identities manually. Start shipping with confidence.
 >
-> **Intro Video (Bangla):** [Watch in Main README](../README.md#intro-video-bangla) · [Download 1080p Full HD](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4)
+> **Intro Video (Bangla):** [Watch in Main README](../README.md#walkthrough-video-bangla) · [Download 1080p Full HD](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4)
 
 ---
 
 ## Software Overview
 
-**GitMultiverse (`v3.0.0` Local-First)** is a multi-account Git identity, encrypted secret vault, local workspace isolation, and cross-device handoff tool that manages commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), age-based `.env` encryption, pre-AI safety checkpoints, and encrypted `.gmshelf` laptop handoff while helping reduce wrong-account and identity collisions. It provides:
+**GitMultiverse (`v3.0.x` Local-First)** is a multi-account Git identity, encrypted secret vault, local workspace isolation, and cross-device handoff tool that manages commit authorship (`user.name`/`user.email`), transport credentials (`gitm credential` + isolated SSH `IdentitiesOnly` + directory `includeIf` rules), age-based `.env` encryption, pre-AI safety checkpoints, and encrypted `.gmshelf` laptop handoff while helping reduce wrong-account and identity collisions. It provides:
 
 - **CLI** (`gitm`) — Full-featured command-line tool including `gitm env` (`lock`/`unlock`/`rotate`/`run`/`seal`/`open`/`share`), `gitm checkpoint`, `gitm shelf` (`export`/`import`/`sync`/`pull`), `gitm workspace`, `gitm agent` (`init`/`signal`), `gitm commit --suggest`, `gitm rescue`, `gitm credential`, `gitm switch`, `gitm whoami`, `gitm rule prune`, `gitm pattern`, `gitm update`, and `gitm repo move-up`
 - **Workbench Desktop App** (`GitMultiverse`) — Cross-platform Wails v2 + React workbench (Windows, macOS, Linux) featuring Strict `.git`-Only Repository Guard, Workspaces & Collaboration governance views, Changes & Ship cockpit, `.env & Secrets` encrypted inspector, Pre-AI Checkpoints restore UI, Device Shelf & Sync drawer, Multi-Drive Scan Roots, Live Push Login Test, Config Precedence Waterfall, and `Ctrl+K` Command Palette

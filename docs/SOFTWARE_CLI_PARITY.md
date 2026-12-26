@@ -1,122 +1,44 @@
-# GitMultiverse: Software & CLI Parity
+# GitMultiverse: Desktop Workbench & CLI Parity (`v3.0.1`)
 
-## Overview
+Both interfaces talk to the same SQLite database (`~/.config/gitmultiverse/gitmultiverse.db`), OS keystore master key, and profile files under your home directory. An account you connect in `gitm` appears immediately in the Desktop Workbench, and vice versa.
 
-GitMultiverse has **two user interfaces** that share the same backend:
-
-| Platform | Technology | Entry |
-|----------|------------|-------|
-| **CLI** | Go + Cobra | `gitm` command |
-| **Desktop** | Wails + React (Windows) | GitMultiverse.exe |
-
-Both use the **same SQLite database** (`~/.config/gitmultiverse/gitmultiverse.db`) and config directory. Changes in one are immediately visible in the other.
-
----
-
-## Data Flow & Sync
-
-```
-┌─────────────────┐     ┌──────────────────────────┐     ┌─────────────────┐
-│   gitm (CLI)    │────▶│  ~/.config/gitmultiverse │◀────│  Desktop App    │
-│                 │     │  • gitmultiverse.db       │     │  (Wails/React)  │
-└─────────────────┘     │  • profiles/*.gitconfig   │     └─────────────────┘
-                        └──────────────────────────┘
-```
-
-- **CLI adds account** → Desktop shows it on next load
-- **Desktop adds rule** → `gitm rule list` shows it
-- **CLI runs backup** → Backup file contains all data (including rules from Desktop)
-- **Desktop restores** → CLI `gitm account list` shows restored accounts
+| Surface | Stack | Platforms |
+| --- | --- | --- |
+| **CLI (`gitm`)** | Go `1.26` + Cobra | Windows, macOS, Linux |
+| **Desktop (`GitMultiverse`)** | Wails v2 + React + TypeScript | Windows, macOS, Linux |
 
 ---
 
 ## Feature Parity Matrix
 
-| Feature | CLI | Desktop |
-|---------|-----|---------|
-| **Accounts** (add, list, update, delete, set-default) | ✅ | ✅ |
-| **Switch Identity** (use) | ✅ | ✅ (Dashboard) |
-| **Status** | ✅ | ✅ (Dashboard, GetStatus) |
-| **Detect** | ✅ | ✅ |
-| **Clone** | ✅ | ✅ |
-| **Directory Rules** | ✅ | ✅ |
-| **Commit Management** (list, rename, reauth, bulk) | ✅ | ✅ |
-| **Fix Wrong Identity** | ✅ | ✅ (Commits page) |
-| **SSH Keys** | ✅ | ✅ |
-| **Backup** | ✅ | ✅ (Settings) |
-| **Restore** | ✅ | ✅ (Settings) |
-| **OAuth Import** (GitHub/GitLab) | ✅ | ✅ (Accounts) |
-| **Doctor** | ✅ | ✅ |
-| **Scan / Report** | ✅ | ✅ (Repositories) |
-| **Hooks** (install, remove, status) | ✅ | ❌ (CLI only) |
-| **Init** (repo + identity) | ✅ | ❌ (CLI only) |
-| **Credential Helper** | ✅ | N/A (Git invokes) |
-| **Install/Uninstall** | ✅ | ✅ (Installer wizard) |
+| Capability | CLI (`gitm`) | Desktop Workbench | Notes |
+| :--- | :--- | :--- | :--- |
+| **Accounts (add, edit, delete, default)** | `gitm account ...` | **Accounts & Rules -> Accounts** | Shared encrypted PAT/OAuth vault |
+| **Browser Sign-In & Token Scope Manager** | `gitm auth login`, `auth refresh` | **Add Account Wizard**, **Permissions & Scopes** | Supports Browser OAuth (Device Flow) and PAT |
+| **Switch Identity / Bind Repository** | `gitm use`, `gitm init` | **Projects -> Workspace**, **New / Clone Modal** | Desktop `Init` supports asset-folder safety warning |
+| **External / Unassigned Clone Mode** | `gitm clone --external` | **Clone Modal -> External / Unassigned** | Prevents third-party clones from picking up wrong personal locks |
+| **Folder Rules & URL Pattern Simulation** | `gitm rule ...`, `gitm pattern ...` | **Accounts & Rules -> Rules & Policies** | Live dry-run match tester in both interfaces |
+| **Commit, Diff, Pull Strategy, Branches & Remotes** | `gitm commit`, `push`, `sync`, `undo` | **Workspace -> Changes & Ship**, **History & Remotes** | Commit blocking (`exit 3` in CLI / alert in UI) |
+| **Pre-Commit & Identity Hooks** | `gitm hook install/remove/status` | **Workspace -> Identity & Guard**, **System Health** | Both inspect and toggle repo/global hook isolation |
+| **Wrong-Email Audit & Safe Re-Author** | `gitm fix [--apply]` | **Workspace -> History & Config** | Previews impact and warns before force-push on pushed commits |
+| **`.env.gitm` Encryption, Diff Compare & Team Share** | `gitm env lock/unlock/rotate/run/seal` | **Workspace -> Env & Secrets** | Hash-based profile comparison & collaborator picker |
+| **Pre-AI Safety Checkpoints** | `gitm checkpoint save/diff/restore` | **Workspace -> History & Config** | Selective file restore outside branch history |
+| **`.gmshelf` Handoff, Device Trust & Sync Allowlists** | `gitm shelf export/import/sync/pull/watch` | **Devices & Sync**, **Sync Scope Picker** | Default-deny sync allowlists & dry-run import preview |
+| **Local Workspaces, Roles, Signed Manifests & Vault v3** | `gitm workspace ...` | **Accounts & Rules -> Workspaces** | Simple & Advanced 5-tab governance cockpit |
+| **403 Diagnostics, Health Check & `GMV4` Backup/Restore** | `gitm rescue`, `doctor`, `backup`, `restore` | **Diagnose Modal**, **Settings & Health** | Argon2id encrypted backup with optional SSH keys |
+| **Git Credential Helper & AI Agent Hooks** | `gitm credential`, `gitm agent init/signal` | Invokes `?authpicker=1` prompt when needed | `agent signal` stays read-only across empty DBs |
 
 ---
 
-## Recent Improvements (Desktop)
-
-### 1. Wails Bindings Added to `app.go`
-
-The following methods were implemented so the React frontend can call them:
-
-- `SwitchProfile(accountName, scope, dir)` — Switch Git identity
-- `GetStatus()` — Current identity, scope, SSH, rules count
-- `GetDirectoryRules()` — List directory rules
-- `AddDirectoryRule(dir, accountName)` — Add rule
-- `RemoveDirectoryRule(dir)` — Remove rule
-- `FindMismatchedCommits(repoPath, limit)` — Scan for wrong-identity commits
-- `FixMismatchedCommits(repoPath, name, email, limit)` — Rewrite unpushed commits
-- `CreateBackup(outputPath, includeKeys, password)` — Export backup
-- `RestoreBackup(inputPath, password)` — Import backup
-- `AuthGitHub(token)` / `AuthGitLab(token)` — OAuth import
-- `ListCommits`, `RewordCommit`, `ReauthorCommit`, `BulkReauthor` — Commit management
-
-### 2. Settings: Backup & Restore UI
-
-- **Export**: Path input, "Include SSH keys" checkbox, password for encryption
-- **Import**: Path input, password for decryption, confirmation dialog
-
-### 3. Dashboard: Switch Identity
-
-- Buttons to switch to each account (local or global scope)
-- Shows current identity from `GetStatus`
-
-### 4. CLI & Desktop Sync Notice
-
-- Settings page includes a note that CLI and Desktop share the same database
-
----
-
-## Verification
-
-To verify sync:
+## Verifying Shared Sync Locally
 
 ```bash
-# 1. Add account via CLI
-gitm account add --name work --email you@company.com --username you --provider github
+# Add or update an account from the terminal
+gitm auth login
 
-# 2. Open Desktop app → Accounts page → account appears
-
-# 3. Add rule via Desktop → Rules page
-
-# 4. Run CLI
+# Open GitMultiverse Desktop — the profile, scopes, and rules load automatically
+# Or test changes made in the Desktop app directly from the CLI:
+gitm auth status
 gitm rule list
-# Rule appears
-
-# 5. Backup via Desktop → Settings → Export Backup
-
-# 6. Restore via CLI
-gitm restore --input path/to/backup.json
+gitm doctor
 ```
-
----
-
-## Future: Hooks UI
-
-To add Hooks (install/remove/status) to the Desktop:
-
-1. Add `InstallHook(scope, path)`, `RemoveHook(scope, path)`, `HookStatus()` to `app.go`
-2. Wire to `internal/cmd/hook.go` logic or `internal/services/`
-3. Add a "Hooks" page or section in Settings

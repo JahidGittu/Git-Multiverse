@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/JahidGittu/Git-Multiverse/security/advisories/new
+    about: Never report tokens, key leaks, or cryptographic bugs in public issues — use a private Security Advisory instead.
+  - name: Usage Questions & Workflows
+    url: https://github.com/JahidGittu/Git-Multiverse/blob/main/docs/GUIDE.md
+    about: Read the CLI/Desktop walkthrough and common 403 troubleshooting examples before opening a ticket.

@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Security fixes are released on the latest `v2.6.x` minor line and published with verified SHA-256 checksums on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
+Security fixes ship on the current `v3.0.x` line and are published with verified SHA-256 checksums on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases).
 
-## Local-First Cryptography & Isolation Architecture
+## Local-First Security Design
 
-GitMultiverse is designed **local-first**: your Git credentials, SSH keys, `.env` vault keys, and repository profiles never leave your machine unless you explicitly export an encrypted backup/shelf or opt into a share command.
+GitMultiverse runs locally: your credentials, SSH keys, `.env` vault keys, and repository profiles never leave your machine unless you explicitly run an encrypted backup/shelf export or sync command.
 
 - **OS-Backed Device Master Key:**
   - **Windows:** Wrapped via Win32 DPAPI (`CryptProtectData` / `CRYPTPROTECT_UI_FORBIDDEN`) with app-specific entropy (`GMK-DPAPI-V2:`) and owner-only NTFS ACLs.
