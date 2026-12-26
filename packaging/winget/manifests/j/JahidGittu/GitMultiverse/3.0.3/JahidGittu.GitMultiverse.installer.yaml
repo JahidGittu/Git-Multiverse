@@ -1,0 +1,20 @@
+# Created for GitMultiverse v3.0.3
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: JahidGittu.GitMultiverse
+PackageVersion: 3.0.3
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: gitm.exe
+  PortableCommandAlias: gitm
+ReleaseDate: 2026-12-26
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.3/GitMultiverse-Windows-amd64-3.0.3.zip
+  InstallerSha256: 00D7F29CFF397258C2FC5059F1CBB8B6DB961B9BBB197191DE2ADF408EB68642
+- Architecture: arm64
+  InstallerUrl: https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.3/GitMultiverse-Windows-arm64-3.0.3.zip
+  InstallerSha256: CA0D7C8F90D288BA4EE017D9BFAF087C4ECC7E5E4409B2675C2C69607060C712
+ManifestType: installer
+ManifestVersion: 1.6.0

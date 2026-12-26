@@ -3,9 +3,9 @@ Verification is intended to assist the Chocolatey moderators and community
 in verifying that this package's contents are trustworthy.
 
 1. Official Release:
-   https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.2
+   https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.3
 2. Official SHA-256 Checksums:
-   https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.2/checksums.txt
+   https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.3/checksums.txt
 3. Verified Archive:
-   GitMultiverse-Windows-amd64-3.0.2.zip
-   SHA-256: 1f56ee0c71cefc462f68c6d09d474a4a050dba75a58ef7659d135802cfa7169c
+   GitMultiverse-Windows-amd64-3.0.3.zip
+   SHA-256: 00d7f29cff397258c2fc5059f1cbb8b6db961b9bbb197191de2adf408eb68642
