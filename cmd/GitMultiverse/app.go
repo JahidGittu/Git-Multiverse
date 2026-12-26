@@ -2331,25 +2331,33 @@ func (a *App) performInstallationWithAccounts(targetDir string, selections []Set
 
 	send(1, 5, "Detecting Git installation...")
 	if _, err := services.HiddenCmd("git", "--version").Output(); err != nil {
-		pushProgress(InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: "Git is not installed. Please install Git first."})
+		msg := "Git is not installed. Please install Git first."
+		services.CaptureDesktopErrorAsync("installer", "setup/step-1-git", "INSTALLER_GIT_MISSING", msg, "", appVersion)
+		pushProgress(InstallProgress{Step: 1, TotalSteps: total, Message: "Git not found!", Percent: 5, Error: msg})
 		return
 	}
 
 	send(2, 15, "Creating installation directories...")
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create install folder %s: %v", targetDir, err)})
+		msg := fmt.Sprintf("Cannot create install folder %s: %v", targetDir, err)
+		services.CaptureDesktopErrorAsync("installer", "setup/step-2-mkdir", "INSTALLER_DIR_CREATE", msg, "", appVersion)
+		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: msg})
 		return
 	}
 	binDir := filepath.Join(targetDir, "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
-		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: fmt.Sprintf("Cannot create bin folder %s: %v", binDir, err)})
+		msg := fmt.Sprintf("Cannot create bin folder %s: %v", binDir, err)
+		services.CaptureDesktopErrorAsync("installer", "setup/step-2-bindir", "INSTALLER_DIR_CREATE", msg, "", appVersion)
+		pushProgress(InstallProgress{Step: 2, TotalSteps: total, Message: "Directory creation failed", Percent: 15, Error: msg})
 		return
 	}
 
 	send(3, 30, "Installing CLI & helper binaries...")
 	for _, binName := range platformCLIBinaryNames() {
 		if err := appRestoreBinary("bin/"+binName, filepath.Join(binDir, binName)); err != nil {
-			pushProgress(InstallProgress{Step: 3, TotalSteps: total, Message: "Binary extraction failed", Percent: 30, Error: fmt.Sprintf("Failed to install %s: %v", binName, err)})
+			msg := fmt.Sprintf("Failed to install %s: %v", binName, err)
+			services.CaptureDesktopErrorAsync("installer", "setup/step-3-extract", "INSTALLER_BINARY_EXTRACT", msg, "", appVersion)
+			pushProgress(InstallProgress{Step: 3, TotalSteps: total, Message: "Binary extraction failed", Percent: 30, Error: msg})
 			return
 		}
 	}
@@ -3755,19 +3763,15 @@ func (a *App) SendTelemetryQueueNow() (*services.TelemetryFlushResult, error) {
 }
 
 func (a *App) ReportDesktopError(surface, component, code, message, stack string, forceQueue bool) *services.TelemetryPayloadEvent {
-	if forceQueue {
-		ev := services.RecordTelemetryEvent(surface, "error", component, code, message, stack, appVersion, nil, true)
-		if services.LoadTelemetryConfig().Endpoint != "" {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				defer cancel()
-				_, _ = services.FlushTelemetryQueue(ctx)
-			}()
-		}
-		return ev
-	}
-	services.CaptureDesktopErrorAsync(surface, component, code, message, stack, appVersion)
-	return nil
+	return a.ReportDesktopErrorDetailed(surface, component, code, message, stack, nil, forceQueue)
+}
+
+func (a *App) ReportDesktopErrorDetailed(
+	surface, component, code, message, stack string,
+	breadcrumbs []services.TelemetryBreadcrumb,
+	forceQueue bool,
+) *services.TelemetryPayloadEvent {
+	return services.CaptureDesktopErrorWithBreadcrumbsAsync(surface, component, code, message, stack, appVersion, breadcrumbs, forceQueue)
 }
 
 // --- Helpers ---

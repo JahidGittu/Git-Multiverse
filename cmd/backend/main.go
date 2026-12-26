@@ -64,8 +64,9 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	// Create router
 	mux := http.NewServeMux()
 
-	// Health check
+	// Health check & Admin Triage UI shell (all data calls enforce Bearer JWT/API Key)
 	mux.HandleFunc("/health", h.HealthCheck)
+	mux.HandleFunc("/admin/telemetry", h.ServeTelemetryDashboard)
 
 	// API routes
 	apiPrefix := "/api/v1/"

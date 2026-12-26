@@ -155,6 +155,39 @@ var telemetryClearCmd = &cobra.Command{
 	},
 }
 
+var telemetryTestCmd = &cobra.Command{
+	Use:   "test",
+	Short: "Queue a redacted test bug report (and send now if collector endpoint is configured)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ev := services.RecordTelemetryEventWithBreadcrumbs(
+			"cli",
+			"warning",
+			"gitm telemetry test",
+			"TELEMETRY_SELF_TEST",
+			"Synthetic self-test report verifying secret redaction for user@example.com and C:\\Users\\sample",
+			"",
+			Version,
+			[]services.TelemetryBreadcrumb{
+				{At: time.Now().UTC().Format(time.RFC3339), Category: "cli.cmd", Target: "gitm telemetry test"},
+			},
+			map[string]string{"self_test": "true"},
+			true,
+		)
+		fmt.Printf("  Queued redacted test report %s (fingerprint: %s)\n", ev.EventID, ev.Fingerprint)
+		cfg := services.LoadTelemetryConfig()
+		if cfg.Enabled && cfg.Endpoint != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			res, err := services.FlushTelemetryQueue(ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("  %s\n", res.Message)
+		}
+		return nil
+	},
+}
+
 func init() {
 	telemetryStatusCmd.Flags().BoolVar(&telemetryJSONFlag, "json", false, "Output status as JSON")
 	telemetryEnableCmd.Flags().StringVar(&telemetryEndpointFlag, "endpoint", "", "Collector server base URL (e.g. https://telemetry.company.internal)")
@@ -169,6 +202,7 @@ func init() {
 		telemetrySampleCmd,
 		telemetrySendCmd,
 		telemetryClearCmd,
+		telemetryTestCmd,
 	)
 	RootCmd.AddCommand(telemetryCmd)
 }

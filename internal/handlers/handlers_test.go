@@ -162,4 +162,15 @@ func TestMiddleware_FailClosedAuthAndStrictCORS(t *testing.T) {
 	if recValid.Code != http.StatusOK {
 		t.Fatalf("expected 200 with valid JWT + active session + allowed CORS origin, got %d: %s", recValid.Code, recValid.Body.String())
 	}
+
+	// Same-origin browser requests on arbitrary host:port must pass CORSMiddleware cleanly
+	reqSameOrigin := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18112/api/v1/accounts", nil)
+	reqSameOrigin.Host = "127.0.0.1:18112"
+	reqSameOrigin.Header.Set("Origin", "http://127.0.0.1:18112")
+	reqSameOrigin.Header.Set("Authorization", "Bearer "+jwt)
+	recSameOrigin := httptest.NewRecorder()
+	protected.ServeHTTP(recSameOrigin, reqSameOrigin)
+	if recSameOrigin.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin Origin matching Host, got %d: %s", recSameOrigin.Code, recSameOrigin.Body.String())
+	}
 }

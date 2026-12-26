@@ -122,8 +122,28 @@ func TestTelemetry_DisabledByDefaultZeroDiskWriteAndOptInRedaction(t *testing.T)
 	}
 
 	// Verify CLI capture helper respects CaptureCLI and queues cleanly
-	CaptureCLIErrorNonBlocking("gitm push", 1, "HTTP 403 denied", "3.0.4")
+	CaptureCLIErrorNonBlocking("gitm push", 1, "HTTP 403 denied", "3.0.5")
 	if receivedCount.Load() != 2 {
 		t.Fatalf("expected CaptureCLIErrorNonBlocking to upload event cleanly, total=%d", receivedCount.Load())
+	}
+
+	// Verify breadcrumb sanitization strips embedded tokens, emails, and bounds length to maxTelemetryCrumbs
+	dirtyCrumbs := make([]TelemetryBreadcrumb, 30)
+	for i := range dirtyCrumbs {
+		dirtyCrumbs[i] = TelemetryBreadcrumb{
+			At:       "2026-12-26T17:00:00Z",
+			Category: "ui.click",
+			Target:   `Import ghp_SecretBreadToken1234567890abcd for ceo@company.org`,
+			Detail:   `C:\Users\Usama\secret\repo`,
+		}
+	}
+	bcEv := RecordTelemetryEventWithBreadcrumbs("desktop", "error", "accounts/profiles", "RPC_ERROR", "failed", "", "3.0.5", dirtyCrumbs, nil, true)
+	if len(bcEv.Breadcrumbs) != maxTelemetryCrumbs {
+		t.Fatalf("expected breadcrumbs bounded to %d, got %d", maxTelemetryCrumbs, len(bcEv.Breadcrumbs))
+	}
+	for _, b := range bcEv.Breadcrumbs {
+		if strings.Contains(b.Target, "ghp_Secret") || strings.Contains(b.Target, "ceo@company.org") || strings.Contains(b.Detail, `C:\Users\Usama`) {
+			t.Fatalf("breadcrumb leaked sensitive string: %+v", b)
+		}
 	}
 }

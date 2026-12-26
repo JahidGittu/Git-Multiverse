@@ -1,6 +1,7 @@
 import { useEffect, useState, createContext, useContext, useCallback, useRef } from 'react';
-import { CheckCircle2, XCircle, AlertTriangle, Info, X, Copy } from 'lucide-react';
+import { CheckCircle2, XCircle, AlertTriangle, Info, X, Copy, Send, Check } from 'lucide-react';
 import { humanizeError } from '../utils/errorMessages';
+import { captureOptInDesktopError, getTelemetryCurrentView, recordBreadcrumb } from '../utils/telemetryBreadcrumbs';
 
 interface ToastItem {
   id: number;
@@ -26,6 +27,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const toast = useCallback((message: string, type: ToastItem['type'] = 'info') => {
     const id = nextId++;
     const formatted = type === 'error' ? humanizeError(message) : message;
+    if (type === 'error' || type === 'warning') {
+      recordBreadcrumb('ui.toast', type, formatted);
+    }
+    if (type === 'error') {
+      void captureOptInDesktopError(`toast/${getTelemetryCurrentView()}`, 'TOAST_ERROR', formatted);
+    }
     setToasts((prev) => [...prev.slice(-3), { id, message: formatted, type }]);
   }, []);
 
@@ -52,6 +59,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [reported, setReported] = useState(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
@@ -97,15 +105,36 @@ function ToastNotification({ item, onDone }: { item: ToastItem; onDone: () => vo
       <Icon className="w-4 h-4 shrink-0 mt-0.5" />
       <span className="text-xs leading-relaxed text-app-text flex-1 select-text">{item.message}</span>
       {item.type === 'error' && (
-        <button
-          type="button"
-          aria-label="Copy error message"
-          title="Copy error message"
-          onClick={() => void navigator.clipboard?.writeText(item.message)}
-          className="text-app-dim hover:text-app-text p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-        >
-          <Copy className="w-3.5 h-3.5" />
-        </button>
+        <>
+          <button
+            type="button"
+            disabled={reported}
+            aria-label={reported ? 'Bug report queued' : 'Queue redacted bug report'}
+            title={reported ? 'Queued redacted bug report' : 'Queue redacted bug report (with recent UI steps)'}
+            onClick={() => {
+              setReported(true);
+              void captureOptInDesktopError(
+                `toast/${getTelemetryCurrentView()}`,
+                'USER_REPORTED_ERROR',
+                item.message,
+                '',
+                true,
+              );
+            }}
+            className="text-app-dim hover:text-app-accent-soft p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+          >
+            {reported ? <Check className="w-3.5 h-3.5 text-app-ok" /> : <Send className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            aria-label="Copy error message"
+            title="Copy error message"
+            onClick={() => void navigator.clipboard?.writeText(item.message)}
+            className="text-app-dim hover:text-app-text p-0.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+        </>
       )}
       <button
         type="button"

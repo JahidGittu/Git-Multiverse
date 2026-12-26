@@ -54,13 +54,13 @@ import {
   getPatterns,
   getSSHKeys,
   getSessionLockEnabled,
+  getTelemetrySettings,
   getWorkbenchState,
   importGitAccounts,
   inspectRepoConfig,
   isWailsRuntime,
   launchUninstallerAndQuit,
   listGitHubVaultSnapshots,
-  reportDesktopError,
   runInstallation,
   saveWorkbenchState,
   scanRepositories,
@@ -89,6 +89,12 @@ import type {
   SSHKey,
   WorkbenchUIState,
 } from './api/types';
+import {
+  captureOptInDesktopError,
+  installGlobalTelemetryListeners,
+  setTelemetryCapturePreferences,
+  setTelemetryCurrentView,
+} from './utils/telemetryBreadcrumbs';
 
 const DEFAULT_UI_STATE: WorkbenchUIState = {
   visualSpecVersion: 2,
@@ -439,6 +445,17 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
+    const sub =
+      page === 'accounts'
+        ? accountsSub
+        : page === 'devices'
+        ? devicesSub
+        : page === 'system'
+        ? systemSub
+        : page === 'workspace'
+        ? workspaceSub
+        : '';
+    setTelemetryCurrentView(sub ? `${page}/${sub}` : page);
   }, [page, activeRepoPath, workspaceSub, accountsSub, devicesSub, systemSub]);
 
   const addLog = useCallback((source: string, message: string, level: OutputLogEntry['level'] = 'info') => {
@@ -684,20 +701,25 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
     window.addEventListener('keydown', onKey);
     window.addEventListener('wheel', onWheel, { passive: false });
+    installGlobalTelemetryListeners();
+    void getTelemetrySettings()
+      .then((tel) => {
+        if (tel) {
+          setTelemetryCapturePreferences({
+            enabled: tel.enabled,
+            captureDesktop: tel.captureDesktop,
+            captureBreadcrumbs: tel.captureBreadcrumbs,
+          });
+        }
+      })
+      .catch(() => {});
     const onGlobalError = (ev: ErrorEvent) => {
-      void reportDesktopError(
-        'desktop',
-        'window/runtime',
-        'UNCAUGHT_ERROR',
-        ev.message || 'Uncaught desktop error',
-        ev.error?.stack || '',
-        false,
-      ).catch(() => {});
+      void captureOptInDesktopError('window/runtime', 'UNCAUGHT_ERROR', ev.message || 'Uncaught desktop error', ev.error?.stack || '');
     };
     const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
       const msg = ev.reason instanceof Error ? ev.reason.message : String(ev.reason || 'Unhandled rejection');
       const stack = ev.reason instanceof Error ? ev.reason.stack || '' : '';
-      void reportDesktopError('desktop', 'window/promise', 'UNHANDLED_REJECTION', msg, stack, false).catch(() => {});
+      void captureOptInDesktopError('window/promise', 'UNHANDLED_REJECTION', msg, stack);
     };
     window.addEventListener('error', onGlobalError);
     window.addEventListener('unhandledrejection', onUnhandledRejection);

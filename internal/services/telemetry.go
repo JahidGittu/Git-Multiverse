@@ -28,6 +28,7 @@ const (
 	telemetryQueueFile    = "telemetry_queue.json"
 	maxTelemetryQueueSize = 100
 	maxTelemetryBatchSize = 20
+	maxTelemetryCrumbs    = 25
 	telemetryHTTPTimeout  = 4 * time.Second
 	telemetryCLITimeout   = 1500 * time.Millisecond
 )
@@ -47,55 +48,67 @@ var (
 
 // TelemetryConfig controls opt-in, privacy-redacted bug and crash reporting to a configured backend collector.
 type TelemetryConfig struct {
-	Enabled         bool       `json:"enabled"`
-	Endpoint        string     `json:"endpoint"`
-	APIKey          string     `json:"apiKey,omitempty"`
-	ClearAPIKey     bool       `json:"clearApiKey,omitempty"`
-	InstallID       string     `json:"installId"`
-	Environment     string     `json:"environment"`
-	CaptureCLI      bool       `json:"captureCli"`
-	CaptureDesktop  bool       `json:"captureDesktop"`
-	CapturePanics   bool       `json:"capturePanics"`
-	LastUploadAt    *time.Time `json:"lastUploadAt,omitempty"`
-	LastUploadError string     `json:"lastUploadError,omitempty"`
-	UpdatedAt       time.Time  `json:"updatedAt,omitempty"`
+	Enabled            bool       `json:"enabled"`
+	Endpoint           string     `json:"endpoint"`
+	APIKey             string     `json:"apiKey,omitempty"`
+	ClearAPIKey        bool       `json:"clearApiKey,omitempty"`
+	InstallID          string     `json:"installId"`
+	Environment        string     `json:"environment"`
+	CaptureCLI         bool       `json:"captureCli"`
+	CaptureDesktop     bool       `json:"captureDesktop"`
+	CapturePanics      bool       `json:"capturePanics"`
+	CaptureBreadcrumbs bool       `json:"captureBreadcrumbs"`
+	LastUploadAt       *time.Time `json:"lastUploadAt,omitempty"`
+	LastUploadError    string     `json:"lastUploadError,omitempty"`
+	UpdatedAt          time.Time  `json:"updatedAt,omitempty"`
 }
 
 // TelemetrySettingsView is returned to UI callers with secrets masked and live queue stats attached.
 type TelemetrySettingsView struct {
-	Enabled         bool       `json:"enabled"`
-	Endpoint        string     `json:"endpoint"`
-	HasAPIKey       bool       `json:"hasApiKey"`
-	APIKeyMasked    string     `json:"apiKeyMasked,omitempty"`
-	InstallID       string     `json:"installId"`
-	Environment     string     `json:"environment"`
-	CaptureCLI      bool       `json:"captureCli"`
-	CaptureDesktop  bool       `json:"captureDesktop"`
-	CapturePanics   bool       `json:"capturePanics"`
-	QueuedCount     int        `json:"queuedCount"`
-	RecentCount     int        `json:"recentCount"`
-	LastUploadAt    *time.Time `json:"lastUploadAt,omitempty"`
-	LastUploadError string     `json:"lastUploadError,omitempty"`
-	PrivacyNotice   string     `json:"privacyNotice"`
+	Enabled            bool       `json:"enabled"`
+	Endpoint           string     `json:"endpoint"`
+	HasAPIKey          bool       `json:"hasApiKey"`
+	APIKeyMasked       string     `json:"apiKeyMasked,omitempty"`
+	InstallID          string     `json:"installId"`
+	Environment        string     `json:"environment"`
+	CaptureCLI         bool       `json:"captureCli"`
+	CaptureDesktop     bool       `json:"captureDesktop"`
+	CapturePanics      bool       `json:"capturePanics"`
+	CaptureBreadcrumbs bool       `json:"captureBreadcrumbs"`
+	QueuedCount        int        `json:"queuedCount"`
+	RecentCount        int        `json:"recentCount"`
+	LastUploadAt       *time.Time `json:"lastUploadAt,omitempty"`
+	LastUploadError    string     `json:"lastUploadError,omitempty"`
+	PrivacyNotice      string     `json:"privacyNotice"`
+}
+
+// TelemetryBreadcrumb represents one structural navigation/click/RPC action leading up to an error
+// without ever holding text inputs, secrets, emails, or user paths.
+type TelemetryBreadcrumb struct {
+	At       string `json:"at"`
+	Category string `json:"category"` // ui.click | ui.nav | ui.modal | ui.toast | rpc.ok | rpc.err | rpc.slow | setup
+	Target   string `json:"target"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 // TelemetryPayloadEvent is the wire-safe, redacted bug/crash report payload emitted by clients
 // and ingested by the enterprise backend collector.
 type TelemetryPayloadEvent struct {
-	EventID       string            `json:"event_id"`
-	InstallID     string            `json:"install_id"`
-	AppVersion    string            `json:"app_version"`
-	OS            string            `json:"os"`
-	Arch          string            `json:"arch"`
-	Surface       string            `json:"surface"` // cli | desktop | installer | backend
-	Severity      string            `json:"severity"`
-	CommandOrView string            `json:"command_or_view"`
-	ErrorCode     string            `json:"error_code"`
-	Fingerprint   string            `json:"fingerprint"`
-	Message       string            `json:"message"`
-	StackTrace    string            `json:"stack_trace,omitempty"`
-	Context       map[string]string `json:"context,omitempty"`
-	OccurredAt    time.Time         `json:"occurred_at"`
+	EventID       string                `json:"event_id"`
+	InstallID     string                `json:"install_id"`
+	AppVersion    string                `json:"app_version"`
+	OS            string                `json:"os"`
+	Arch          string                `json:"arch"`
+	Surface       string                `json:"surface"` // cli | desktop | installer | backend
+	Severity      string                `json:"severity"`
+	CommandOrView string                `json:"command_or_view"`
+	ErrorCode     string                `json:"error_code"`
+	Fingerprint   string                `json:"fingerprint"`
+	Message       string                `json:"message"`
+	StackTrace    string                `json:"stack_trace,omitempty"`
+	Breadcrumbs   []TelemetryBreadcrumb `json:"breadcrumbs,omitempty"`
+	Context       map[string]string     `json:"context,omitempty"`
+	OccurredAt    time.Time             `json:"occurred_at"`
 }
 
 // TelemetryBatchRequest is posted to /api/v1/telemetry/report.
@@ -114,12 +127,13 @@ type TelemetryFlushResult struct {
 
 func defaultTelemetryConfig() TelemetryConfig {
 	return TelemetryConfig{
-		Enabled:        false,
-		Endpoint:       "",
-		Environment:    "production",
-		CaptureCLI:     true,
-		CaptureDesktop: true,
-		CapturePanics:  true,
+		Enabled:            false,
+		Endpoint:           "",
+		Environment:        "production",
+		CaptureCLI:         true,
+		CaptureDesktop:     true,
+		CapturePanics:      true,
+		CaptureBreadcrumbs: true,
 	}
 }
 
@@ -153,7 +167,12 @@ func LoadTelemetryConfig() TelemetryConfig {
 	if data, err := os.ReadFile(path); err == nil {
 		var saved TelemetryConfig
 		if json.Unmarshal(data, &saved) == nil {
+			// Default CaptureBreadcrumbs true for existing configs created prior to field introduction
+			hasBreadcrumbsField := bytes.Contains(data, []byte(`"captureBreadcrumbs"`))
 			cfg = saved
+			if !hasBreadcrumbsField {
+				cfg.CaptureBreadcrumbs = true
+			}
 		}
 	}
 	if strings.TrimSpace(cfg.Environment) == "" {
@@ -241,20 +260,21 @@ func GetTelemetrySettingsView() TelemetrySettingsView {
 		masked = MaskPAT(cfg.APIKey)
 	}
 	return TelemetrySettingsView{
-		Enabled:         cfg.Enabled,
-		Endpoint:        cfg.Endpoint,
-		HasAPIKey:       cfg.APIKey != "",
-		APIKeyMasked:    masked,
-		InstallID:       cfg.InstallID,
-		Environment:     cfg.Environment,
-		CaptureCLI:      cfg.CaptureCLI,
-		CaptureDesktop:  cfg.CaptureDesktop,
-		CapturePanics:   cfg.CapturePanics,
-		QueuedCount:     len(queue),
-		RecentCount:     recLen,
-		LastUploadAt:    cfg.LastUploadAt,
-		LastUploadError: cfg.LastUploadError,
-		PrivacyNotice:   "Strictly opt-in. Tokens, .env secrets, emails, usernames, and home folder paths are scrubbed before spooling or sending.",
+		Enabled:            cfg.Enabled,
+		Endpoint:           cfg.Endpoint,
+		HasAPIKey:          cfg.APIKey != "",
+		APIKeyMasked:       masked,
+		InstallID:          cfg.InstallID,
+		Environment:        cfg.Environment,
+		CaptureCLI:         cfg.CaptureCLI,
+		CaptureDesktop:     cfg.CaptureDesktop,
+		CapturePanics:      cfg.CapturePanics,
+		CaptureBreadcrumbs: cfg.CaptureBreadcrumbs,
+		QueuedCount:        len(queue),
+		RecentCount:        recLen,
+		LastUploadAt:       cfg.LastUploadAt,
+		LastUploadError:    cfg.LastUploadError,
+		PrivacyNotice:      "Strictly opt-in. Tokens, .env secrets, emails, usernames, input values, and home folder paths are scrubbed before spooling or sending.",
 	}
 }
 
@@ -306,6 +326,10 @@ func NormalizeErrorCode(explicitCode, message string) string {
 		return "NETWORK_ERROR"
 	case strings.Contains(low, "exit status") || strings.Contains(low, "git"):
 		return "GIT_SUBPROCESS"
+	case strings.Contains(low, "slow") || strings.Contains(low, "hung"):
+		return "UX_SLOW_RPC"
+	case strings.Contains(low, "rpc"):
+		return "RPC_ERROR"
 	default:
 		return "APP_ERROR"
 	}
@@ -372,6 +396,29 @@ func SanitizeTelemetryEvent(ev *TelemetryPayloadEvent) {
 	ev.ErrorCode = NormalizeErrorCode(ev.ErrorCode, ev.Message)
 	ev.StackTrace = SanitizeTelemetryText(ev.StackTrace, 4096)
 	ev.Fingerprint = ComputeTelemetryFingerprint(ev.Surface, ev.CommandOrView, ev.ErrorCode, ev.Message)
+
+	if len(ev.Breadcrumbs) > 0 {
+		start := 0
+		if len(ev.Breadcrumbs) > maxTelemetryCrumbs {
+			start = len(ev.Breadcrumbs) - maxTelemetryCrumbs
+		}
+		trimmed := ev.Breadcrumbs[start:]
+		cleanCrumbs := make([]TelemetryBreadcrumb, 0, len(trimmed))
+		for _, bc := range trimmed {
+			cat := SanitizeTelemetryText(bc.Category, 32)
+			tgt := SanitizeTelemetryText(bc.Target, 96)
+			if cat == "" && tgt == "" {
+				continue
+			}
+			cleanCrumbs = append(cleanCrumbs, TelemetryBreadcrumb{
+				At:       SanitizeTelemetryText(bc.At, 40),
+				Category: cat,
+				Target:   tgt,
+				Detail:   SanitizeTelemetryText(bc.Detail, 128),
+			})
+		}
+		ev.Breadcrumbs = cleanCrumbs
+	}
 
 	if len(ev.Context) > 0 {
 		cleanCtx := make(map[string]string, len(ev.Context))
@@ -462,6 +509,7 @@ func BuildSampleTelemetryEvent(appVersion string) TelemetryPayloadEvent {
 	if id == "" {
 		id = "sample-install-id"
 	}
+	now := time.Now().UTC()
 	ev := TelemetryPayloadEvent{
 		EventID:       uuid.NewString(),
 		InstallID:     id,
@@ -471,12 +519,17 @@ func BuildSampleTelemetryEvent(appVersion string) TelemetryPayloadEvent {
 		Surface:       "desktop",
 		Severity:      "error",
 		CommandOrView: "accounts/profiles",
-		ErrorCode:     "UI_NULL_REF",
+		ErrorCode:     "RPC_ERROR",
 		Message:       "Sample redacted bug payload (tokens like [REDACTED] and emails like [REDACTED_EMAIL] are always stripped)",
+		Breadcrumbs: []TelemetryBreadcrumb{
+			{At: now.Add(-12 * time.Second).Format(time.RFC3339), Category: "ui.nav", Target: "accounts/profiles"},
+			{At: now.Add(-5 * time.Second).Format(time.RFC3339), Category: "ui.click", Target: "Import Local"},
+			{At: now.Add(-1 * time.Second).Format(time.RFC3339), Category: "rpc.err", Target: "DiscoverSetupAccounts", Detail: "42ms"},
+		},
 		Context: map[string]string{
 			"environment": cfg.Environment,
 		},
-		OccurredAt: time.Now().UTC(),
+		OccurredAt: now,
 	}
 	SanitizeTelemetryEvent(&ev)
 	return ev
@@ -489,7 +542,20 @@ func RecordTelemetryEvent(
 	meta map[string]string,
 	forceQueue bool,
 ) *TelemetryPayloadEvent {
+	return RecordTelemetryEventWithBreadcrumbs(surface, severity, commandOrView, errCode, message, stackTrace, appVersion, nil, meta, forceQueue)
+}
+
+// RecordTelemetryEventWithBreadcrumbs builds, sanitizes, and queues a telemetry event alongside safe structural breadcrumbs.
+func RecordTelemetryEventWithBreadcrumbs(
+	surface, severity, commandOrView, errCode, message, stackTrace, appVersion string,
+	breadcrumbs []TelemetryBreadcrumb,
+	meta map[string]string,
+	forceQueue bool,
+) *TelemetryPayloadEvent {
 	cfg := LoadTelemetryConfig()
+	if !cfg.CaptureBreadcrumbs && !forceQueue {
+		breadcrumbs = nil
+	}
 	ev := TelemetryPayloadEvent{
 		EventID:       uuid.NewString(),
 		InstallID:     cfg.InstallID,
@@ -502,6 +568,7 @@ func RecordTelemetryEvent(
 		ErrorCode:     errCode,
 		Message:       message,
 		StackTrace:    stackTrace,
+		Breadcrumbs:   breadcrumbs,
 		Context:       meta,
 		OccurredAt:    time.Now().UTC(),
 	}
@@ -518,7 +585,7 @@ func RecordTelemetryEvent(
 		if ev.Surface == "cli" && !cfg.CaptureCLI {
 			return &ev
 		}
-		if ev.Surface == "desktop" && !cfg.CaptureDesktop {
+		if (ev.Surface == "desktop" || ev.Surface == "installer") && !cfg.CaptureDesktop {
 			return &ev
 		}
 		if ev.Severity == "panic" && !cfg.CapturePanics {
@@ -701,15 +768,27 @@ func CaptureCLIErrorNonBlocking(commandName string, exitCode int, errMsg, appVer
 
 // CaptureDesktopErrorAsync records a desktop crash/UI error and flushes asynchronously if opted-in.
 func CaptureDesktopErrorAsync(surface, component, code, message, stackTrace, appVersion string) {
+	CaptureDesktopErrorWithBreadcrumbsAsync(surface, component, code, message, stackTrace, appVersion, nil, false)
+}
+
+// CaptureDesktopErrorWithBreadcrumbsAsync records a desktop UI/RPC/Toast/Installer error alongside breadcrumbs and flushes async.
+func CaptureDesktopErrorWithBreadcrumbsAsync(
+	surface, component, code, message, stackTrace, appVersion string,
+	breadcrumbs []TelemetryBreadcrumb,
+	forceQueue bool,
+) *TelemetryPayloadEvent {
 	cfg := LoadTelemetryConfig()
-	if !cfg.Enabled {
-		return
+	if !forceQueue && !cfg.Enabled {
+		return nil
 	}
 	sev := "error"
-	if strings.EqualFold(code, "PANIC") || strings.Contains(strings.ToLower(code), "panic") {
+	lowCode := strings.ToLower(code)
+	if strings.Contains(lowCode, "panic") {
 		sev = "panic"
+	} else if strings.Contains(lowCode, "slow") || strings.Contains(lowCode, "warn") {
+		sev = "warning"
 	}
-	RecordTelemetryEvent(
+	ev := RecordTelemetryEventWithBreadcrumbs(
 		surface,
 		sev,
 		component,
@@ -717,15 +796,17 @@ func CaptureDesktopErrorAsync(surface, component, code, message, stackTrace, app
 		message,
 		stackTrace,
 		appVersion,
+		breadcrumbs,
 		map[string]string{"environment": cfg.Environment},
-		false,
+		forceQueue,
 	)
-	if strings.TrimSpace(cfg.Endpoint) == "" {
-		return
+	if strings.TrimSpace(cfg.Endpoint) == "" || !cfg.Enabled {
+		return ev
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), telemetryHTTPTimeout)
 		defer cancel()
 		_, _ = FlushTelemetryQueue(ctx)
 	}()
+	return ev
 }

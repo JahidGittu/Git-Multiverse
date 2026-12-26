@@ -16,9 +16,12 @@ import {
   discoverSetupAccounts,
   getDefaultInstallDir,
   getInstallProgress,
+  getTelemetrySettings,
   isWailsRuntime,
   launchInstalledAppAndQuit,
+  reportDesktopError,
   runInstallationConfigured,
+  saveTelemetrySettings,
   selectDirectory,
   windowClose,
   windowMinimize,
@@ -95,6 +98,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const [targetDir, setTargetDir] = useState('');
   const [enableCredIsolation, setEnableCredIsolation] = useState(true);
   const [enableCommitGuard, setEnableCommitGuard] = useState(true);
+  const [enableTelemetryOptIn, setEnableTelemetryOptIn] = useState(false);
   const [showAdvancedConfig, setShowAdvancedConfig] = useState(false);
 
   const [showAddForm, setShowAddForm] = useState(false);
@@ -252,9 +256,25 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       await runInstallationConfigured(targetDir, accounts, enableCredIsolation, enableCommitGuard, true);
     } catch (err) {
       const msg = String(err);
+      if (enableTelemetryOptIn) {
+        void reportDesktopError('installer', 'setup/start', 'INSTALLER_START_FAILED', msg, '', true).catch(() => {});
+      }
       setProgress((p) => ({ ...p, error: msg, message: 'Installation failed to start' }));
       setLogs((prev) => [...prev, `[ERROR] ${msg}`]);
       return;
+    }
+
+    if (enableTelemetryOptIn) {
+      const curTel = await getTelemetrySettings().catch(() => null);
+      await saveTelemetrySettings({
+        enabled: true,
+        endpoint: curTel?.endpoint || '',
+        environment: curTel?.environment || 'production',
+        captureCli: true,
+        captureDesktop: true,
+        capturePanics: true,
+        captureBreadcrumbs: true,
+      }).catch(() => {});
     }
 
     pollTimerRef.current = window.setInterval(async () => {
@@ -267,6 +287,9 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
             prev[prev.length - 1] === update.message ? prev : [...prev, update.message]
           );
           if (update.error) {
+            if (enableTelemetryOptIn) {
+              void reportDesktopError('installer', `setup/step-${update.step}`, 'INSTALLER_STEP_FAILED', update.error, '', true).catch(() => {});
+            }
             stopPolling();
             return;
           }
@@ -383,7 +406,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
               <BrandMark className="w-11 h-11 shrink-0" />
               <div className="space-y-1 text-[11px] text-slate-400">
                 <div className="font-medium text-slate-200">GitMultiverse</div>
-                <div>Version 3.0.4</div>
+                <div>Version 3.0.5</div>
                 <div className="text-slate-300 font-medium pt-1">Step {step} of 4</div>
               </div>
             </div>
@@ -724,6 +747,23 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                           <span className="font-medium">Enable wrong-email commit blocker</span>
                         </label>
                       </div>
+
+                      <label
+                        htmlFor="setup-telemetry-optin"
+                        className="flex items-start gap-1.5 cursor-pointer text-[11px] text-[#333333] bg-[#F7F9FC] border border-[#D9E2EE] px-2.5 py-1.5 rounded-[2px]"
+                      >
+                        <input
+                          id="setup-telemetry-optin"
+                          type="checkbox"
+                          checked={enableTelemetryOptIn}
+                          onChange={(e) => setEnableTelemetryOptIn(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-[#0067C0] cursor-pointer mt-0.5 shrink-0"
+                        />
+                        <span>
+                          <strong className="text-[#1A1A1A]">Help improve GitMultiverse (Opt-In):</strong>{' '}
+                          Save &amp; report secret-free crash/bug diagnostics (never reads tokens, <code className="font-mono">.env</code> values, emails, or paths; off by default).
+                        </span>
+                      </label>
 
                       <div className="pt-0.5">
                         <button

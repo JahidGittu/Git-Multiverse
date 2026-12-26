@@ -2,6 +2,17 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.5] - 2026-12-26
+
+### Added & Improved
+- **Full-Stack Privacy-Safe Breadcrumbs, RPC & Toast Error Capture (`telemetryBreadcrumbs.ts`, `api/index.ts`, `Toast.tsx`, `ErrorBoundary.tsx`):**
+  - Added an in-memory circular breadcrumb tracker (`ui.nav`, `ui.click`, `ui.toast`, `rpc.ok`, `rpc.slow`, `rpc.err`) capped at 25 steps per report (`telemetry.go`). Input fields, passwords, tokens, emails, and user home directories are strictly excluded and scrubbed both client-side and server-side.
+  - Wrapped `callGo()` to automatically capture Wails Go RPC failures (`RPC_ERROR`) and slow-operation stalls (`>= 3000ms`, `UX_SLOW_RPC`) when opted-in.
+  - Upgraded `Toast` error notifications with opt-in error reporting (`TOAST_ERROR`) plus a one-click **"Queue redacted bug report"** button (`USER_REPORTED_ERROR`) that attaches the last 25 sanitized UI steps.
+  - Hooked `SetupWizardView` (explicit unchecked-by-default Step 2 Opt-In consent + installer error capture in `app.go`) and added `gitm telemetry test` plus a **"Capture Breadcrumbs"** toggle in **Settings & Health -> Security & Guards**.
+- **Enterprise Bug Triage & Breadcrumb Web Console (`internal/handlers/telemetry_dashboard.go`, `cmd/backend/main.go`):**
+  - Added `GET /admin/telemetry` served from `cmd/backend` (zero-external-dependency CSP-hardened dashboard, strictly JWT/API-key gated) displaying KPIs (`totalOccurrences`, `uniqueIssues`, `openIssues`, `resolvedIssues`), surface/status/search filters, stacked redacted error traces, click-by-click reproduction breadcrumbs, and `Acknowledge` / `Resolve` / `Reopen` transitions.
+
 ## [3.0.4] - 2026-12-26
 
 ### Fixed & Improved

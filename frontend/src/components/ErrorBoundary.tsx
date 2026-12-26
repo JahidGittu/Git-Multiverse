@@ -1,7 +1,8 @@
 import React from 'react';
 import { AlertTriangle, Check, RotateCcw, Send } from 'lucide-react';
 import { humanizeError } from '../utils/errorMessages';
-import { reportDesktopError } from '../api';
+import { reportDesktopErrorDetailed } from '../api';
+import { getBreadcrumbsSnapshot, sanitizeUiString } from '../utils/telemetryBreadcrumbs';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -27,8 +28,11 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     const comp = this.props.viewName || this.props.resetKey || 'view';
-    const stack = (info?.componentStack || error?.stack || '').slice(0, 3500);
-    void reportDesktopError('desktop', comp, 'UI_RENDER_ERROR', error?.message || String(error), stack, false).catch(() => {});
+    const stack = sanitizeUiString(info?.componentStack || error?.stack || '', 3000);
+    const msg = sanitizeUiString(error?.message || String(error), 512);
+    void reportDesktopErrorDetailed('desktop', comp, 'UI_RENDER_ERROR', msg, stack, getBreadcrumbsSnapshot(), false).catch(
+      () => {},
+    );
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps) {
@@ -69,12 +73,13 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
                 type="button"
                 onClick={async () => {
                   try {
-                    const ev = await reportDesktopError(
+                    const ev = await reportDesktopErrorDetailed(
                       'desktop',
                       comp,
                       'UI_RENDER_ERROR',
-                      this.state.error?.message || 'Render error',
-                      this.state.error?.stack || '',
+                      sanitizeUiString(this.state.error?.message || 'Render error', 512),
+                      sanitizeUiString(this.state.error?.stack || '', 3000),
+                      getBreadcrumbsSnapshot(),
                       true,
                     );
                     this.setState({

@@ -1327,6 +1327,7 @@ export interface TelemetrySettingsView {
   captureCli: boolean;
   captureDesktop: boolean;
   capturePanics: boolean;
+  captureBreadcrumbs: boolean;
   queuedCount: number;
   recentCount: number;
   lastUploadAt?: string;
@@ -1344,6 +1345,14 @@ export interface TelemetryConfigInput {
   captureCli: boolean;
   captureDesktop: boolean;
   capturePanics: boolean;
+  captureBreadcrumbs?: boolean;
+}
+
+export interface TelemetryBreadcrumb {
+  at: string;
+  category: string;
+  target: string;
+  detail?: string;
 }
 
 export interface TelemetryPayloadEvent {
@@ -1359,6 +1368,7 @@ export interface TelemetryPayloadEvent {
   fingerprint: string;
   message: string;
   stack_trace?: string;
+  breadcrumbs?: TelemetryBreadcrumb[];
   context?: Record<string, string>;
   occurred_at: string;
 }

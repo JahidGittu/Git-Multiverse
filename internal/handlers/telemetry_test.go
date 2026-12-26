@@ -154,6 +154,52 @@ func TestTelemetryHandlers_IngestSanitizesAggregatesAndProtectsTriage(t *testing
 		t.Fatalf("expected 200 on UpdateTelemetryReportStatus, got %d: %s", recPatch.Code, recPatch.Body.String())
 	}
 
+	// Batch 2 submits structured breadcrumbs -> persisted cleanly under context.breadcrumbs
+	crumbBatch, _ := json.Marshal(services.TelemetryBatchRequest{
+		SchemaVersion: 1,
+		Events: []services.TelemetryPayloadEvent{
+			{
+				EventID:       "ev-crumbs-1",
+				InstallID:     "install-c",
+				AppVersion:    "3.0.5",
+				OS:            "windows",
+				Arch:          "amd64",
+				Surface:       "desktop",
+				Severity:      "error",
+				CommandOrView: "rpc/DiscoverSSHKeys",
+				ErrorCode:     "RPC_ERROR",
+				Message:       "Failed discovering keys for secretuser@org.com",
+				Breadcrumbs: []services.TelemetryBreadcrumb{
+					{At: "2026-12-26T17:00:00Z", Category: "ui.nav", Target: "accounts/ssh"},
+					{At: "2026-12-26T17:00:02Z", Category: "ui.click", Target: "Import key ghp_LeakInButton1234567890"},
+				},
+				OccurredAt: time.Now().UTC(),
+			},
+		},
+	})
+	reqCrumb := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/report", bytes.NewReader(crumbBatch))
+	recCrumb := httptest.NewRecorder()
+	h.PostTelemetryReport(recCrumb, reqCrumb)
+	if recCrumb.Code != http.StatusOK {
+		t.Fatalf("expected 200 on breadcrumb telemetry batch, got %d: %s", recCrumb.Code, recCrumb.Body.String())
+	}
+
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/telemetry/reports?surface=desktop", nil)
+	reqList.Header.Set("Authorization", "Bearer "+jwt)
+	recList := httptest.NewRecorder()
+	protected.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), `"ui.nav"`) || strings.Contains(recList.Body.String(), "ghp_LeakInButton") {
+		t.Fatalf("expected sanitized breadcrumbs in reports JSON without leaked token, got (%d): %s", recList.Code, recList.Body.String())
+	}
+
+	// Admin Triage Web Dashboard renders safely with security headers and zero embedded secrets
+	reqDash := httptest.NewRequest(http.MethodGet, "/admin/telemetry", nil)
+	recDash := httptest.NewRecorder()
+	h.ServeTelemetryDashboard(recDash, reqDash)
+	if recDash.Code != http.StatusOK || recDash.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(recDash.Body.String(), "GitMultiverse Enterprise Telemetry") {
+		t.Fatalf("unexpected ServeTelemetryDashboard response (%d): headers=%v", recDash.Code, recDash.Header())
+	}
+
 	// RateLimitMiddleware throttles bursts cleanly with HTTP 429
 	limited := middleware.RateLimitMiddleware(2, time.Minute)(http.HandlerFunc(h.PostTelemetryReport))
 	for i := 0; i < 3; i++ {

@@ -116,6 +116,17 @@ func (h *Handlers) PostTelemetryReport(w http.ResponseWriter, r *http.Request) {
 					"last_seen_at": lastAt,
 					"install_id":   ev.InstallID,
 				}
+				if len(ev.Breadcrumbs) > 0 {
+					mergedCtx := models.MapJSON{}
+					for k, v := range grouped.ContextJSON {
+						mergedCtx[k] = v
+					}
+					for k, v := range ev.Context {
+						mergedCtx[k] = v
+					}
+					mergedCtx["breadcrumbs"] = ev.Breadcrumbs
+					updates["context_json"] = mergedCtx
+				}
 				if grouped.Status == "resolved" {
 					updates["status"] = "open"
 				}
@@ -128,6 +139,9 @@ func (h *Handlers) PostTelemetryReport(w http.ResponseWriter, r *http.Request) {
 			ctxJSON := models.MapJSON{}
 			for k, v := range ev.Context {
 				ctxJSON[k] = v
+			}
+			if len(ev.Breadcrumbs) > 0 {
+				ctxJSON["breadcrumbs"] = ev.Breadcrumbs
 			}
 			record := models.TelemetryEvent{
 				ID:            uuid.New(),

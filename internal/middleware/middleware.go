@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -136,9 +137,10 @@ func CORSMiddleware() Middleware {
 			w.Header().Add("Vary", "Origin")
 
 			if origin != "" {
-				if isOriginAllowed(origin, allowedOrigins) {
+				sameOrigin := isSameOriginRequest(origin, r)
+				if sameOrigin || isOriginAllowed(origin, allowedOrigins) {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
 					w.Header().Set("Access-Control-Max-Age", "86400")
@@ -179,6 +181,41 @@ func isOriginAllowed(origin string, allowed []string) bool {
 		}
 	}
 	return false
+}
+
+func isSameOriginRequest(origin string, r *http.Request) bool {
+	if origin == "" || r == nil {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+		if comma := strings.IndexByte(xfHost, ','); comma > 0 {
+			xfHost = strings.TrimSpace(xfHost[:comma])
+		}
+		if xfHost != "" {
+			reqHost = xfHost
+		}
+	}
+	if reqHost == "" || !strings.EqualFold(parsed.Host, reqHost) {
+		return false
+	}
+	reqScheme := "http"
+	if r.TLS != nil {
+		reqScheme = "https"
+	}
+	if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+		if comma := strings.IndexByte(xfp, ','); comma > 0 {
+			xfp = strings.TrimSpace(xfp[:comma])
+		}
+		if xfp != "" {
+			reqScheme = strings.ToLower(xfp)
+		}
+	}
+	return strings.EqualFold(parsed.Scheme, reqScheme)
 }
 
 func LoggingMiddleware() Middleware {

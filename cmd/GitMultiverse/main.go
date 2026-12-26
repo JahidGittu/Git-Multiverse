@@ -33,7 +33,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.4"
+var appVersion = "3.0.5"
 
 var (
 	db  *gorm.DB

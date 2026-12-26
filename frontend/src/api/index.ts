@@ -1,3 +1,9 @@
+import {
+  captureOptInDesktopError,
+  getTelemetryCurrentView,
+  recordBreadcrumb,
+  sanitizeUiString,
+} from '../utils/telemetryBreadcrumbs';
 import type {
   Account,
   CreateAccountInput,
@@ -91,6 +97,7 @@ import type {
   RuleSimulationReport,
   RepoRemoteInfo,
   CommitGraphNode,
+  TelemetryBreadcrumb,
   TelemetrySettingsView,
   TelemetryConfigInput,
   TelemetryPayloadEvent,
@@ -460,11 +467,53 @@ const previewState = (() => {
   return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo, workingTreeByRepo };
 })();
 
+const TELEMETRY_METHODS = new Set([
+  'GetTelemetrySettings',
+  'SaveTelemetrySettings',
+  'ListQueuedTelemetryEvents',
+  'ListRecentTelemetryErrors',
+  'GetSampleTelemetryPayload',
+  'ClearTelemetryQueue',
+  'SendTelemetryQueueNow',
+  'ReportDesktopError',
+  'ReportDesktopErrorDetailed',
+]);
+
 async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
-  if (window.go?.main?.App?.[method]) {
-    return window.go.main.App[method](...args) as Promise<T>;
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const isTelemetrySelfCall = TELEMETRY_METHODS.has(method);
+  const invoke = async () => {
+    if (window.go?.main?.App?.[method]) {
+      return (await window.go.main.App[method](...args)) as T;
+    }
+    return previewDispatch<T>(method, args);
+  };
+
+  try {
+    const res = await invoke();
+    if (!isTelemetrySelfCall) {
+      const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+      if (elapsed >= 3000) {
+        recordBreadcrumb('rpc.slow', method, `${elapsed}ms`);
+        void captureOptInDesktopError(
+          `rpc/${method}`,
+          'UX_SLOW_RPC',
+          `RPC ${method} took ${elapsed}ms from ${getTelemetryCurrentView()}`,
+        );
+      } else {
+        recordBreadcrumb('rpc.ok', method, `${elapsed}ms`);
+      }
+    }
+    return res;
+  } catch (err) {
+    if (!isTelemetrySelfCall) {
+      const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+      const errMsg = sanitizeUiString(err, 400);
+      recordBreadcrumb('rpc.err', method, `${elapsed}ms: ${errMsg}`);
+      void captureOptInDesktopError(`rpc/${method}`, 'RPC_ERROR', `${method} failed: ${errMsg}`);
+    }
+    throw err;
   }
-  return previewDispatch<T>(method, args);
 }
 
 let previewInstallStep = 0;
@@ -985,7 +1034,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.4',
+        appVersion: '3.0.5',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1110,9 +1159,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.4 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.5 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.4',
+        appVersion: '3.0.5',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1123,8 +1172,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '3.0.4',
-        latestVersion: '3.0.4',
+        currentVersion: '3.0.5',
+        latestVersion: '3.0.5',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1132,11 +1181,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '3.0.4',
-        newVersion: '3.0.4',
+        oldVersion: '3.0.5',
+        newVersion: '3.0.5',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (3.0.4).',
+        message: 'Already on latest version (3.0.5).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1231,9 +1280,10 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         captureCli: true,
         captureDesktop: true,
         capturePanics: true,
+        captureBreadcrumbs: true,
         queuedCount: 0,
         recentCount: 0,
-        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, and home folder paths are scrubbed before spooling or sending.',
+        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, input values, and home folder paths are scrubbed before spooling or sending.',
       } satisfies TelemetrySettingsView as T;
     case 'SaveTelemetrySettings':
       return {
@@ -1245,29 +1295,36 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         captureCli: Boolean((args[0] as TelemetryConfigInput | undefined)?.captureCli ?? true),
         captureDesktop: Boolean((args[0] as TelemetryConfigInput | undefined)?.captureDesktop ?? true),
         capturePanics: Boolean((args[0] as TelemetryConfigInput | undefined)?.capturePanics ?? true),
+        captureBreadcrumbs: Boolean((args[0] as TelemetryConfigInput | undefined)?.captureBreadcrumbs ?? true),
         queuedCount: 0,
         recentCount: 0,
-        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, and home folder paths are scrubbed before spooling or sending.',
+        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, input values, and home folder paths are scrubbed before spooling or sending.',
       } satisfies TelemetrySettingsView as T;
     case 'ListQueuedTelemetryEvents':
     case 'ListRecentTelemetryErrors':
       return [] as T;
     case 'ClearTelemetryQueue':
     case 'ReportDesktopError':
+    case 'ReportDesktopErrorDetailed':
       return undefined as T;
     case 'GetSampleTelemetryPayload':
       return {
         event_id: 'sample-event-uuid',
         install_id: 'preview-install',
-        app_version: '3.0.4',
+        app_version: '3.0.5',
         os: 'windows',
         arch: 'amd64',
         surface: 'desktop',
         severity: 'error',
         command_or_view: 'accounts/profiles',
-        error_code: 'UI_NULL_REF',
+        error_code: 'RPC_ERROR',
         fingerprint: 'samplefp01234567',
         message: 'Sample redacted bug payload (tokens like [REDACTED] and emails like [REDACTED_EMAIL] are always stripped)',
+        breadcrumbs: [
+          { at: new Date(Date.now() - 12000).toISOString(), category: 'ui.nav', target: 'accounts/profiles' },
+          { at: new Date(Date.now() - 5000).toISOString(), category: 'ui.click', target: 'Import Local' },
+          { at: new Date(Date.now() - 1000).toISOString(), category: 'rpc.err', target: 'DiscoverSetupAccounts', detail: '42ms' },
+        ],
         occurred_at: new Date().toISOString(),
       } satisfies TelemetryPayloadEvent as T;
     case 'SendTelemetryQueueNow':
@@ -2718,3 +2775,23 @@ export const reportDesktopError = (
   stack = '',
   forceQueue = false,
 ) => callGo<TelemetryPayloadEvent | null>('ReportDesktopError', surface, component, code, message, stack, forceQueue);
+
+export const reportDesktopErrorDetailed = (
+  surface: string,
+  component: string,
+  code: string,
+  message: string,
+  stack = '',
+  breadcrumbs: TelemetryBreadcrumb[] = [],
+  forceQueue = false,
+) =>
+  callGo<TelemetryPayloadEvent | null>(
+    'ReportDesktopErrorDetailed',
+    surface,
+    component,
+    code,
+    message,
+    stack,
+    breadcrumbs,
+    forceQueue,
+  );

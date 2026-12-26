@@ -27,6 +27,7 @@ import {
 import ConfirmModal from '../components/ConfirmModal';
 import StatusPill from '../components/StatusPill';
 import GuardHealthView from './GuardHealthView';
+import { setTelemetryCapturePreferences } from '../utils/telemetryBreadcrumbs';
 import {
   applySelfUpdate,
   checkForUpdates,
@@ -187,6 +188,11 @@ export default function SystemView({
       if (tel) {
         setTelSettings(tel);
         setTelEndpoint(tel.endpoint || '');
+        setTelemetryCapturePreferences({
+          enabled: tel.enabled,
+          captureDesktop: tel.captureDesktop,
+          captureBreadcrumbs: tel.captureBreadcrumbs,
+        });
       }
     } finally {
       setRootsLoaded(true);
@@ -289,7 +295,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.4'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.5'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -562,7 +568,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.4'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.5'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">
@@ -866,8 +872,14 @@ export default function SystemView({
                         captureCli: telSettings.captureCli,
                         captureDesktop: telSettings.captureDesktop,
                         capturePanics: telSettings.capturePanics,
+                        captureBreadcrumbs: telSettings.captureBreadcrumbs,
                       });
                       setTelSettings(updated);
+                      setTelemetryCapturePreferences({
+                        enabled: updated.enabled,
+                        captureDesktop: updated.captureDesktop,
+                        captureBreadcrumbs: updated.captureBreadcrumbs,
+                      });
                       toast(updated.enabled ? 'Opt-in redacted bug reporting enabled' : 'Telemetry reporting disabled', 'info');
                     } catch (err) {
                       toast(String(err), 'error');
@@ -894,8 +906,14 @@ export default function SystemView({
                     captureCli: telSettings.captureCli,
                     captureDesktop: telSettings.captureDesktop,
                     capturePanics: telSettings.capturePanics,
+                    captureBreadcrumbs: telSettings.captureBreadcrumbs,
                   });
                   setTelSettings(updated);
+                  setTelemetryCapturePreferences({
+                    enabled: updated.enabled,
+                    captureDesktop: updated.captureDesktop,
+                    captureBreadcrumbs: updated.captureBreadcrumbs,
+                  });
                   setTelApiKey('');
                   toast('Saved telemetry collector configuration', 'success');
                 } catch (err) {
@@ -940,6 +958,44 @@ export default function SystemView({
                 </button>
               </div>
             </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-0.5 text-[11px] text-app-muted">
+              <label htmlFor="telemetry-breadcrumbs-toggle" className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  id="telemetry-breadcrumbs-toggle"
+                  type="checkbox"
+                  checked={Boolean(telSettings?.captureBreadcrumbs ?? true)}
+                  disabled={telBusy || !telSettings}
+                  onChange={async (e) => {
+                    if (!telSettings) return;
+                    setTelBusy(true);
+                    try {
+                      const updated = await saveTelemetrySettings({
+                        enabled: telSettings.enabled,
+                        endpoint: telEndpoint.trim(),
+                        environment: telSettings.environment || 'production',
+                        captureCli: telSettings.captureCli,
+                        captureDesktop: telSettings.captureDesktop,
+                        capturePanics: telSettings.capturePanics,
+                        captureBreadcrumbs: e.target.checked,
+                      });
+                      setTelSettings(updated);
+                      setTelemetryCapturePreferences({
+                        enabled: updated.enabled,
+                        captureDesktop: updated.captureDesktop,
+                        captureBreadcrumbs: updated.captureBreadcrumbs,
+                      });
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setTelBusy(false);
+                    }
+                  }}
+                />
+                <span>Attach last 25 privacy-safe click/nav/RPC breadcrumbs on error (never captures typed inputs)</span>
+              </label>
+              <span className="font-mono text-app-dim">Admin Console: &lt;collector&gt;/admin/telemetry</span>
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-app-border">
               <div className="text-[11px] text-app-dim font-mono truncate">
