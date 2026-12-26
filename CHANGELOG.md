@@ -2,6 +2,16 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.6] - 2026-12-27
+
+### Fixed & Improved
+- **Display-Aware Window Sizing, Centering & Win11 Rounded Frames (`window_bounds.go`, `window_bounds_windows.go`, `window_bounds_unix.go`, `main.go`, `app.go`):**
+  - Fixed desktop and installer windows opening oversized or growing upward above the top screen edge on `1366x768`, `1280x720`, or high-DPI Windows laptops (`150%` scaling). Added DPI-aware active monitor work-area computation (`MonitorFromWindow` + `GetMonitorInfoW` `rcWork` + `GetDpiForMonitor`) clamping desired/min/max dimensions and centering strictly inside the taskbar-free work area at startup, `OnDomReady`, and installer-to-workbench handoff (`LaunchInstalledAppAndQuit`).
+  - Enabled native Windows 11 subtle rounded window corners (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` via `dwmapi.dll`) across Setup, Uninstaller, Auth Picker, and normal Workbench windows, with non-Windows fallback via `ScreenGetAll`.
+- **Modern Setup & Uninstall Wizards with Scroll-to-Unlock Agreement (`SetupWizardView.tsx`, `UninstallWizardView.tsx`, `AuthPickerView.tsx`):**
+  - Redesigned the Setup and Uninstall wizards using GitMultiverse's clean indigo/slate design system, subtle `rounded-[8px]` framing, responsive left step progress rail, and accurate singular/plural copy.
+  - Replaced the collapsed MIT checkbox in Step 1 with a Play-Store-style scrollable **MIT License, Local-First Privacy & Bug Telemetry Policy** viewer (`scrollPercent` live progress bar + review pill) that keeps license acceptance, the optional secret-free crash/bug reporting permission toggle (synced directly with Step 2 & saved via `SaveTelemetrySettings`), and **Agree & Continue** disabled until the full agreement is scrolled to the bottom (or automatically unlocked when content fits without overflow).
+
 ## [3.0.5] - 2026-12-26
 
 ### Added & Improved

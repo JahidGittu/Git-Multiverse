@@ -2206,15 +2206,19 @@ func (a *App) LaunchInstalledAppAndQuit(targetDir string) (bool, error) {
 		a.ShowInstaller = false
 		if a.ctx != nil {
 			saved := LoadWorkbenchUIState()
-			wailsRuntime.WindowSetMaxSize(a.ctx, 0, 0)
-			wailsRuntime.WindowSetMinSize(a.ctx, 960, 640)
-			wailsRuntime.WindowSetSize(a.ctx, saved.WindowWidth, saved.WindowHeight)
 			wailsRuntime.WindowSetTitle(a.ctx, "GitMultiverse")
-			if saved.Maximized {
-				wailsRuntime.WindowMaximise(a.ctx)
-			} else {
-				wailsRuntime.WindowCenter(a.ctx)
-			}
+			platformApplyWindowBoundsAndCenter(
+				a.ctx,
+				"GitMultiverse",
+				saved.WindowWidth,
+				saved.WindowHeight,
+				960,
+				640,
+				0,
+				0,
+				24,
+				saved.Maximized,
+			)
 		}
 	}
 	exePath := filepath.Join(targetDir, platformDesktopBinaryName())

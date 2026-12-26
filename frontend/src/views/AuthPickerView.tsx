@@ -75,7 +75,7 @@ export default function AuthPickerView() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-app-chrome text-app-text overflow-hidden border border-app-border select-none">
+    <div className="h-screen w-screen flex flex-col bg-app-chrome text-app-text overflow-hidden rounded-[8px] border border-app-border select-none">
       {/* Compact Frameless Titlebar */}
       <header className="h-8 shrink-0 bg-app-surface border-b border-app-border pl-3 pr-0 flex items-center justify-between wails-drag">
         <div className="flex items-center gap-2 min-w-0">

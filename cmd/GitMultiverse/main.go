@@ -33,7 +33,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.5"
+var appVersion = "3.0.6"
 
 var (
 	db  *gorm.DB
@@ -159,29 +159,30 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 	var width, height int
 	minWidth, minHeight := 960, 640
 	maxWidth, maxHeight := 0, 0
+	boundsMargin := 24
 	windowState := options.Normal
 	bgColor := &options.RGBA{R: 22, G: 25, B: 32, A: 1}
 	winTheme := windows.Dark
 	switch bootMode {
 	case "installer":
 		title = "Setup - GitMultiverse"
-		width, height = 580, 440
-		minWidth, minHeight = 560, 420
-		maxWidth, maxHeight = 640, 490
-		bgColor = &options.RGBA{R: 240, G: 240, B: 240, A: 1}
+		width, height = 740, 600
+		minWidth, minHeight = 560, 450
+		maxWidth, maxHeight = 840, 700
+		bgColor = &options.RGBA{R: 245, G: 247, B: 250, A: 1}
 		winTheme = windows.Light
 	case "uninstaller":
 		title = "Uninstall - GitMultiverse"
-		width, height = 540, 360
-		minWidth, minHeight = 520, 340
-		maxWidth, maxHeight = 600, 420
-		bgColor = &options.RGBA{R: 240, G: 240, B: 240, A: 1}
+		width, height = 650, 460
+		minWidth, minHeight = 520, 380
+		maxWidth, maxHeight = 740, 560
+		bgColor = &options.RGBA{R: 245, G: 247, B: 250, A: 1}
 		winTheme = windows.Light
 	case "auth-picker":
 		title = "GitMultiverse - Sign In / Choose Account"
-		width, height = 500, 440
-		minWidth, minHeight = 460, 380
-		maxWidth, maxHeight = 620, 560
+		width, height = 520, 460
+		minWidth, minHeight = 440, 360
+		maxWidth, maxHeight = 640, 580
 		savedUI := LoadWorkbenchUIState()
 		switch savedUI.Theme {
 		case "light":
@@ -205,6 +206,10 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 			winTheme = windows.SystemDefault
 		}
 	}
+	startupPlan := platformComputeStartupBounds(width, height, minWidth, minHeight, maxWidth, maxHeight, boundsMargin)
+	width, height = startupPlan.Width, startupPlan.Height
+	minWidth, minHeight = startupPlan.MinWidth, startupPlan.MinHeight
+	maxWidth, maxHeight = startupPlan.MaxWidth, startupPlan.MaxHeight
 	var singleLock *options.SingleInstanceLock
 	if bootMode == "workbench" {
 		singleLock = &options.SingleInstanceLock{
@@ -242,6 +247,18 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 		OnStartup: app.startup,
 		OnDomReady: func(ctx context.Context) {
 			platformApplyWindowIcon(title)
+			platformApplyWindowBoundsAndCenter(
+				ctx,
+				title,
+				width,
+				height,
+				minWidth,
+				minHeight,
+				maxWidth,
+				maxHeight,
+				boundsMargin,
+				windowState == options.Maximised,
+			)
 			if runtime.GOOS == "windows" && wailsRuntime.WindowIsMaximised(ctx) {
 				wailsRuntime.WindowExecJS(ctx, `if(window.wails&&window.wails.flags){window.wails.flags.enableResize=false;window.wails.flags.resizeEdge=undefined;}if(document.documentElement.style.cursor.includes('resize')){document.documentElement.style.cursor='';}`)
 			}
