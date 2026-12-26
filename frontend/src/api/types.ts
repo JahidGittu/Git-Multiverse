@@ -363,6 +363,7 @@ export interface SystemInfo {
   goVersion: string;
   gitVersion: string;
   appVersion: string;
+  cliPath?: string;
   installPath: string;
   configPath: string;
   databasePath: string;

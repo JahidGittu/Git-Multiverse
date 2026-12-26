@@ -80,7 +80,7 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## What's Implemented vs. What's Planned (`v3.0.1`)
+## What's Implemented vs. What's Planned (`v3.0.2`)
 
 | Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |
@@ -112,13 +112,13 @@ All release binaries are built cleanly via GitHub Actions with verified SHA-256 
   scoop bucket add gitmultiverse https://github.com/JahidGittu/scoop-bucket
   scoop install gitmultiverse
   ```
-- **Desktop Workbench Installer (`.exe`):** Grab `GitMultiverse-Windows-amd64-<version>.exe` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
+- **Desktop Workbench Installer (`.exe`):** Grab `GitMultiverse-Windows-amd64-<version>.exe` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest). *(Because `.exe` installers are currently unsigned, Microsoft Defender SmartScreen may prompt once — click **More info -> Run anyway**, or install the CLI cleanly via Scoop / `install.ps1`.)*
 - **PowerShell Script (SHA-256 verified):**
   ```powershell
   irm https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.ps1 | iex
   ```
 - **Portable CLI Zip (`amd64` / `arm64`):** Download `GitMultiverse-Windows-<arch>-<version>.zip` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
-- **WinGet:** Package manifests live under [`packaging/winget/`](packaging/winget/) (`microsoft/winget-pkgs` submission pending review).
+- **WinGet:** Package manifests live under [`packaging/winget/`](packaging/winget/) (`microsoft/winget-pkgs` submission pending moderator review).
 
 ### macOS & Linux
 
@@ -130,8 +130,8 @@ All release binaries are built cleanly via GitHub Actions with verified SHA-256 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/JahidGittu/Git-Multiverse/main/install.sh | bash
   ```
-- **Linux Packages (`.deb`, `.rpm`, `.apk`):** Available on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
-- **Desktop Workbench App:** Download `GitMultiverse-Desktop-macOS-<arm64|x86_64>-<version>.tar.gz` or `GitMultiverse-Desktop-Linux-amd64-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest).
+- **Linux Packages (`.deb`, `.rpm`, `.apk`):** Available on [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest). *(Linux Desktop GUI requires WebKitGTK `4.1`, e.g. `libwebkit2gtk-4.1-0` on Ubuntu/Debian; `gitm` CLI needs only `git`.)*
+- **Desktop Workbench App:** Download `GitMultiverse-Desktop-macOS-<arm64|x86_64>-<version>.tar.gz` or `GitMultiverse-Desktop-Linux-amd64-<version>.tar.gz` from [GitHub Releases](https://github.com/JahidGittu/Git-Multiverse/releases/latest). *(Unsigned macOS builds require allowing the app under System Settings -> Privacy & Security or using Homebrew for CLI.)*
 
 ### Go Toolchain & Docker
 
@@ -186,7 +186,7 @@ gitm env fetch "<url>" --pin "<sha256/...>"          # Decrypt a share link dire
 gitm checkpoint save "before agent edit"             # Isolated per-worktree snapshot (skips .env)
 gitm checkpoint diff <id>                            # Review changes since checkpoint
 gitm checkpoint restore <id> -- src/app.ts           # Selective or full restore with automatic undo snapshot
-gitm shelf export -p --include-env                   # Encrypted .gmshelf archive (unpushed commits + untracked + .env)
+gitm shelf export -p --include-env                   # Prompt for passphrase interactively (use --passphrase in scripts)
 gitm shelf import repo.gmshelf                       # Dry-run preview by default (--apply to extract cleanly)
 ```
 

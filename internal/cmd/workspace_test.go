@@ -507,3 +507,42 @@ func TestWorkspaceCLI_Stage5SyncPolicyRefreshAndConflictKeepBothEndToEnd(t *test
 		t.Fatalf("workspace clean --apply failed (%d): out=%s err=%s", codeDoClean, outDoClean, errDoClean)
 	}
 }
+
+func TestResolveAccountCategory_UnitAndCLI(t *testing.T) {
+	if got, err := resolveAccountCategory("", "personal", "Alex"); err != nil || got != "personal" {
+		t.Fatalf("expected personal, got %q err=%v", got, err)
+	}
+	if got, err := resolveAccountCategory("", "work", "Alex"); err != nil || got != "work" {
+		t.Fatalf("expected inferred work, got %q err=%v", got, err)
+	}
+	if got, err := resolveAccountCategory("", "acme-client", "Acme"); err != nil || got != "shared" {
+		t.Fatalf("expected inferred shared for client, got %q err=%v", got, err)
+	}
+	if got, err := resolveAccountCategory("client", "main", "Main"); err != nil || got != "shared" {
+		t.Fatalf("expected explicit client->shared, got %q err=%v", got, err)
+	}
+	if _, err := resolveAccountCategory("bogus", "x", "x"); err == nil {
+		t.Fatalf("expected error on invalid --type")
+	}
+
+	bin := buildTestGitmBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "account", "add", "--name", "corp-dev", "--email", "a@corp.dev", "--username", "acorp", "--type", "work"); code != 0 {
+		t.Fatalf("account add --type work failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, bin, work, home, nil, "account", "add", "--name", "freelance-hub", "--email", "a@free.dev", "--username", "afree"); code != 0 {
+		t.Fatalf("account add inferred shared failed (%d): %s", code, stderr)
+	}
+	if _, _, code := runCLI(t, bin, work, home, nil, "account", "add", "--name", "bad", "--email", "b@x.dev", "--username", "bx", "--type", "invalid"); code == 0 {
+		t.Fatalf("expected non-zero exit for invalid --type")
+	}
+	outList, stderrList, codeList := runCLI(t, bin, work, home, nil, "account", "list", "--json")
+	if codeList != 0 {
+		t.Fatalf("account list --json failed (%d): %s", codeList, stderrList)
+	}
+	if !strings.Contains(outList, `"account_type": "work"`) || !strings.Contains(outList, `"account_type": "shared"`) {
+		t.Fatalf("expected work and shared account types in list JSON, got:\n%s", outList)
+	}
+}

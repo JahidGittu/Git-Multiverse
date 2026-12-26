@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, ArrowRight, UserCheck, FolderGit2, ShieldAlert, Terminal } from 'lucide-react';
+import { registerModal, unregisterModal } from './Modal';
 
 export interface CommandItem {
   id: string;
@@ -28,14 +29,25 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const listboxId = useId();
 
+  const paletteIdRef = useRef<symbol | null>(null);
+  if (!paletteIdRef.current) {
+    paletteIdRef.current = Symbol('command-palette');
+  }
+
   useEffect(() => {
-    if (!open) return;
+    const id = paletteIdRef.current!;
+    if (!open) {
+      unregisterModal(id);
+      return;
+    }
     const prevFocus = document.activeElement as HTMLElement | null;
+    registerModal(id, 50);
     setQuery('');
     setIdx(0);
     const t = window.setTimeout(() => inputRef.current?.focus(), 15);
     return () => {
       window.clearTimeout(t);
+      unregisterModal(id);
       if (prevFocus && typeof prevFocus.focus === 'function') {
         prevFocus.focus();
       }
@@ -152,6 +164,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close command palette"
             className="kbd hover:text-app-text cursor-pointer"
             title="Close (Esc)"
           >

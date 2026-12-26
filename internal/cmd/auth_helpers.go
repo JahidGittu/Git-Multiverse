@@ -306,6 +306,7 @@ func createAccountInteractiveAndReturnCLI(ctx context.Context, db *gorm.DB, user
 	if err != nil {
 		return nil, err
 	}
+	resolvedType, _ := resolveAccountCategory("", name, name)
 	account := &models.Account{
 		UserID:      userID,
 		Name:        name,
@@ -313,7 +314,7 @@ func createAccountInteractiveAndReturnCLI(ctx context.Context, db *gorm.DB, user
 		Email:       email,
 		Username:    username,
 		Provider:    provider,
-		AccountType: models.AccountTypePersonal,
+		AccountType: resolvedType,
 		IsDefault:   isDefault,
 		Settings:    models.MapJSON{"displayName": name},
 	}

@@ -1,4 +1,4 @@
-﻿# GitMultiverse — One-Command Microsoft WinGet Submission Script
+# GitMultiverse — One-Command Microsoft WinGet Submission Script
 # Prerequisites:
 #   1. GitHub CLI authenticated as JahidGittu:
 #        gh auth login   (choose GitHub.com -> HTTPS -> Login with web browser -> JahidGittu)

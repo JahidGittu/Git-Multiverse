@@ -39,7 +39,7 @@ function syncBackgroundInert(hasOpenModals: boolean) {
   }
 }
 
-function registerModal(id: symbol, depth: number) {
+export function registerModal(id: symbol, depth: number) {
   const without = openModalStack.filter((e) => e.id !== id);
   if (without.length === 0) {
     savedBodyOverflow = document.body.style.overflow;
@@ -52,7 +52,7 @@ function registerModal(id: symbol, depth: number) {
   notifyModalStack();
 }
 
-function unregisterModal(id: symbol) {
+export function unregisterModal(id: symbol) {
   const next = openModalStack.filter((e) => e.id !== id);
   if (next.length === openModalStack.length) return;
   openModalStack = next;

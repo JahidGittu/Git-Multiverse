@@ -815,3 +815,42 @@ func TestAppDeviceShelfAndSyncConfig_RPC(t *testing.T) {
 		t.Fatalf("ListSyncFolderSnapshots failed: %+v err=%v", snaps, err)
 	}
 }
+
+func TestAppScanRepositories_IncludesInitialAndAssignedRepos(t *testing.T) {
+	app, tmpHome := setupAppTest(t, "workbench")
+	t.Setenv("LOCALAPPDATA", tmpHome)
+	t.Setenv("GITM_UI_STATE_FILE", filepath.Join(tmpHome, "ui-state.json"))
+
+	// Create a valid git repo outside standard ~/Projects default folders
+	customRepo := filepath.Join(tmpHome, "IsolatedCustomDir", "direct-repo")
+	if err := os.MkdirAll(customRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, tmpHome, "init", customRepo)
+	runGitTest(t, customRepo, "config", "user.name", "Direct Tester")
+	runGitTest(t, customRepo, "config", "user.email", "direct@example.com")
+	_ = os.WriteFile(filepath.Join(customRepo, "README.md"), []byte("hi\n"), 0644)
+	runGitTest(t, customRepo, "add", "README.md")
+	runGitTest(t, customRepo, "commit", "-m", "init")
+
+	app.InitialRepo = customRepo
+	scanned, err := app.ScanRepositories("")
+	if err != nil {
+		t.Fatalf("ScanRepositories(\"\") failed: %v", err)
+	}
+	found := false
+	for _, r := range scanned {
+		if strings.EqualFold(filepath.Clean(r.Path), filepath.Clean(customRepo)) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected initialRepoPath %s in ScanRepositories(\"\"), got %+v", customRepo, scanned)
+	}
+
+	info, err := app.GetSystemInfo()
+	if err != nil || strings.TrimSpace(info.CLIPath) == "" {
+		t.Fatalf("expected non-empty SystemInfo.CLIPath, got %+v err=%v", info, err)
+	}
+}

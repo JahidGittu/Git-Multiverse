@@ -262,7 +262,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.1'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.2'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -416,7 +416,7 @@ export default function SystemView({
                   </tr>
                   <tr>
                     <td className="py-3 px-5 font-semibold text-app-text"><code className="font-mono">gitm</code> Command</td>
-                    <td className="py-3 px-3 font-mono text-app-muted">{sysInfo?.configPath || 'Local user config'}</td>
+                    <td className="py-3 px-3 font-mono text-app-muted">{sysInfo?.cliPath || sysInfo?.configPath || 'Local user config'}</td>
                     <td className="py-3 px-5 text-right">
                       <StatusPill tone={cliInPath ? 'ok' : 'warn'} label={cliInPath ? 'In PATH' : 'Not in PATH'} />
                     </td>
@@ -535,7 +535,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.1'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.2'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">

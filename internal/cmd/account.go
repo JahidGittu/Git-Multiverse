@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -87,6 +88,34 @@ Run without subcommand for interactive menu (↑↓ arrow keys).`,
 	},
 }
 
+// resolveAccountCategory normalizes explicit --type values or infers work/shared/personal from profile labels.
+func resolveAccountCategory(explicitType, name, displayName string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(explicitType))
+	switch t {
+	case "":
+		hint := strings.ToLower(strings.TrimSpace(name + " " + displayName))
+		for _, kw := range []string{"client", "shared", "freelance", "contract", "agency"} {
+			if strings.Contains(hint, kw) {
+				return models.AccountTypeShared, nil
+			}
+		}
+		for _, kw := range []string{"work", "office", "corp", "company", "employer", "enterprise"} {
+			if strings.Contains(hint, kw) {
+				return models.AccountTypeWork, nil
+			}
+		}
+		return models.AccountTypePersonal, nil
+	case models.AccountTypePersonal, "home", "self":
+		return models.AccountTypePersonal, nil
+	case models.AccountTypeWork, "office", "corp", "company":
+		return models.AccountTypeWork, nil
+	case models.AccountTypeShared, "client", "freelance", "agency":
+		return models.AccountTypeShared, nil
+	default:
+		return "", fmt.Errorf("invalid account type %q: must be personal, work, or shared", explicitType)
+	}
+}
+
 // accountAddCmd represents the account add command
 var accountAddCmd = &cobra.Command{
 	Use:   "add",
@@ -103,6 +132,7 @@ Example (flags):
 		email, _ := cmd.Flags().GetString("email")
 		username, _ := cmd.Flags().GetString("username")
 		provider, _ := cmd.Flags().GetString("provider")
+		accountType, _ := cmd.Flags().GetString("type")
 		isDefault, _ := cmd.Flags().GetBool("default")
 		sshKeyName, _ := cmd.Flags().GetString("ssh-key")
 		gpgKey, _ := cmd.Flags().GetString("gpg-key")
@@ -138,6 +168,10 @@ Example (flags):
 		if displayName == "" {
 			displayName = name
 		}
+		resolvedType, typeErr := resolveAccountCategory(accountType, name, displayName)
+		if typeErr != nil {
+			return typeErr
+		}
 
 		// Create account
 		account := &models.Account{
@@ -147,7 +181,7 @@ Example (flags):
 			Email:       email,
 			Username:    username,
 			Provider:    provider,
-			AccountType: models.AccountTypePersonal,
+			AccountType: resolvedType,
 			GPGKeyID:    gpgKey,
 			IsDefault:   isDefault,
 			Settings: models.MapJSON{
@@ -208,6 +242,7 @@ Example (flags):
 		fmt.Printf("   Email: %s\n", email)
 		fmt.Printf("   Username: %s\n", username)
 		fmt.Printf("   Provider: %s\n", provider)
+		fmt.Printf("   Category: %s\n", account.AccountType)
 		if isDefault {
 			fmt.Println("   Set as: default account")
 		}
@@ -222,6 +257,8 @@ var accountListCmd = &cobra.Command{
 	Short: "List all Git accounts",
 	Long:  "List all configured Git accounts with their details.",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		asJSON, _ := cmd.Flags().GetBool("json")
+
 		// Initialize database
 		db, err := initDB()
 		if err != nil {
@@ -231,6 +268,10 @@ var accountListCmd = &cobra.Command{
 		// Get primary guest user deterministically
 		user, uErr := repository.NewUserRepository(db).FindGuest(context.Background())
 		if uErr != nil {
+			if asJSON {
+				fmt.Println("[]")
+				return nil
+			}
 			// No users yet
 			fmt.Println("No accounts configured yet.")
 			fmt.Println("\nUse 'gitm account add' to add your first account.")
@@ -244,8 +285,25 @@ var accountListCmd = &cobra.Command{
 		}
 
 		if len(accounts) == 0 {
+			if asJSON {
+				fmt.Println("[]")
+				return nil
+			}
 			fmt.Println("No accounts configured yet.")
 			fmt.Println("\nUse 'gitm account add' to add your first account.")
+			return nil
+		}
+
+		if asJSON {
+			resp := make([]models.AccountResponse, 0, len(accounts))
+			for i := range accounts {
+				resp = append(resp, accounts[i].ToResponse())
+			}
+			raw, mErr := json.MarshalIndent(resp, "", "  ")
+			if mErr != nil {
+				return mErr
+			}
+			fmt.Println(string(raw))
 			return nil
 		}
 
@@ -334,9 +392,10 @@ var accountUpdateCmd = &cobra.Command{
 		email, _ := cmd.Flags().GetString("email")
 		username, _ := cmd.Flags().GetString("username")
 		provider, _ := cmd.Flags().GetString("provider")
+		accountType, _ := cmd.Flags().GetString("type")
 
 		// Interactive mode when no flags
-		if name == "" && email == "" && username == "" && provider == "" {
+		if name == "" && email == "" && username == "" && provider == "" && accountType == "" {
 			fmt.Printf("\n  Update account: %s <%s>\n", account.Name, account.Email)
 			if n, e := InputString("Profile name (Enter to keep current)", account.Name, false); e == nil {
 				name = n
@@ -388,6 +447,13 @@ var accountUpdateCmd = &cobra.Command{
 		}
 		if provider != "" {
 			account.Provider = provider
+		}
+		if accountType != "" {
+			resolvedType, typeErr := resolveAccountCategory(accountType, name, "")
+			if typeErr != nil {
+				return typeErr
+			}
+			account.AccountType = resolvedType
 		}
 
 		account.UpdatedAt = time.Now()
@@ -534,10 +600,12 @@ func init() {
 	accountAddCmd.Flags().StringP("email", "e", "", "Git email address")
 	accountAddCmd.Flags().StringP("username", "u", "", "Git username")
 	accountAddCmd.Flags().StringP("provider", "p", "github", "Git provider (github, gitlab, bitbucket)")
+	accountAddCmd.Flags().String("type", "", "Account category (personal, work, shared; auto-inferred from name if omitted)")
 	accountAddCmd.Flags().StringP("ssh-key", "k", "", "SSH key name")
 	accountAddCmd.Flags().BoolP("default", "d", false, "Set as default account")
 	accountAddCmd.Flags().StringP("gpg-key", "g", "", "GPG key ID for commit signing")
 	accountAddCmd.Flags().String("token", "", "Personal Access Token to store in encrypted credential vault")
+	accountListCmd.Flags().Bool("json", false, "Output configured accounts as JSON")
 	accountCredentialSetCmd.Flags().String("token", "", "Personal Access Token (omit for masked prompt)")
 
 	// Account update flags
@@ -545,6 +613,7 @@ func init() {
 	accountUpdateCmd.Flags().StringP("email", "e", "", "New Git email address")
 	accountUpdateCmd.Flags().StringP("username", "u", "", "New Git username")
 	accountUpdateCmd.Flags().StringP("provider", "p", "", "New Git provider")
+	accountUpdateCmd.Flags().String("type", "", "New account category (personal, work, shared)")
 
 	// Account delete flags
 	accountDeleteCmd.Flags().BoolP("force", "f", false, "Force deletion without confirmation")

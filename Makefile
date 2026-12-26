@@ -1,7 +1,7 @@
 .PHONY: all build cli server interceptor clean test install dev doctor scan \
        build-all frontend-build wails-build wails-dev docker release e2e
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "3.0.1")
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "3.0.2")
 LDFLAGS := -s -w -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$(VERSION) -X main.version=$(VERSION) -X main.appVersion=$(VERSION)
 
 # ─── Core Builds ───────────────────────────────────────────────

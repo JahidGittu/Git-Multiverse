@@ -2,6 +2,17 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.2] - 2026-12-26
+
+### Fixed & Improved
+- **Read-Only Workspace Lookup Fix (`afa066e`):** Running `gitm workspace list`, `sync-policy get personal`, `insights personal`, `health personal`, or `clean personal` on a freshly configured database no longer fails with `attempt to write a readonly database (8)` (`PRAGMA query_only` virtual `Personal` workspace fallback while remaining strictly zero-write).
+- **Project Discovery & Account Categories (Desktop + CLI):**
+  - `App.ScanRepositories("")` now merges explicitly opened (`--workbench`), pinned, and workspace-bound repositories alongside watched folders so initialized/opened projects appear immediately in **Overview** and **Projects** (`tracked locally`).
+  - Added `--type` (`personal`, `work`, `shared`) + `--json` output to `gitm account list` and smart category inference to `gitm account add`, along with explicit `--type` updates on `gitm account update`.
+  - Normalized provider branding (`GitHub`, `GitLab`, `Bitbucket`) in Accounts, surfaced the resolved `gitm` binary path in **Settings & Health**, fixed `CommandPalette` background `inert` locking (`ESC` / outside isolation), and corrected `"approved repositories"` pluralization in **Devices & Sync**.
+- **Clearer CLI Status & Prompts:** `gitm init` no longer prints `Push Auth: Ready` before an account has a token or SSH key (`Credential helper isolated`), and `gitm shelf export -p` clearly suggests `--passphrase <secret>` or `GITM_SHELF_PASSPHRASE` when invoked non-interactively.
+- **Install & Platform Notes:** Added honest Windows SmartScreen, macOS Gatekeeper, and Linux WebKitGTK notes to [README.md](README.md).
+
 ## [3.0.1] - 2026-12-26
 
 ### Fixed & Improved

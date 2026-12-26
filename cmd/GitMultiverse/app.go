@@ -513,6 +513,7 @@ type SystemInfo struct {
 	GoVersion    string `json:"goVersion"`
 	GitVersion   string `json:"gitVersion"`
 	AppVersion   string `json:"appVersion"`
+	CLIPath      string `json:"cliPath"`
 	InstallPath  string `json:"installPath"`
 	ConfigPath   string `json:"configPath"`
 	DatabasePath string `json:"databasePath"`
@@ -1663,11 +1664,43 @@ func (a *App) CloneRepository(url, targetPath, accountName string) (string, erro
 	return fmt.Sprintf("Successfully cloned %s", url), nil
 }
 
+func (a *App) collectTrackedSingleRepoRoots() []string {
+	var tracked []string
+	addTracked := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		safe, err := services.ValidateSafeDirectoryPath(p)
+		if err != nil {
+			return
+		}
+		if pkgGit.IsValidGitWorktree(safe) {
+			tracked = append(tracked, safe)
+		}
+	}
+	addTracked(a.InitialRepo)
+	st := LoadWorkbenchUIState()
+	for _, p := range st.PinnedRepos {
+		addTracked(p)
+	}
+	if a.db != nil {
+		var bindings []models.WorkspaceRepoBinding
+		if err := a.db.Where("repo_canonical_path <> ''").Find(&bindings).Error; err == nil {
+			for _, b := range bindings {
+				addTracked(b.RepoCanonicalPath)
+			}
+		}
+	}
+	return tracked
+}
+
 func (a *App) ScanRepositories(rootPath string) ([]services.RepoScanResult, error) {
 	var list []services.RepoScanResult
 	var err error
 	if strings.TrimSpace(rootPath) == "" {
 		roots := a.GetScanRoots()
+		roots = append(roots, a.collectTrackedSingleRepoRoots()...)
 		if len(roots) == 0 {
 			return []services.RepoScanResult{}, nil
 		}
@@ -1982,6 +2015,17 @@ func (a *App) GetCloneHistory() ([]CloneEntry, error) {
 
 // --- System Info ---
 
+func resolveInstalledCLIPath() string {
+	binName := "gitm"
+	if runtime.GOOS == "windows" {
+		binName = "gitm.exe"
+	}
+	if found, err := exec.LookPath(binName); err == nil && strings.TrimSpace(found) != "" {
+		return filepath.Clean(found)
+	}
+	return filepath.Join(platformDefaultInstallDir(), "bin", binName)
+}
+
 func (a *App) GetSystemInfo() (*SystemInfo, error) {
 	gitVer := resolveCachedGitVersion()
 	home, _ := os.UserHomeDir()
@@ -1991,6 +2035,7 @@ func (a *App) GetSystemInfo() (*SystemInfo, error) {
 		GoVersion:    runtime.Version(),
 		GitVersion:   gitVer,
 		AppVersion:   appVersion,
+		CLIPath:      resolveInstalledCLIPath(),
 		InstallPath:  platformDefaultInstallDir(),
 		ConfigPath:   filepath.Join(home, ".config", "gitmultiverse"),
 		DatabasePath: a.cfg.Database.DSN,

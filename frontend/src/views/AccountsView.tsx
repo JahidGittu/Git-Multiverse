@@ -91,6 +91,17 @@ const TOKEN_PLACEHOLDERS: Record<string, string> = {
   gitea: 'Personal Access Token from Gitea',
 };
 
+function formatProviderLabel(provider?: string): string {
+  const p = (provider || '').trim().toLowerCase();
+  if (p === 'github') return 'GitHub';
+  if (p === 'gitlab') return 'GitLab';
+  if (p === 'bitbucket') return 'Bitbucket';
+  if (p === 'gitea') return 'Gitea';
+  if (p === 'generic') return 'Custom Git';
+  if (!p) return 'Git';
+  return p.charAt(0).toUpperCase() + p.slice(1);
+}
+
 export default function AccountsView({
   accounts = [],
   sshKeys = [],
@@ -639,7 +650,7 @@ export default function AccountsView({
                       {acc.username} · {acc.email}
                     </div>
                     <div className="text-[11px] text-app-dim">
-                      {acc.provider} · {linkedKey ? `SSH: ${linkedKey.name}` : 'HTTPS token authentication'}
+                      {formatProviderLabel(acc.provider)} · {linkedKey ? `SSH: ${linkedKey.name}` : 'HTTPS token authentication'}
                     </div>
                   </div>
                 </div>
@@ -1072,7 +1083,7 @@ export default function AccountsView({
                                       <Star className="w-3 h-3 text-app-warn fill-current" aria-label="Default account" />
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-app-muted capitalize">{acc.provider}</div>
+                                  <div className="text-[11px] text-app-muted">{formatProviderLabel(acc.provider)}</div>
                                 </div>
                               </button>
                             </td>
@@ -1866,7 +1877,9 @@ export default function AccountsView({
                         </div>
                         <div>
                           <div className="text-[10px] uppercase text-app-dim">Category &amp; Platform</div>
-                          <div className="font-semibold text-app-text capitalize">{form.account_type} · {form.provider}</div>
+                          <div className="font-semibold text-app-text">
+                            <span className="capitalize">{form.account_type}</span> · {formatProviderLabel(form.provider)}
+                          </div>
                         </div>
                         <div>
                           <div className="text-[10px] uppercase text-app-dim">Commit Author</div>

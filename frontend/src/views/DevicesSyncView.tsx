@@ -474,7 +474,7 @@ export default function DevicesSyncView({
                     {syncEnabled ? `Active via ${syncCfg.policy}` : 'Sync is paused on this device'}
                   </div>
                   <div className="text-app-muted">
-                    {approvedRepos.length} approved repository{approvedRepos.length === 1 ? '' : 's'}
+                    {approvedRepos.length} {approvedRepos.length === 1 ? 'approved repository' : 'approved repositories'}
                   </div>
                 </div>
                 <button
