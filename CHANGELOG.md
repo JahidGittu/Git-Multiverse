@@ -2,6 +2,17 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.4] - 2026-12-26
+
+### Fixed & Improved
+- **Accounts & Rules Fresh-Device Crash Fix (`github_scopes.go`, `github_import.go`, `credential_store.go`, `AccountsView.tsx`, `WorkspacesPanel.tsx`):**
+  - Fixed a view crash (`Cannot read properties of null (reading 'length')`) triggered in **Accounts & Rules** on fresh/second devices when a GitHub PAT or credential record returned empty/null `effectiveScopes` or `cachedScopes` JSON slices. Initialized empty Go slices non-nil across `ParseGitHubScopes`, `SensitiveScopesIn`, `AccountPermissionStatus`, and `TokenPermissionRefreshResult`, and added defensive UI fallbacks across `AccountsView.tsx` and `WorkspacesPanel.tsx`.
+  - Added noreply email fallback for private GitHub/GitLab emails during token import, a clear `gh`-missing message when importing tokens without GitHub CLI installed, required field validation in `CreateAccount`, and aligned `Profile Name / Alias *` validation/labels in the Guided 4-Step Setup modal.
+- **Enterprise Opt-In Crash & Bug Telemetry (`internal/services/telemetry.go`, `internal/cmd/telemetry.go`, `internal/handlers/telemetry.go`, `cmd/backend/main.go`, `SystemView.tsx`):**
+  - Added privacy-first, **opt-in (disabled by default)** error and panic telemetry for CLI (`gitm telemetry status|enable|disable|sample|queue|send|clear`) and Desktop (`ErrorBoundary` + `window.onerror`/`unhandledrejection` + **Settings & Health -> Security & Guards**).
+  - Both client and server strip tokens, PATs, PEM blocks, Authorization headers, URL credentials, emails, and user home directories before spooling locally (`telemetry_queue.json`) or posting to a configured `cmd/backend` collector (`POST /api/v1/telemetry/report` rate-limited with `telemetry_receipts` idempotency + fingerprint aggregation; `GET /api/v1/telemetry/reports`, `GET /api/v1/telemetry/summary`, and `PATCH /api/v1/telemetry/reports/status` JWT-authenticated).
+  - Added SQLite schema v7 (`PRAGMA user_version = 7`) creating `telemetry_events` and `telemetry_receipts` idempotently.
+
 ## [3.0.3] - 2026-12-26
 
 ### Fixed & Improved

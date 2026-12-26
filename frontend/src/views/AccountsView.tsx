@@ -536,8 +536,18 @@ export default function AccountsView({
 
   const saveManualAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing && addMode === 'manual' && wizardStep < 4) {
-      return;
+    if (!editing && addMode === 'manual') {
+      if (wizardStep < 4) return;
+      if (!form.name.trim()) {
+        toast('Enter an Account Profile Name first', 'warning');
+        setWizardStep(1);
+        return;
+      }
+      if (!form.username.trim() || !form.email.trim() || !form.email.includes('@')) {
+        toast('Enter a valid Username and Commit Email', 'warning');
+        setWizardStep(2);
+        return;
+      }
     }
     setBusyKey('save-acct');
     try {
@@ -930,9 +940,13 @@ export default function AccountsView({
                     <div className="p-3 rounded-[8px] bg-app-input border border-app-border space-y-2">
                       <div className="font-semibold text-app-text">Granted Token Scopes:</div>
                       <div className="flex flex-wrap gap-1.5">
-                        {permStatusMap[acc.id].effectiveScopes.map((sc) => (
-                          <span key={sc} className="pill-accent font-mono">{sc}</span>
-                        ))}
+                        {(permStatusMap[acc.id].effectiveScopes || []).length > 0 ? (
+                          (permStatusMap[acc.id].effectiveScopes || []).map((sc) => (
+                            <span key={sc} className="pill-accent font-mono">{sc}</span>
+                          ))
+                        ) : (
+                          <span className="text-app-muted">Token saved (click Verify Live in Permissions &amp; Scopes to inspect scopes).</span>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1129,10 +1143,10 @@ export default function AccountsView({
                                 ) : (
                                   <StatusPill tone="muted" withIcon={false} label="Not checked" />
                                 )}
-                                {acc.provider === 'github' && permStatusMap[acc.id] && permStatusMap[acc.id].effectiveScopes.length > 0 && (
+                                {acc.provider === 'github' && (permStatusMap[acc.id]?.effectiveScopes || []).length > 0 && (
                                   <span className="text-[10px] font-mono text-app-dim">
-                                    Scopes: {permStatusMap[acc.id].effectiveScopes.slice(0, 3).join(', ')}
-                                    {permStatusMap[acc.id].effectiveScopes.length > 3 ? '…' : ''}
+                                    Scopes: {(permStatusMap[acc.id]?.effectiveScopes || []).slice(0, 3).join(', ')}
+                                    {(permStatusMap[acc.id]?.effectiveScopes || []).length > 3 ? '…' : ''}
                                   </span>
                                 )}
                               </div>
@@ -1689,7 +1703,23 @@ export default function AccountsView({
                         <button
                           key={st}
                           type="button"
-                          onClick={() => setWizardStep(st)}
+                          onClick={() => {
+                            if (st <= wizardStep) {
+                              setWizardStep(st);
+                              return;
+                            }
+                            if (st >= 2 && !form.name.trim()) {
+                              toast('Enter an Account Profile Name first', 'warning');
+                              setWizardStep(1);
+                              return;
+                            }
+                            if (st >= 3 && (!form.username.trim() || !form.email.trim())) {
+                              toast('Enter Username and Commit Email first', 'warning');
+                              setWizardStep(2);
+                              return;
+                            }
+                            setWizardStep(st);
+                          }}
                           className="w-full flex items-start gap-2.5 text-left"
                         >
                           <span
@@ -1751,20 +1781,24 @@ export default function AccountsView({
                       ))}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                         <div>
-                          <label className="field-label">Display Name *</label>
+                          <label htmlFor="acct-profile-name-input" className="field-label">Profile Name / Alias *</label>
                           <input
+                            id="acct-profile-name-input"
+                            name="accountProfileName"
                             value={form.name}
                             onChange={(e) => setForm({ ...form, name: e.target.value })}
-                            placeholder="e.g. Personal GitHub"
+                            placeholder="e.g. personal-gh"
                             className="input"
                           />
                         </div>
                         <div>
-                          <label className="field-label">Optional Note</label>
+                          <label htmlFor="acct-note-input" className="field-label">Optional Note</label>
                           <input
+                            id="acct-note-input"
+                            name="accountNote"
                             value={wizardNote}
                             onChange={(e) => setWizardNote(e.target.value)}
-                            placeholder="e.g. Main open-source profile"
+                            placeholder="e.g. Open-source profile"
                             className="input"
                           />
                         </div>
@@ -1928,7 +1962,7 @@ export default function AccountsView({
                           onClick={(e) => {
                             e.preventDefault();
                             if (wizardStep === 1 && !form.name.trim()) {
-                              toast('Enter a Display Name first', 'warning');
+                              toast('Enter an Account Profile Name first', 'warning');
                               return;
                             }
                             if (wizardStep === 2 && (!form.email.trim() || !form.username.trim())) {
@@ -2011,23 +2045,19 @@ export default function AccountsView({
                 {advancedOAuthOpen && (
                   <div className="p-3 rounded-md bg-app-input border border-app-border space-y-2.5 text-xs">
                     <div className="text-app-muted">
-                      Requires your own GitHub OAuth App Client ID (<code className="font-mono">Ov23li...</code>). Most developers prefer pasting a Personal Access Token above.
+                      Uses GitMultiverse&apos;s built-in public OAuth App or your own custom GitHub OAuth Client ID (<code className="font-mono">Ov23li...</code>).
                     </div>
                     <div className="flex gap-2">
                       <input
                         value={clientID}
                         onChange={(e) => setClientID(e.target.value)}
-                        placeholder="Ov23li..."
+                        placeholder="Optional custom OAuth Client ID (Ov23li...)"
                         className="input font-mono flex-1"
                       />
                       <button
                         type="button"
                         disabled={busyKey === 'oauth-start'}
                         onClick={async () => {
-                          if (!clientID.trim()) {
-                            toast('Enter your GitHub OAuth App Client ID', 'warning');
-                            return;
-                          }
                           setBusyKey('oauth-start');
                           try {
                             const res = await startGitHubDeviceFlow(clientID.trim());
@@ -2452,10 +2482,10 @@ export default function AccountsView({
                   </div>
                 )}
 
-                {st?.effectiveScopes?.length ? (
+                {(st?.effectiveScopes || []).length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-app-border/70">
                     <span className="text-[11px] font-medium text-app-dim mr-0.5">Active grants:</span>
-                    {st.effectiveScopes.map((s) => (
+                    {(st?.effectiveScopes || []).map((s) => (
                       <span key={s} className="pill-muted font-mono">
                         {s}
                       </span>
@@ -2823,9 +2853,9 @@ export default function AccountsView({
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="space-y-0.5 min-w-0">
                     <div className="font-semibold">{permLastResult.message}</div>
-                    {permLastResult.grantedScopes?.length ? (
+                    {(permLastResult.grantedScopes || []).length > 0 ? (
                       <div className="font-mono text-[11px] break-all">
-                        Granted: {permLastResult.grantedScopes.join(', ')}
+                        Granted: {(permLastResult.grantedScopes || []).join(', ')}
                       </div>
                     ) : null}
                   </div>

@@ -259,4 +259,10 @@ func TestInspectAndApplyRefreshedGitHubTokenAt_EnforcesIdentityAndDelta(t *testi
 	if hits.Load() != beforeHits || len(postOffline.SensitiveGranted) != 1 || postOffline.SensitiveGranted[0] != "delete_repo" {
 		t.Fatalf("expected updated offline cache with zero extra HTTP hits, got hitsDelta=%d status=%+v", hits.Load()-beforeHits, postOffline)
 	}
+
+	// Empty scopes MUST return non-nil []string{} so JSON serialization produces [] never null
+	emptyScopes := ParseGitHubScopes("")
+	if emptyScopes == nil || len(emptyScopes) != 0 {
+		t.Fatalf("expected non-nil empty slice from ParseGitHubScopes(\"\"), got %#v", emptyScopes)
+	}
 }

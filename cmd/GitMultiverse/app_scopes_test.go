@@ -49,10 +49,25 @@ func TestAppTokenScopeCatalogAndPermissionRPCs(t *testing.T) {
 		t.Fatalf("StoreAccountCredential: %v", err)
 	}
 
-	// Offline RPC status check returns stored token without hitting network
+	// Offline RPC status check returns stored token without hitting network and serializes non-nil slices
 	st, err := app.GetAccountPermissionStatus(acc.ID.String(), false)
 	if err != nil || !st.HasToken || st.LiveChecked {
 		t.Fatalf("unexpected offline GetAccountPermissionStatus: %+v err=%v", st, err)
+	}
+	rawJSON, mErr := json.Marshal(st)
+	if mErr != nil {
+		t.Fatalf("marshal AccountPermissionStatus: %v", mErr)
+	}
+	if strings.Contains(string(rawJSON), `"effectiveScopes":null`) || strings.Contains(string(rawJSON), `"cachedScopes":null`) {
+		t.Fatalf("AccountPermissionStatus MUST NOT marshal empty scopes as JSON null (causes UI crash): %s", string(rawJSON))
+	}
+
+	// CreateAccount validates required profile fields cleanly
+	if _, cErr := app.CreateAccount(models.CreateAccountInput{Name: " ", Email: "valid@example.com"}); cErr == nil {
+		t.Fatal("expected blank account name to fail validation")
+	}
+	if _, cErr := app.CreateAccount(models.CreateAccountInput{Name: "badmail", Email: "not-an-email"}); cErr == nil {
+		t.Fatal("expected invalid email to fail validation")
 	}
 
 	// Verify RefreshAccountPermissionsWithPAT fails cleanly on bad empty PAT

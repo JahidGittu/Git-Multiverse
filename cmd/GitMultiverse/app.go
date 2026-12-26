@@ -983,6 +983,23 @@ func (a *App) CreateAccount(input models.CreateAccountInput) (*models.AccountRes
 	if err != nil {
 		return nil, err
 	}
+	input.Name = strings.TrimSpace(input.Name)
+	input.DisplayName = strings.TrimSpace(input.DisplayName)
+	input.Email = strings.TrimSpace(input.Email)
+	input.Username = strings.TrimSpace(input.Username)
+	if input.Name == "" {
+		return nil, fmt.Errorf("account name is required")
+	}
+	if input.Email == "" || !strings.Contains(input.Email, "@") || strings.ContainsAny(input.Email, " \t\r\n") {
+		return nil, fmt.Errorf("a valid commit email address is required")
+	}
+	if input.Username == "" {
+		if at := strings.IndexByte(input.Email, '@'); at > 0 {
+			input.Username = input.Email[:at]
+		} else {
+			input.Username = input.Name
+		}
+	}
 	displayName := input.DisplayName
 	if displayName == "" {
 		displayName = input.Name
@@ -3700,6 +3717,57 @@ func (a *App) ClearSessionLockPasscode(currentPasscode string) error {
 	}
 	delete(user.Settings, "appLockHash")
 	return repository.NewUserRepository(a.db).Update(a.safeCtx(), user)
+}
+
+// --- Enterprise Opt-In Redacted Crash & Error Telemetry ---
+
+func (a *App) GetTelemetrySettings() services.TelemetrySettingsView {
+	return services.GetTelemetrySettingsView()
+}
+
+func (a *App) SaveTelemetrySettings(input services.TelemetryConfig) (services.TelemetrySettingsView, error) {
+	if _, err := services.SaveTelemetryConfig(input); err != nil {
+		return services.GetTelemetrySettingsView(), err
+	}
+	return services.GetTelemetrySettingsView(), nil
+}
+
+func (a *App) ListQueuedTelemetryEvents() []services.TelemetryPayloadEvent {
+	return services.ListTelemetryQueue()
+}
+
+func (a *App) ListRecentTelemetryErrors() []services.TelemetryPayloadEvent {
+	return services.ListRecentInMemoryErrors()
+}
+
+func (a *App) GetSampleTelemetryPayload() services.TelemetryPayloadEvent {
+	return services.BuildSampleTelemetryEvent(appVersion)
+}
+
+func (a *App) ClearTelemetryQueue() error {
+	return services.ClearTelemetryQueue()
+}
+
+func (a *App) SendTelemetryQueueNow() (*services.TelemetryFlushResult, error) {
+	ctx, cancel := context.WithTimeout(a.safeCtx(), 6*time.Second)
+	defer cancel()
+	return services.FlushTelemetryQueue(ctx)
+}
+
+func (a *App) ReportDesktopError(surface, component, code, message, stack string, forceQueue bool) *services.TelemetryPayloadEvent {
+	if forceQueue {
+		ev := services.RecordTelemetryEvent(surface, "error", component, code, message, stack, appVersion, nil, true)
+		if services.LoadTelemetryConfig().Endpoint != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				_, _ = services.FlushTelemetryQueue(ctx)
+			}()
+		}
+		return ev
+	}
+	services.CaptureDesktopErrorAsync(surface, component, code, message, stack, appVersion)
+	return nil
 }
 
 // --- Helpers ---

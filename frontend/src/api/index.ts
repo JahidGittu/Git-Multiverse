@@ -91,6 +91,10 @@ import type {
   RuleSimulationReport,
   RepoRemoteInfo,
   CommitGraphNode,
+  TelemetrySettingsView,
+  TelemetryConfigInput,
+  TelemetryPayloadEvent,
+  TelemetryFlushResult,
 } from './types';
 
 declare global {
@@ -981,7 +985,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.3',
+        appVersion: '3.0.4',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1106,9 +1110,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.3 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.4 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.3',
+        appVersion: '3.0.4',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1119,8 +1123,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '3.0.3',
-        latestVersion: '3.0.3',
+        currentVersion: '3.0.4',
+        latestVersion: '3.0.4',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1128,11 +1132,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '3.0.3',
-        newVersion: '3.0.3',
+        oldVersion: '3.0.4',
+        newVersion: '3.0.4',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (3.0.3).',
+        message: 'Already on latest version (3.0.4).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1217,6 +1221,62 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return false as T;
     case 'VerifySessionLockPasscode':
       return true as T;
+    case 'GetTelemetrySettings':
+      return {
+        enabled: false,
+        endpoint: '',
+        hasApiKey: false,
+        installId: 'preview-install',
+        environment: 'production',
+        captureCli: true,
+        captureDesktop: true,
+        capturePanics: true,
+        queuedCount: 0,
+        recentCount: 0,
+        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, and home folder paths are scrubbed before spooling or sending.',
+      } satisfies TelemetrySettingsView as T;
+    case 'SaveTelemetrySettings':
+      return {
+        enabled: Boolean((args[0] as TelemetryConfigInput | undefined)?.enabled),
+        endpoint: String((args[0] as TelemetryConfigInput | undefined)?.endpoint || ''),
+        hasApiKey: Boolean((args[0] as TelemetryConfigInput | undefined)?.apiKey),
+        installId: 'preview-install',
+        environment: String((args[0] as TelemetryConfigInput | undefined)?.environment || 'production'),
+        captureCli: Boolean((args[0] as TelemetryConfigInput | undefined)?.captureCli ?? true),
+        captureDesktop: Boolean((args[0] as TelemetryConfigInput | undefined)?.captureDesktop ?? true),
+        capturePanics: Boolean((args[0] as TelemetryConfigInput | undefined)?.capturePanics ?? true),
+        queuedCount: 0,
+        recentCount: 0,
+        privacyNotice: 'Strictly opt-in. Tokens, .env secrets, emails, usernames, and home folder paths are scrubbed before spooling or sending.',
+      } satisfies TelemetrySettingsView as T;
+    case 'ListQueuedTelemetryEvents':
+    case 'ListRecentTelemetryErrors':
+      return [] as T;
+    case 'ClearTelemetryQueue':
+    case 'ReportDesktopError':
+      return undefined as T;
+    case 'GetSampleTelemetryPayload':
+      return {
+        event_id: 'sample-event-uuid',
+        install_id: 'preview-install',
+        app_version: '3.0.4',
+        os: 'windows',
+        arch: 'amd64',
+        surface: 'desktop',
+        severity: 'error',
+        command_or_view: 'accounts/profiles',
+        error_code: 'UI_NULL_REF',
+        fingerprint: 'samplefp01234567',
+        message: 'Sample redacted bug payload (tokens like [REDACTED] and emails like [REDACTED_EMAIL] are always stripped)',
+        occurred_at: new Date().toISOString(),
+      } satisfies TelemetryPayloadEvent as T;
+    case 'SendTelemetryQueueNow':
+      return {
+        sentCount: 0,
+        remainingCount: 0,
+        endpoint: '',
+        message: 'Telemetry preview mode: 0 event(s) queued.',
+      } satisfies TelemetryFlushResult as T;
     case 'GetConflictFileDetail':
       return {
         filePath: String(args[1] || 'src/App.tsx'),
@@ -2638,3 +2698,23 @@ export const verifySessionLockPasscode = (passcode: string) =>
   callGo<boolean>('VerifySessionLockPasscode', passcode);
 export const clearSessionLockPasscode = (currentPasscode: string) =>
   callGo<void>('ClearSessionLockPasscode', currentPasscode);
+
+export const getTelemetrySettings = () => callGo<TelemetrySettingsView>('GetTelemetrySettings');
+export const saveTelemetrySettings = (input: TelemetryConfigInput) =>
+  callGo<TelemetrySettingsView>('SaveTelemetrySettings', input);
+export const listQueuedTelemetryEvents = () =>
+  asList(callGo<TelemetryPayloadEvent[]>('ListQueuedTelemetryEvents'));
+export const listRecentTelemetryErrors = () =>
+  asList(callGo<TelemetryPayloadEvent[]>('ListRecentTelemetryErrors'));
+export const getSampleTelemetryPayload = () =>
+  callGo<TelemetryPayloadEvent>('GetSampleTelemetryPayload');
+export const clearTelemetryQueue = () => callGo<void>('ClearTelemetryQueue');
+export const sendTelemetryQueueNow = () => callGo<TelemetryFlushResult>('SendTelemetryQueueNow');
+export const reportDesktopError = (
+  surface: string,
+  component: string,
+  code: string,
+  message: string,
+  stack = '',
+  forceQueue = false,
+) => callGo<TelemetryPayloadEvent | null>('ReportDesktopError', surface, component, code, message, stack, forceQueue);

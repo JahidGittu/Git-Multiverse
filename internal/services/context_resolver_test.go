@@ -456,25 +456,32 @@ func TestConfigSQLiteV6MigrationIdempotent(t *testing.T) {
 		},
 	}
 
-	// Initialize fresh DB -> should reach user_version 6 and create v3+v4+v5+v6 tables.
+	// Initialize fresh DB -> should reach user_version 7 and create v3..v7 tables.
 	db1, err := config.InitializeDB(cfg)
 	if err != nil {
 		t.Fatalf("InitializeDB #1: %v", err)
 	}
+	t.Cleanup(func() {
+		if sqlDB, cErr := db1.DB(); cErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	var uv int
 	if err := db1.Raw("PRAGMA user_version").Scan(&uv).Error; err != nil {
 		t.Fatalf("PRAGMA user_version: %v", err)
 	}
-	if uv != 6 {
-		t.Fatalf("expected SQLite user_version=6, got %d", uv)
+	if uv != 7 {
+		t.Fatalf("expected SQLite user_version=7, got %d", uv)
 	}
 
-	// Simulate an older v5 DB by dropping v6 tables and downgrading user_version to 5.
-	v6Tables := []string{
+	// Simulate an older v5 DB by dropping v6/v7 tables and downgrading user_version to 5.
+	newerTables := []string{
+		"telemetry_receipts",
+		"telemetry_events",
 		"sync_transfer_sessions",
 		"workspace_sync_routes",
 	}
-	for _, tbl := range v6Tables {
+	for _, tbl := range newerTables {
 		if err := db1.Exec("DROP TABLE IF EXISTS " + tbl).Error; err != nil {
 			t.Fatalf("drop %s: %v", tbl, err)
 		}
@@ -486,32 +493,32 @@ func TestConfigSQLiteV6MigrationIdempotent(t *testing.T) {
 		_ = sqlDB.Close()
 	}
 
-	// Re-open -> InitializeDB must upgrade v5 -> v6 idempotently and restore all sync governance tables.
+	// Re-open -> InitializeDB must upgrade v5 -> v7 idempotently and restore all sync & telemetry tables.
 	db2, err := config.InitializeDB(cfg)
 	if err != nil {
 		t.Fatalf("InitializeDB #2 upgrade: %v", err)
 	}
-	defer func() {
-		if sqlDB, err := db2.DB(); err == nil {
+	t.Cleanup(func() {
+		if sqlDB, cErr := db2.DB(); cErr == nil {
 			_ = sqlDB.Close()
 		}
-	}()
+	})
 	if err := db2.Raw("PRAGMA user_version").Scan(&uv).Error; err != nil {
 		t.Fatalf("PRAGMA user_version after upgrade: %v", err)
 	}
-	if uv != 6 {
-		t.Fatalf("expected upgraded SQLite user_version=6, got %d", uv)
+	if uv != 7 {
+		t.Fatalf("expected upgraded SQLite user_version=7, got %d", uv)
 	}
 	expectedTables := append([]string{
 		"workspaces", "workspace_memberships", "workspace_repo_bindings",
 		"signed_manifest_versions", "workspace_signer_keys", "role_bindings",
 		"project_grants", "workspace_projects", "workspace_team_members", "workspace_teams",
 		"enrolled_vault_devices", "workspace_vaults", "vault_access_requests", "vault_access_leases",
-	}, v6Tables...)
+	}, newerTables...)
 	for _, tbl := range expectedTables {
 		var name string
 		if err := db2.Raw("SELECT name FROM sqlite_master WHERE type='table' AND name = ?", tbl).Scan(&name).Error; err != nil || name != tbl {
-			t.Fatalf("expected table %s to exist after v6 migration, got name=%q err=%v", tbl, name, err)
+			t.Fatalf("expected table %s to exist after v7 migration, got name=%q err=%v", tbl, name, err)
 		}
 	}
 }

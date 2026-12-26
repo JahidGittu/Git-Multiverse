@@ -106,3 +106,62 @@ type SystemMetric struct {
 func (SystemMetric) TableName() string {
 	return "system_metrics"
 }
+
+// TelemetryEvent represents a privacy-scrubbed, aggregated crash or operational bug report
+// collected from opted-in CLI, Desktop, or Installer surfaces.
+type TelemetryEvent struct {
+	ID            uuid.UUID `json:"id" gorm:"type:uuid;primaryKey"`
+	EventID       string    `json:"event_id" gorm:"uniqueIndex;size:64;not null"`
+	InstallID     string    `json:"install_id" gorm:"size:64;index"`
+	AppVersion    string    `json:"app_version" gorm:"size:32;index"`
+	OS            string    `json:"os" gorm:"size:32;index"`
+	Arch          string    `json:"arch" gorm:"size:32"`
+	Surface       string    `json:"surface" gorm:"size:32;index"`  // cli | desktop | installer | backend
+	Severity      string    `json:"severity" gorm:"size:16;index"` // error | panic | warning
+	CommandOrView string    `json:"command_or_view" gorm:"size:128;index"`
+	ErrorCode     string    `json:"error_code" gorm:"size:64;index"`
+	Fingerprint   string    `json:"fingerprint" gorm:"size:64;index"`
+	Message       string    `json:"message" gorm:"size:1024;not null"`
+	StackTrace    string    `json:"stack_trace,omitempty" gorm:"type:text"`
+	ContextJSON   MapJSON   `json:"context,omitempty" gorm:"type:jsonb"`
+	Occurrences   int64     `json:"occurrences" gorm:"default:1"`
+	Status        string    `json:"status" gorm:"size:24;default:open;index"` // open | acknowledged | resolved
+	FirstSeenAt   time.Time `json:"first_seen_at" gorm:"index"`
+	LastSeenAt    time.Time `json:"last_seen_at" gorm:"index"`
+	CreatedAt     time.Time `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt     time.Time `json:"updated_at" gorm:"autoUpdateTime"`
+}
+
+func (te *TelemetryEvent) BeforeCreate(_ *gorm.DB) error {
+	if te.ID == uuid.Nil {
+		te.ID = uuid.New()
+	}
+	now := time.Now().UTC()
+	if te.FirstSeenAt.IsZero() {
+		te.FirstSeenAt = now
+	}
+	if te.LastSeenAt.IsZero() {
+		te.LastSeenAt = now
+	}
+	if te.Occurrences <= 0 {
+		te.Occurrences = 1
+	}
+	if te.Status == "" {
+		te.Status = "open"
+	}
+	return nil
+}
+
+func (TelemetryEvent) TableName() string {
+	return "telemetry_events"
+}
+
+// TelemetryReceipt records seen client event IDs for atomic at-most-once aggregation.
+type TelemetryReceipt struct {
+	EventID   string    `json:"event_id" gorm:"primaryKey;size:64"`
+	CreatedAt time.Time `json:"created_at" gorm:"autoCreateTime;index"`
+}
+
+func (TelemetryReceipt) TableName() string {
+	return "telemetry_receipts"
+}

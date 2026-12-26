@@ -1316,3 +1316,56 @@ export interface CommitGraphNode {
   date: string;
   isPushed: boolean;
 }
+
+export interface TelemetrySettingsView {
+  enabled: boolean;
+  endpoint: string;
+  hasApiKey: boolean;
+  apiKeyMasked?: string;
+  installId: string;
+  environment: string;
+  captureCli: boolean;
+  captureDesktop: boolean;
+  capturePanics: boolean;
+  queuedCount: number;
+  recentCount: number;
+  lastUploadAt?: string;
+  lastUploadError?: string;
+  privacyNotice: string;
+}
+
+export interface TelemetryConfigInput {
+  enabled: boolean;
+  endpoint: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  installId?: string;
+  environment: string;
+  captureCli: boolean;
+  captureDesktop: boolean;
+  capturePanics: boolean;
+}
+
+export interface TelemetryPayloadEvent {
+  event_id: string;
+  install_id: string;
+  app_version: string;
+  os: string;
+  arch: string;
+  surface: string;
+  severity: string;
+  command_or_view: string;
+  error_code: string;
+  fingerprint: string;
+  message: string;
+  stack_trace?: string;
+  context?: Record<string, string>;
+  occurred_at: string;
+}
+
+export interface TelemetryFlushResult {
+  sentCount: number;
+  remainingCount: number;
+  endpoint: string;
+  message: string;
+}

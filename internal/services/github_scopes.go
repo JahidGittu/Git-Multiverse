@@ -217,7 +217,7 @@ func sortScopesCanonical(scopes []string) []string {
 // and orders known catalog scopes deterministically before alphabetical custom scopes.
 func ParseGitHubScopes(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return []string{}
 	}
 	fields := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
@@ -250,7 +250,7 @@ func ValidateGitHubScopes(scopes []string) ([]string, error) {
 
 // SensitiveScopesIn returns any high-impact/destructive scopes present in the slice.
 func SensitiveScopesIn(scopes []string) []string {
-	var out []string
+	out := []string{}
 	for _, s := range ParseGitHubScopes(strings.Join(scopes, ",")) {
 		if sensitiveScopeSet[s] {
 			out = append(out, s)
@@ -544,13 +544,17 @@ func InspectAccountPermissionStatusAt(db *gorm.DB, ctx context.Context, apiBase 
 	}
 
 	out := &AccountPermissionStatus{
-		AccountID:     acc.ID.String(),
-		AccountName:   acc.Name,
-		Username:      acc.Username,
-		Provider:      acc.Provider,
-		TokenKind:     "none",
-		UsernameMatch: true,
-		Message:       "No token stored for this account",
+		AccountID:        acc.ID.String(),
+		AccountName:      acc.Name,
+		Username:         acc.Username,
+		Provider:         acc.Provider,
+		TokenKind:        "none",
+		CachedScopes:     []string{},
+		EffectiveScopes:  []string{},
+		MissingCore:      []string{},
+		SensitiveGranted: []string{},
+		UsernameMatch:    true,
+		Message:          "No token stored for this account",
 	}
 
 	var cred models.AccountCredential
@@ -619,7 +623,13 @@ func InspectAccountPermissionStatusAt(db *gorm.DB, ctx context.Context, apiBase 
 		out.MissingCore = missingCoreScopesFor(rep.Scopes)
 		out.SensitiveGranted = SensitiveScopesIn(rep.Scopes)
 	} else if !rep.FineGrained && rep.Valid {
-		out.EffectiveScopes = nil
+		out.EffectiveScopes = []string{}
+	}
+	if out.CachedScopes == nil {
+		out.CachedScopes = []string{}
+	}
+	if out.EffectiveScopes == nil {
+		out.EffectiveScopes = []string{}
 	}
 
 	if rep.Valid && acc.Username != "" && rep.AuthenticatedAs != "" {
@@ -730,6 +740,25 @@ func ApplyRefreshedGitHubTokenAt(
 		msg += fmt.Sprintf(" · Added: %s", strings.Join(added, ", "))
 	}
 
+	if beforeScopes == nil {
+		beforeScopes = []string{}
+	}
+	if cleanReq == nil {
+		cleanReq = []string{}
+	}
+	granted := rep.Scopes
+	if granted == nil {
+		granted = []string{}
+	}
+	if added == nil {
+		added = []string{}
+	}
+	if missing == nil {
+		missing = []string{}
+	}
+	if sensitive == nil {
+		sensitive = []string{}
+	}
 	return &TokenPermissionRefreshResult{
 		AccountID:        acc.ID.String(),
 		AccountName:      acc.Name,
@@ -738,7 +767,7 @@ func ApplyRefreshedGitHubTokenAt(
 		TokenKind:        rep.TokenKind,
 		BeforeScopes:     beforeScopes,
 		RequestedScopes:  cleanReq,
-		GrantedScopes:    rep.Scopes,
+		GrantedScopes:    granted,
 		AddedScopes:      added,
 		MissingScopes:    missing,
 		SensitiveGranted: sensitive,

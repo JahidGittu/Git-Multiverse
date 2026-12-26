@@ -1,4 +1,4 @@
-# GitMultiverse: Desktop Workbench & CLI Parity (`v3.0.3`)
+# GitMultiverse: Desktop Workbench & CLI Parity (`v3.0.4`)
 
 Both interfaces talk to the same SQLite database (`~/.config/gitmultiverse/gitmultiverse.db`), OS keystore master key, and profile files under your home directory. An account you connect in `gitm` appears immediately in the Desktop Workbench, and vice versa.
 
@@ -27,6 +27,7 @@ Both interfaces talk to the same SQLite database (`~/.config/gitmultiverse/gitmu
 | **Local Workspaces, Roles, Signed Manifests & Vault v3** | `gitm workspace ...` | **Accounts & Rules -> Workspaces** | Simple & Advanced 5-tab governance cockpit |
 | **403 Diagnostics, Health Check & `GMV4` Backup/Restore** | `gitm rescue`, `doctor`, `backup`, `restore` | **Diagnose Modal**, **Settings & Health** | Argon2id encrypted backup with optional SSH keys |
 | **Git Credential Helper & AI Agent Hooks** | `gitm credential`, `gitm agent init/signal` | Invokes `?authpicker=1` prompt when needed | `agent signal` stays read-only across empty DBs |
+| **Opt-In Redacted Crash & Bug Reporting** | `gitm telemetry status/enable/sample/send` | **Settings & Health -> Security & Guards** | Disabled by default; scrubs tokens, emails & home paths |
 
 ---
 

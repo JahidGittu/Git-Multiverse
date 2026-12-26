@@ -1,35 +1,45 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, RotateCcw, Send } from 'lucide-react';
 import { humanizeError } from '../utils/errorMessages';
+import { reportDesktopError } from '../api';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
   resetKey?: string;
+  viewName?: string;
   onResetHome?: () => void;
 }
 
 interface ErrorBoundaryState {
   error: Error | null;
+  queuedNotice: string;
 }
 
 export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { error: null };
+    this.state = { error: null, queuedNotice: '' };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error };
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
+    return { error, queuedNotice: '' };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    const comp = this.props.viewName || this.props.resetKey || 'view';
+    const stack = (info?.componentStack || error?.stack || '').slice(0, 3500);
+    void reportDesktopError('desktop', comp, 'UI_RENDER_ERROR', error?.message || String(error), stack, false).catch(() => {});
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps) {
     if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ error: null });
+      this.setState({ error: null, queuedNotice: '' });
     }
   }
 
   render() {
     if (this.state.error) {
+      const comp = this.props.viewName || this.props.resetKey || 'view';
       return (
         <div className="h-full w-full flex items-center justify-center p-8 bg-app-bg">
           <div className="surface max-w-lg w-full p-6 space-y-4 border-app-warn/40">
@@ -47,10 +57,43 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
               {humanizeError(this.state.error.message)}
             </pre>
 
-            <div className="flex items-center gap-2 justify-end">
+            {this.state.queuedNotice && (
+              <div className="p-2.5 rounded bg-app-ok/10 border border-app-ok/30 text-xs text-app-ok flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>{this.state.queuedNotice}</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 justify-end flex-wrap">
               <button
                 type="button"
-                onClick={() => this.setState({ error: null })}
+                onClick={async () => {
+                  try {
+                    const ev = await reportDesktopError(
+                      'desktop',
+                      comp,
+                      'UI_RENDER_ERROR',
+                      this.state.error?.message || 'Render error',
+                      this.state.error?.stack || '',
+                      true,
+                    );
+                    this.setState({
+                      queuedNotice: ev
+                        ? `Redacted crash report queued cleanly (ID ${ev.fingerprint}). Check Settings -> Security & Privacy.`
+                        : 'Redacted crash report queued cleanly.',
+                    });
+                  } catch {
+                    this.setState({ queuedNotice: 'Saved crash details in local diagnostics queue.' });
+                  }
+                }}
+                className="btn-secondary"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Queue Redacted Report
+              </button>
+              <button
+                type="button"
+                onClick={() => this.setState({ error: null, queuedNotice: '' })}
                 className="btn-secondary"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -60,7 +103,7 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
                 <button
                   type="button"
                   onClick={() => {
-                    this.setState({ error: null });
+                    this.setState({ error: null, queuedNotice: '' });
                     this.props.onResetHome?.();
                   }}
                   className="btn-primary"

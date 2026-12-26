@@ -276,6 +276,8 @@ func InitializeDB(cfg *Config) (*gorm.DB, error) {
 			&models.AuditLog{},
 			&models.CloneHistory{},
 			&models.SystemMetric{},
+			&models.TelemetryEvent{},
+			&models.TelemetryReceipt{},
 			&models.Workspace{},
 			&models.WorkspaceMembership{},
 			&models.WorkspaceRepoBinding{},
@@ -525,7 +527,7 @@ CREATE INDEX IF NOT EXISTS idx_clone_history_user ON clone_history(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_guest ON users(is_guest) WHERE is_guest = 1;
 	`
 	var userVersion int
-	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 6 {
+	if err := db.Raw("PRAGMA user_version").Scan(&userVersion).Error; err == nil && userVersion >= 7 {
 		return nil
 	}
 
@@ -908,6 +910,47 @@ CREATE INDEX IF NOT EXISTS idx_sync_tx_snap ON sync_transfer_sessions(snapshot_i
 		}
 		if err := db.Exec("PRAGMA user_version = 6").Error; err != nil {
 			return fmt.Errorf("set user_version=6: %w", err)
+		}
+	}
+
+	if userVersion < 7 {
+		v7SQL := `
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    id TEXT PRIMARY KEY,
+    event_id TEXT UNIQUE NOT NULL,
+    install_id TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    os TEXT NOT NULL DEFAULT '',
+    arch TEXT NOT NULL DEFAULT '',
+    surface TEXT NOT NULL DEFAULT 'cli',
+    severity TEXT NOT NULL DEFAULT 'error',
+    command_or_view TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL,
+    stack_trace TEXT DEFAULT '',
+    context_json TEXT DEFAULT '{}',
+    occurrences INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'open',
+    first_seen_at DATETIME NOT NULL,
+    last_seen_at DATETIME NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_fp ON telemetry_events(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_telemetry_surface ON telemetry_events(surface);
+CREATE INDEX IF NOT EXISTS idx_telemetry_status ON telemetry_events(status);
+CREATE INDEX IF NOT EXISTS idx_telemetry_last_seen ON telemetry_events(last_seen_at);
+CREATE TABLE IF NOT EXISTS telemetry_receipts (
+    event_id TEXT PRIMARY KEY,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+		`
+		if err := db.Exec(v7SQL).Error; err != nil {
+			return fmt.Errorf("migrate v7 telemetry_events table: %w", err)
+		}
+		if err := db.Exec("PRAGMA user_version = 7").Error; err != nil {
+			return fmt.Errorf("set user_version=7: %w", err)
 		}
 	}
 	return nil

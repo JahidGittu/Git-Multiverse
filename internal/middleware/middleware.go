@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
@@ -275,4 +277,101 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.statusCode = code
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+type rateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+// RateLimitMiddleware limits requests per client IP per fixed window with bounded memory eviction.
+func RateLimitMiddleware(maxRequests int, window time.Duration) Middleware {
+	if maxRequests <= 0 {
+		maxRequests = 60
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
+	var mu sync.Mutex
+	buckets := make(map[string]rateWindow)
+
+	clientKey := func(r *http.Request) string {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if comma := strings.IndexByte(xff, ','); comma > 0 {
+				xff = xff[:comma]
+			}
+			if ip := strings.TrimSpace(xff); ip != "" {
+				return ip
+			}
+		}
+		host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+		if err == nil && host != "" {
+			return host
+		}
+		if r.RemoteAddr != "" {
+			return r.RemoteAddr
+		}
+		return "unknown"
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := clientKey(r)
+			now := time.Now().UTC()
+
+			mu.Lock()
+			if len(buckets) > 2048 {
+				for k, b := range buckets {
+					if now.After(b.resetAt) {
+						delete(buckets, k)
+					}
+				}
+				if len(buckets) > 4096 {
+					buckets = make(map[string]rateWindow)
+				}
+			}
+			wEntry := buckets[key]
+			if now.After(wEntry.resetAt) {
+				wEntry = rateWindow{count: 0, resetAt: now.Add(window)}
+			}
+			wEntry.count++
+			buckets[key] = wEntry
+			remaining := maxRequests - wEntry.count
+			exceeded := wEntry.count > maxRequests
+			mu.Unlock()
+
+			if remaining < 0 {
+				remaining = 0
+			}
+			w.Header().Set("X-RateLimit-Limit", intToASCII(maxRequests))
+			w.Header().Set("X-RateLimit-Remaining", intToASCII(remaining))
+			if exceeded {
+				http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func intToASCII(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
 }

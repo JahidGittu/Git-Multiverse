@@ -60,6 +60,7 @@ import {
   isWailsRuntime,
   launchUninstallerAndQuit,
   listGitHubVaultSnapshots,
+  reportDesktopError,
   runInstallation,
   saveWorkbenchState,
   scanRepositories,
@@ -683,9 +684,28 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
     window.addEventListener('keydown', onKey);
     window.addEventListener('wheel', onWheel, { passive: false });
+    const onGlobalError = (ev: ErrorEvent) => {
+      void reportDesktopError(
+        'desktop',
+        'window/runtime',
+        'UNCAUGHT_ERROR',
+        ev.message || 'Uncaught desktop error',
+        ev.error?.stack || '',
+        false,
+      ).catch(() => {});
+    };
+    const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+      const msg = ev.reason instanceof Error ? ev.reason.message : String(ev.reason || 'Unhandled rejection');
+      const stack = ev.reason instanceof Error ? ev.reason.stack || '' : '';
+      void reportDesktopError('desktop', 'window/promise', 'UNHANDLED_REJECTION', msg, stack, false).catch(() => {});
+    };
+    window.addEventListener('error', onGlobalError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('error', onGlobalError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
     };
   }, [paletteOpen, zoomIn, zoomOut, zoomReset]);
 
@@ -1777,7 +1797,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
           </header>
 
           <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto bg-app-bg">
-            <ErrorBoundary resetKey={page} onResetHome={() => setPage('overview')}>
+            <ErrorBoundary resetKey={page} viewName={`${page}/${page === 'accounts' ? accountsSub : page === 'devices' ? devicesSub : page === 'system' ? systemSub : workspaceSub}`} onResetHome={() => setPage('overview')}>
               {page === 'overview' && (
                 <OverviewView
                   accounts={accounts}

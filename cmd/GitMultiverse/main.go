@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/cmd"
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
+	"github.com/JahidGittu/Git-Multiverse/internal/services"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -31,7 +33,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.3"
+var appVersion = "3.0.4"
 
 var (
 	db  *gorm.DB
@@ -41,6 +43,7 @@ var (
 func main() {
 	defer func() {
 		if r := recover(); r != nil {
+			services.CaptureDesktopErrorAsync("desktop", "main/panic", "RUNTIME_PANIC", fmt.Sprintf("%v", r), string(debug.Stack()), appVersion)
 			platformShowFatalError(fmt.Sprintf("GitMultiverse crashed: %v", r))
 			os.Exit(1)
 		}

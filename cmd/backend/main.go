@@ -75,6 +75,12 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	mux.HandleFunc(apiPrefix+"auth/login", h.Login)
 	mux.HandleFunc(apiPrefix+"auth/guest", h.CreateGuest)
 
+	// Rate-limited public bug/crash telemetry intake (PII/secret scrubbed on ingest)
+	mux.Handle(
+		apiPrefix+"telemetry/report",
+		middleware.RateLimitMiddleware(60, time.Minute)(http.HandlerFunc(h.PostTelemetryReport)),
+	)
+
 	// Protected routes (enforced via AuthMiddlewareWithDB)
 	protectedMux := http.NewServeMux()
 	protectedMux.HandleFunc(apiPrefix+"auth/logout", h.Logout)
@@ -83,6 +89,9 @@ func newServer(cfg *config.Config, db *gorm.DB) *http.Server {
 	protectedMux.HandleFunc(apiPrefix+"ssh-keys", h.SSHKeyHandler)
 	protectedMux.HandleFunc(apiPrefix+"patterns", h.PatternHandler)
 	protectedMux.HandleFunc(apiPrefix+"detect", h.DetectAccount)
+	protectedMux.HandleFunc(apiPrefix+"telemetry/reports", h.ListTelemetryReports)
+	protectedMux.HandleFunc(apiPrefix+"telemetry/summary", h.GetTelemetrySummary)
+	protectedMux.HandleFunc(apiPrefix+"telemetry/reports/status", h.UpdateTelemetryReportStatus)
 
 	mux.Handle(apiPrefix, middleware.AuthMiddlewareWithDB(cfg, db)(protectedMux))
 

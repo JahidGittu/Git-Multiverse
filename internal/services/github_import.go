@@ -18,6 +18,7 @@ import (
 var providerHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type GitHubUser struct {
+	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
@@ -60,6 +61,7 @@ type ImportResult struct {
 // and detection patterns.
 func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token string) (*ImportResult, error) {
 	result := &ImportResult{}
+	token = strings.TrimSpace(token)
 
 	user, headers, err := githubGetWithHeaders[GitHubUser](token, "https://api.github.com/user")
 	if err != nil {
@@ -74,7 +76,7 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 		}
 	}
 
-	primaryEmail := user.Email
+	primaryEmail := strings.TrimSpace(user.Email)
 	for _, e := range emails {
 		if e.Primary && e.Verified {
 			primaryEmail = e.Email
@@ -84,6 +86,13 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 
 	if primaryEmail == "" && len(result.Emails) > 0 {
 		primaryEmail = result.Emails[0]
+	}
+	if primaryEmail == "" && strings.TrimSpace(user.Login) != "" {
+		if user.ID > 0 {
+			primaryEmail = fmt.Sprintf("%d+%s@users.noreply.github.com", user.ID, user.Login)
+		} else {
+			primaryEmail = fmt.Sprintf("%s@users.noreply.github.com", user.Login)
+		}
 	}
 
 	displayName := user.Name
@@ -227,12 +236,17 @@ func ImportFromGitHub(db *gorm.DB, ctx context.Context, userID uuid.UUID, token 
 // GitMultiverse account with the appropriate detection pattern.
 func ImportFromGitLab(db *gorm.DB, ctx context.Context, userID uuid.UUID, token string) (*ImportResult, error) {
 	result := &ImportResult{}
+	token = strings.TrimSpace(token)
 
 	user, err := gitlabGet[GitLabUser](token, "https://gitlab.com/api/v4/user")
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch GitLab profile: %w", err)
 	}
 
+	user.Email = strings.TrimSpace(user.Email)
+	if user.Email == "" && strings.TrimSpace(user.Username) != "" {
+		user.Email = user.Username + "@users.noreply.gitlab.com"
+	}
 	if user.Email != "" {
 		result.Emails = append(result.Emails, user.Email)
 	}

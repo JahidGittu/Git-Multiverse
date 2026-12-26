@@ -31,20 +31,34 @@ import {
   applySelfUpdate,
   checkForUpdates,
   clearSessionLockPasscode,
+  clearTelemetryQueue,
   exportSupportBundle,
   getDashboardStats,
   getInstallProgress,
+  getSampleTelemetryPayload,
   getScanRoots,
   getSessionLockEnabled,
   getSystemInfo,
+  getTelemetrySettings,
   launchUninstallerAndQuit,
+  listQueuedTelemetryEvents,
   openExternalURL,
   runInstallation,
+  saveTelemetrySettings,
   selectDirectory,
+  sendTelemetryQueueNow,
   setScanRoots,
   setSessionLockPasscode,
 } from '../api';
-import type { DashboardStats, InstallProgress, SupportBundleResult, SystemInfo, UpdateCheckResult } from '../api/types';
+import type {
+  DashboardStats,
+  InstallProgress,
+  SupportBundleResult,
+  SystemInfo,
+  TelemetryPayloadEvent,
+  TelemetrySettingsView,
+  UpdateCheckResult,
+} from '../api/types';
 import { useToast } from '../components/Toast';
 
 export type SystemSubTab =
@@ -148,19 +162,32 @@ export default function SystemView({
   const [clearLockPass, setClearLockPass] = useState('');
   const [lockBusy, setLockBusy] = useState(false);
 
+  const [telSettings, setTelSettings] = useState<TelemetrySettingsView | null>(null);
+  const [telEndpoint, setTelEndpoint] = useState('');
+  const [telApiKey, setTelApiKey] = useState('');
+  const [telBusy, setTelBusy] = useState(false);
+  const [telPreviewOpen, setTelPreviewOpen] = useState(false);
+  const [telPreviewEvents, setTelPreviewEvents] = useState<TelemetryPayloadEvent[]>([]);
+  const [telSample, setTelSample] = useState<TelemetryPayloadEvent | null>(null);
+
   const loadInfo = async () => {
     try {
-      const [info, roots, stats, locked] = await Promise.all([
+      const [info, roots, stats, locked, tel] = await Promise.all([
         getSystemInfo().catch(() => null),
         getScanRoots().catch(() => []),
         getDashboardStats().catch(() => null),
         getSessionLockEnabled().catch(() => false),
+        getTelemetrySettings().catch(() => null),
       ]);
       setSysInfo(info);
       setDashStats(stats);
       setScanRootsList(Array.isArray(roots) ? roots : []);
       if (stats) setCliInPath(Boolean(stats.cliAvailable));
       setLockEnabled(Boolean(locked));
+      if (tel) {
+        setTelSettings(tel);
+        setTelEndpoint(tel.endpoint || '');
+      }
     } finally {
       setRootsLoaded(true);
     }
@@ -262,7 +289,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.3'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.4'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -535,7 +562,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.3'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.4'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">
@@ -799,6 +826,195 @@ export default function SystemView({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* Enterprise Opt-In Redacted Crash & Bug Telemetry */}
+          <div className="surface p-5 space-y-4 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-app-text">Enterprise Error &amp; Crash Reporting (Opt-In)</span>
+                  <StatusPill
+                    tone={telSettings?.enabled ? 'ok' : 'muted'}
+                    withIcon={false}
+                    label={telSettings?.enabled ? 'Enabled' : 'Disabled (Local Only)'}
+                  />
+                  <span className="pill-muted font-mono">
+                    {telSettings?.queuedCount || 0} queued
+                  </span>
+                </div>
+                <p className="text-app-muted mt-1">
+                  {telSettings?.privacyNotice || 'Strictly opt-in. Tokens, .env secrets, emails, usernames, and home paths are scrubbed before spooling or sending.'}
+                </p>
+              </div>
+              <label htmlFor="telemetry-opt-in-toggle" className="inline-flex items-center gap-2 cursor-pointer shrink-0 font-semibold text-app-text">
+                <input
+                  id="telemetry-opt-in-toggle"
+                  name="telemetryOptIn"
+                  type="checkbox"
+                  checked={Boolean(telSettings?.enabled)}
+                  disabled={telBusy || !telSettings}
+                  onChange={async (e) => {
+                    if (!telSettings) return;
+                    setTelBusy(true);
+                    try {
+                      const updated = await saveTelemetrySettings({
+                        enabled: e.target.checked,
+                        endpoint: telEndpoint.trim(),
+                        apiKey: telApiKey.trim() || undefined,
+                        environment: telSettings.environment || 'production',
+                        captureCli: telSettings.captureCli,
+                        captureDesktop: telSettings.captureDesktop,
+                        capturePanics: telSettings.capturePanics,
+                      });
+                      setTelSettings(updated);
+                      toast(updated.enabled ? 'Opt-in redacted bug reporting enabled' : 'Telemetry reporting disabled', 'info');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setTelBusy(false);
+                    }
+                  }}
+                />
+                <span>{telSettings?.enabled ? 'Enabled' : 'Enable reporting'}</span>
+              </label>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!telSettings || telBusy) return;
+                setTelBusy(true);
+                try {
+                  const updated = await saveTelemetrySettings({
+                    enabled: telSettings.enabled,
+                    endpoint: telEndpoint.trim(),
+                    apiKey: telApiKey.trim() || undefined,
+                    environment: telSettings.environment || 'production',
+                    captureCli: telSettings.captureCli,
+                    captureDesktop: telSettings.captureDesktop,
+                    capturePanics: telSettings.capturePanics,
+                  });
+                  setTelSettings(updated);
+                  setTelApiKey('');
+                  toast('Saved telemetry collector configuration', 'success');
+                } catch (err) {
+                  toast(String(err), 'error');
+                } finally {
+                  setTelBusy(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            >
+              <div className="sm:col-span-6">
+                <label htmlFor="telemetry-endpoint-input" className="field-label">
+                  Collector Server URL (<code className="font-mono">cmd/backend</code> or custom HTTPS)
+                </label>
+                <input
+                  id="telemetry-endpoint-input"
+                  name="telemetryEndpoint"
+                  value={telEndpoint}
+                  onChange={(e) => setTelEndpoint(e.target.value)}
+                  placeholder="https://telemetry.company.internal (blank = local queue)"
+                  className="input font-mono"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <label htmlFor="telemetry-apikey-input" className="field-label">
+                  Optional Collector API Key
+                </label>
+                <input
+                  id="telemetry-apikey-input"
+                  name="telemetryApiKey"
+                  autoComplete="off"
+                  type="password"
+                  value={telApiKey}
+                  onChange={(e) => setTelApiKey(e.target.value)}
+                  placeholder={telSettings?.hasApiKey ? `Saved (${telSettings.apiKeyMasked || '••••'}) — leave blank to keep` : 'Optional ingest bearer token'}
+                  className="input font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2 flex justify-end">
+                <button type="submit" disabled={telBusy || !telSettings} className="btn-secondary w-full justify-center">
+                  Save URL
+                </button>
+              </div>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-app-border">
+              <div className="text-[11px] text-app-dim font-mono truncate">
+                Install ID: {telSettings?.installId || 'not initialized until enabled'}
+                {telSettings?.lastUploadError ? ` · Last upload issue: ${telSettings.lastUploadError}` : ''}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={telBusy}
+                  onClick={async () => {
+                    const next = !telPreviewOpen;
+                    setTelPreviewOpen(next);
+                    if (next) {
+                      const [q, s] = await Promise.all([
+                        listQueuedTelemetryEvents().catch(() => []),
+                        getSampleTelemetryPayload().catch(() => null),
+                      ]);
+                      setTelPreviewEvents(q);
+                      setTelSample(s);
+                    }
+                  }}
+                  className="btn-ghost py-1"
+                >
+                  {telPreviewOpen ? 'Hide Payload Preview' : 'Preview Redacted Payloads'}
+                </button>
+                {(telSettings?.queuedCount || 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={telBusy}
+                    onClick={async () => {
+                      await clearTelemetryQueue();
+                      setTelPreviewEvents([]);
+                      await loadInfo();
+                      toast('Cleared local telemetry queue', 'info');
+                    }}
+                    className="btn-ghost py-1 text-app-warn"
+                  >
+                    Clear Queue
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={telBusy || !telSettings?.enabled || !telSettings?.endpoint}
+                  onClick={async () => {
+                    setTelBusy(true);
+                    try {
+                      const res = await sendTelemetryQueueNow();
+                      await loadInfo();
+                      if (telPreviewOpen) {
+                        setTelPreviewEvents(await listQueuedTelemetryEvents().catch(() => []));
+                      }
+                      toast(res.message, 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    } finally {
+                      setTelBusy(false);
+                    }
+                  }}
+                  className="btn-primary py-1"
+                >
+                  Send Queued Now
+                </button>
+              </div>
+            </div>
+
+            {telPreviewOpen && (
+              <pre className="p-3 rounded bg-app-input border border-app-border font-mono text-[11px] text-app-muted max-h-52 overflow-y-auto whitespace-pre-wrap select-text">
+                {JSON.stringify(
+                  telPreviewEvents.length > 0 ? { queuedEvents: telPreviewEvents } : { sampleRedactedPayload: telSample },
+                  null,
+                  2,
+                )}
+              </pre>
+            )}
           </div>
         </div>
       )}

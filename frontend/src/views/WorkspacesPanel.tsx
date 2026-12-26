@@ -726,7 +726,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
             {(gov?.roleBindings?.length || 0) > 0 && (
               <div className="space-y-1">
-                {gov?.roleBindings.map((rb) => (
+                {(gov?.roleBindings || []).map((rb) => (
                   <div key={rb.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <StatusPill tone={rb.effect === 'deny' ? 'critical' : 'ok'} withIcon={false} label={rb.effect.toUpperCase()} />
@@ -889,7 +889,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
             {(gov?.signerKeys?.length || 0) > 0 && (
               <div className="space-y-1">
-                {gov?.signerKeys.map((sk) => (
+                {(gov?.signerKeys || []).map((sk) => (
                   <div key={sk.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <code className="font-mono text-app-text">{sk.key_id}</code>
@@ -1018,7 +1018,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
             {(vaultGov?.enrolledDevices?.length || 0) > 0 && (
               <div className="space-y-1">
-                {vaultGov?.enrolledDevices.map((dev) => (
+                {(vaultGov?.enrolledDevices || []).map((dev) => (
                   <div key={dev.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <code className="font-mono text-app-text">{dev.device_id}</code>
@@ -1111,7 +1111,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
               {(vaultGov?.trackedVaults?.length || 0) > 0 && (
                 <div className="space-y-1.5">
-                  {vaultGov?.trackedVaults.map((v) => (
+                  {(vaultGov?.trackedVaults || []).map((v) => (
                     <div key={v.id} className="px-3 py-2 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 min-w-0">
                         <code className="font-mono text-app-text">{v.vault_file_name}</code>
@@ -1204,7 +1204,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
               {(vaultGov?.accessRequests?.filter((r) => r.status === 'pending').length || 0) > 0 && (
                 <div className="space-y-1">
-                  {vaultGov?.accessRequests.filter((r) => r.status === 'pending').map((r) => (
+                  {(vaultGov?.accessRequests || []).filter((r) => r.status === 'pending').map((r) => (
                     <div key={r.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <StatusPill tone="warn" withIcon={false} label="PENDING REQUEST" />
@@ -1233,7 +1233,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
 
               {(vaultGov?.accessLeases?.length || 0) > 0 && (
                 <div className="space-y-1">
-                  {vaultGov?.accessLeases.map((l) => (
+                  {(vaultGov?.accessLeases || []).map((l) => (
                     <div key={l.id} className="px-3 py-1.5 rounded bg-app-input border border-app-border text-xs flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <StatusPill
@@ -1554,7 +1554,7 @@ export default function WorkspacesPanel({ accounts, activeRepoPath = '' }: Works
             {(activitySummary?.recentEvents?.length || 0) > 0 && (
               <div className="space-y-1 pt-2 border-t border-app-border">
                 <div className="text-[11px] font-semibold text-app-muted">Recent Redacted Activity</div>
-                {activitySummary?.recentEvents.slice(0, 6).map((ev) => (
+                {(activitySummary?.recentEvents || []).slice(0, 6).map((ev) => (
                   <div key={ev.id} className="px-2.5 py-1 rounded bg-app-input border border-app-border text-[11px] flex items-center justify-between gap-2">
                     <span className="truncate text-app-text">
                       <code className="font-mono text-app-muted">[{ev.category}]</code> {ev.summary}

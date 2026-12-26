@@ -400,6 +400,9 @@ func ImportGHTokenForHostAndUser(hostname, username string) (string, error) {
 	}
 	out, err := HiddenCmd("gh", args...).Output()
 	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", errors.New("GitHub CLI (gh) is not installed on this device — paste a Personal Access Token (PAT) or use Browser OAuth instead")
+		}
 		msg := err.Error()
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {

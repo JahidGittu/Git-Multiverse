@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	Version   = "3.0.3"
+	Version   = "3.0.4"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )
@@ -193,7 +193,7 @@ func Execute() error {
 }
 
 // ExecuteWithCode executes the root CLI command, prints any error exactly once to stderr
-// (plus usage once on usage errors), and returns the documented exit code (0/1/2/3).
+// (plus usage once on usage errors), records opted-in redacted telemetry safely, and returns the exit code (0/1/2/3).
 func ExecuteWithCode() int {
 	applyGroupCommandValidators(RootCmd)
 	failedCmd, err := RootCmd.ExecuteC()
@@ -205,6 +205,11 @@ func ExecuteWithCode() int {
 	if code == ExitUsage && failedCmd != nil {
 		fmt.Fprintf(os.Stderr, "\n%s", failedCmd.UsageString())
 	}
+	cmdPath := "gitm"
+	if failedCmd != nil && strings.TrimSpace(failedCmd.CommandPath()) != "" {
+		cmdPath = failedCmd.CommandPath()
+	}
+	services.CaptureCLIErrorNonBlocking(cmdPath, code, err.Error(), Version)
 	return code
 }
 
@@ -220,7 +225,7 @@ func init() {
 		credentialCmd, promptCmd, hookCmd, installCmd, uninstallCmd,
 		patternCmd, detectCmd, repoCmd, reportCmd, ruleCmd,
 		backupCmd, restoreCmd, sshKeyCmd, authCmd, fixCmd,
-		whoamiCmd, importCmd, scanCmd, updateCmd, agentCmd,
+		whoamiCmd, importCmd, scanCmd, updateCmd, agentCmd, telemetryCmd,
 	} {
 		if hidden != nil {
 			hidden.Hidden = true
