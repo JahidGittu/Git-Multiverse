@@ -475,3 +475,69 @@ func TestSafePushRepoAndTestRepoAuth_GitLabAndGitHubOrgSSOLiveHTTP(t *testing.T)
 		t.Fatalf("expected error-pat-scope-or-role in issues, got %+v", resFG.Inspection.Issues)
 	}
 }
+
+func TestEncryptedVaultCiphertext_NoFalsePositiveSecretMatch(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	repoDir := filepath.Join(tmpHome, "vault-false-positive")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	initRepoDir := func() {
+		runTestGitCmd(t, repoDir, "init", "-b", "main")
+		runTestGitCmd(t, repoDir, "config", "user.name", "Test User")
+		runTestGitCmd(t, repoDir, "config", "user.email", "test@example.com")
+	}
+	initRepoDir()
+
+	// Construct structurally valid V3 .env.gitm where random base64 ciphertext contains "AIza..." (Firebase pattern)
+	fakeCipherTrigger := "AIzaSyD1234567890ABCDEFGHIJKLMNOPQRSTUV"
+	validVault := strings.Join([]string{
+		"# --- GitMultiverse Encrypted Vault (safe to commit to Git) ---",
+		"# GITM-VAULT-VER=3",
+		"# GITM-META=dGVzdG1ldGE=",
+		"# GITM-RECIPIENTS=age1testrecipient",
+		"# GITM-DEK-AGE=" + fakeCipherTrigger + "YWJj",
+		"# GITM-MAC=dGVzdG1hYw==",
+		"API_SECRET=enc:v3:" + fakeCipherTrigger + "ZGVm",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(repoDir, ".env.gitm"), []byte(validVault), 0644); err != nil {
+		t.Fatalf("write .env.gitm: %v", err)
+	}
+	if err := exec.Command("git", "-C", repoDir, "add", ".env.gitm").Run(); err != nil {
+		t.Fatalf("git add .env.gitm: %v", err)
+	}
+
+	preCommitRep, err := InspectRepoPreCommitSafety(repoDir)
+	if err != nil {
+		t.Fatalf("InspectRepoPreCommitSafety: %v", err)
+	}
+	if len(preCommitRep.EnvFiles) > 0 || len(preCommitRep.SecretFindings) > 0 {
+		t.Fatalf("expected valid encrypted .env.gitm ciphertext to pass cleanly without false positive, got EnvFiles=%+v SecretFindings=%+v", preCommitRep.EnvFiles, preCommitRep.SecretFindings)
+	}
+
+	// Same check on historical commit patch scan (InspectRepoPrePushSafety)
+	if out, cErr := exec.Command("git", "-C", repoDir, "commit", "-m", "add valid encrypted vault").CombinedOutput(); cErr != nil {
+		t.Fatalf("git commit: %v\n%s", cErr, string(out))
+	}
+	prePushRep, err := InspectRepoPrePushSafety(repoDir)
+	if err != nil {
+		t.Fatalf("InspectRepoPrePushSafety: %v", err)
+	}
+	if len(prePushRep.EnvFiles) > 0 || len(prePushRep.SecretFindings) > 0 {
+		t.Fatalf("expected valid encrypted .env.gitm commit history to pass without false positive, got EnvFiles=%+v SecretFindings=%+v", prePushRep.EnvFiles, prePushRep.SecretFindings)
+	}
+
+	// Tampered plaintext AIza... secret in .env.gitm MUST STILL BE CAUGHT AND BLOCKED!
+	tamperedVault := validVault + "PLAINTEXT_KEY=" + fakeCipherTrigger + "\n"
+	if err := os.WriteFile(filepath.Join(repoDir, ".env.gitm"), []byte(tamperedVault), 0644); err != nil {
+		t.Fatalf("write tampered .env.gitm: %v", err)
+	}
+	_ = exec.Command("git", "-C", repoDir, "add", ".env.gitm").Run()
+	badRep, err := InspectRepoPreCommitSafety(repoDir)
+	if err != nil {
+		t.Fatalf("InspectRepoPreCommitSafety(tampered): %v", err)
+	}
+	if len(badRep.EnvFiles) == 0 || len(badRep.SecretFindings) == 0 {
+		t.Fatalf("expected plaintext secret injected into .env.gitm to be caught in BOTH EnvFiles & SecretFindings, got %+v", badRep)
+	}
+}

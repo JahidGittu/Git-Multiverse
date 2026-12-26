@@ -2,6 +2,14 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.7] - 2026-12-27
+
+### Fixed & Improved
+- **Friction-Free Setup Agreement Flow (`SetupWizardView.tsx`):**
+  - Removed the forced scroll-to-bottom lock on Setup Step 1 so the MIT License, Local-First Privacy Policy, and optional crash/bug telemetry consent checkboxes are immediately interactive as soon as the wizard opens.
+- **Zero False-Positive Secret Blocks on Encrypted `.env.gitm` Ciphertext (`push_safety.go`):**
+  - Fixed an edge case where random base64 characters inside encrypted `.env.gitm` headers/ciphertexts (`# GITM-DEK-AGE=`, `enc:v3:`) could accidentally match secret patterns (e.g., `AIza...`) during pre-commit or pre-push diff scanning while still blocking plaintext leaks inside tampered vaults.
+
 ## [3.0.6] - 2026-12-27
 
 ### Fixed & Improved

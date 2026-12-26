@@ -219,6 +219,115 @@ func ClearStaleIndexLock(repoPath string) (string, error) {
 	return lockPath, nil
 }
 
+func isEncryptedVaultPath(relPath string) bool {
+	if !isSensitiveEnvOrKeyPath(relPath) {
+		return false
+	}
+	low := strings.ToLower(filepath.Base(strings.TrimSpace(relPath)))
+	return strings.HasSuffix(low, ".gitm") || strings.HasSuffix(low, ".sealed")
+}
+
+func isBase64ArmorBodyLine(trimmed string) bool {
+	if len(trimmed) == 0 || len(trimmed) > 76 || strings.ContainsAny(trimmed, " \t=:") {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isB64 := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '='
+		if !isB64 {
+			return false
+		}
+	}
+	return true
+}
+
+func isEncryptedVaultCiphertextLine(repoDir, relPath, line string, preferStaged bool, inAgeArmor bool, verifiedCache map[string]bool) bool {
+	if !isEncryptedVaultPath(relPath) {
+		return false
+	}
+	if preferStaged && repoDir != "" {
+		verified, seen := verifiedCache[relPath]
+		if !seen {
+			verified = !isSensitiveRepoPath(repoDir, relPath, true)
+			verifiedCache[relPath] = verified
+		}
+		if !verified {
+			return false
+		}
+	}
+
+	t := strings.TrimSpace(line)
+	if strings.HasPrefix(t, envVaultDEKPrefix) ||
+		strings.HasPrefix(t, envVaultMACPrefix) ||
+		strings.HasPrefix(t, envVaultMetaPrefix) ||
+		strings.HasPrefix(t, envVaultRecipSpecPref) {
+		return true
+	}
+	if eqIdx := strings.IndexByte(t, '='); eqIdx > 0 {
+		val := strings.Trim(strings.TrimSpace(t[eqIdx+1:]), `"`)
+		if strings.HasPrefix(val, envEncValueV3Prefix) ||
+			strings.HasPrefix(val, envEncValueV2Prefix) ||
+			strings.HasPrefix(val, envEncValuePrefix) {
+			return true
+		}
+	}
+	return inAgeArmor && isBase64ArmorBodyLine(t)
+}
+
+func scanPatchDiffForSecrets(diffText, repoDir string, preferStaged bool) []SecretMatch {
+	var findings []SecretMatch
+	verifiedCache := make(map[string]bool)
+	curFile := ""
+	lineNum := 0
+	inAgeArmor := false
+
+	for _, line := range strings.Split(strings.ReplaceAll(diffText, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "+++ b/") {
+			curFile = strings.TrimPrefix(line, "+++ b/")
+			inAgeArmor = false
+			continue
+		}
+		if strings.HasPrefix(line, "@@ ") {
+			if idx := strings.Index(line, "+"); idx >= 0 {
+				numPart := strings.SplitN(line[idx+1:], " ", 2)[0]
+				numPart = strings.SplitN(numPart, ",", 2)[0]
+				if n, pErr := strconv.Atoi(numPart); pErr == nil {
+					lineNum = n - 1
+				}
+			}
+			inAgeArmor = false
+			continue
+		}
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			lineNum++
+			added := line[1:]
+			trimmed := strings.TrimSpace(added)
+			if trimmed == "-----BEGIN AGE ENCRYPTED FILE-----" {
+				inAgeArmor = true
+				continue
+			}
+			if trimmed == "-----END AGE ENCRYPTED FILE-----" {
+				inAgeArmor = false
+				continue
+			}
+			if isEncryptedVaultCiphertextLine(repoDir, curFile, added, preferStaged, inAgeArmor, verifiedCache) {
+				continue
+			}
+			for _, rule := range secretScanRules {
+				if m := rule.re.FindString(added); m != "" {
+					findings = append(findings, SecretMatch{
+						File:     curFile,
+						LineNum:  lineNum,
+						RuleName: rule.name,
+						Snippet:  MaskPAT(m),
+					})
+				}
+			}
+		}
+	}
+	return findings
+}
+
 // InspectRepoPreCommitSafety scans staged changes for .env/private keys, >95MB blobs, and hardcoded secrets.
 func InspectRepoPreCommitSafety(repoPath string) (*RepoSafetyReport, error) {
 	if strings.TrimSpace(repoPath) == "" {
@@ -246,38 +355,7 @@ func InspectRepoPreCommitSafety(repoPath string) (*RepoSafetyReport, error) {
 
 	diffOut, dErr := pkgGit.SafeReadOnly(absPath, "diff", "--cached", "-U0", "--no-color").Output()
 	if dErr == nil {
-		curFile := ""
-		lineNum := 0
-		for _, line := range strings.Split(strings.ReplaceAll(string(diffOut), "\r\n", "\n"), "\n") {
-			if strings.HasPrefix(line, "+++ b/") {
-				curFile = strings.TrimPrefix(line, "+++ b/")
-				continue
-			}
-			if strings.HasPrefix(line, "@@ ") {
-				if idx := strings.Index(line, "+"); idx >= 0 {
-					numPart := strings.SplitN(line[idx+1:], " ", 2)[0]
-					numPart = strings.SplitN(numPart, ",", 2)[0]
-					if n, pErr := strconv.Atoi(numPart); pErr == nil {
-						lineNum = n - 1
-					}
-				}
-				continue
-			}
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				lineNum++
-				added := line[1:]
-				for _, rule := range secretScanRules {
-					if m := rule.re.FindString(added); m != "" {
-						rep.SecretFindings = append(rep.SecretFindings, SecretMatch{
-							File:     curFile,
-							LineNum:  lineNum,
-							RuleName: rule.name,
-							Snippet:  MaskPAT(m),
-						})
-					}
-				}
-			}
-		}
+		rep.SecretFindings = append(rep.SecretFindings, scanPatchDiffForSecrets(string(diffOut), absPath, true)...)
 	}
 
 	return rep, nil
@@ -393,38 +471,7 @@ func InspectRepoPrePushSafety(repoPath string) (*RepoSafetyReport, error) {
 	// Scan unpushed commit patch diffs for hardcoded secrets (catching secrets added even if later deleted).
 	patchArgs := append([]string{"log", "-p", "-U0", "--no-color"}, revSpec...)
 	if diffOut, dErr := pkgGit.SafeReadOnly(absPath, patchArgs...).Output(); dErr == nil {
-		curFile := ""
-		lineNum := 0
-		for _, line := range strings.Split(strings.ReplaceAll(string(diffOut), "\r\n", "\n"), "\n") {
-			if strings.HasPrefix(line, "+++ b/") {
-				curFile = strings.TrimPrefix(line, "+++ b/")
-				continue
-			}
-			if strings.HasPrefix(line, "@@ ") {
-				if idx := strings.Index(line, "+"); idx >= 0 {
-					numPart := strings.SplitN(line[idx+1:], " ", 2)[0]
-					numPart = strings.SplitN(numPart, ",", 2)[0]
-					if n, pErr := strconv.Atoi(numPart); pErr == nil {
-						lineNum = n - 1
-					}
-				}
-				continue
-			}
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				lineNum++
-				added := line[1:]
-				for _, rule := range secretScanRules {
-					if m := rule.re.FindString(added); m != "" {
-						rep.SecretFindings = append(rep.SecretFindings, SecretMatch{
-							File:     curFile,
-							LineNum:  lineNum,
-							RuleName: rule.name,
-							Snippet:  MaskPAT(m),
-						})
-					}
-				}
-			}
-		}
+		rep.SecretFindings = append(rep.SecretFindings, scanPatchDiffForSecrets(string(diffOut), absPath, false)...)
 	}
 
 	// Detect lightweight/annotated tags pointing at HEAD not yet pushed to origin

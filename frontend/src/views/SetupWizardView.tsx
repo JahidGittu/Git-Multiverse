@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -96,8 +95,6 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const wails = isWailsRuntime();
 
   const [step, setStep] = useState<WizardStep>(1);
-  const [hasScrolledToBottom, setHasScrolledToBottom] = useState(false);
-  const [scrollPercent, setScrollPercent] = useState(0);
   const [licenseAccepted, setLicenseAccepted] = useState(false);
 
   const [accounts, setAccounts] = useState<SetupAccountSelection[]>([]);
@@ -130,7 +127,6 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   const hasScannedRef = useRef(false);
   const pollTimerRef = useRef<number | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
-  const termsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -138,39 +134,6 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
       pollTimerRef.current = null;
     }
   };
-
-  const evaluateTermsScroll = useCallback(() => {
-    const el = termsScrollRef.current;
-    if (!el) return;
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    if (maxScroll <= 6) {
-      setScrollPercent(100);
-      setHasScrolledToBottom(true);
-      return;
-    }
-    const pct = Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100)));
-    setScrollPercent((prev) => Math.max(prev, pct));
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 10) {
-      setScrollPercent(100);
-      setHasScrolledToBottom(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (step !== 1) return;
-    const el = termsScrollRef.current;
-    if (!el) return;
-    const raf = window.requestAnimationFrame(() => evaluateTermsScroll());
-    const ro =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => evaluateTermsScroll())
-        : null;
-    ro?.observe(el);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      ro?.disconnect();
-    };
-  }, [step, evaluateTermsScroll]);
 
   const scanIdentities = async () => {
     setScanning(true);
@@ -360,7 +323,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
   };
 
   const handleNext = () => {
-    if (step === 1 && hasScrolledToBottom && licenseAccepted) {
+    if (step === 1 && licenseAccepted) {
       setStep(2);
       return;
     }
@@ -414,11 +377,9 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
   const footerHint =
     step === 1
-      ? !hasScrolledToBottom
-        ? 'Scroll to the bottom of the agreement above to unlock Agree & Continue.'
-        : !licenseAccepted
-        ? 'Check the agreement box to enable installation.'
-        : 'Terms reviewed. Click Agree & Continue to scan Git accounts.'
+      ? !licenseAccepted
+        ? 'Accept the MIT License & Privacy Policy to continue.'
+        : 'Ready to configure install folder & Git accounts.'
       : step === 2
       ? `${selectedCount} ${selectedCount === 1 ? 'account' : 'accounts'} selected · Telemetry ${
           enableTelemetryOptIn ? 'opt-in enabled' : 'off'
@@ -477,7 +438,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                 <div className="text-[13px] font-bold tracking-tight text-white leading-tight truncate">
                   GitMultiverse
                 </div>
-                <div className="text-[10px] text-slate-400 font-medium">Version 3.0.6</div>
+                <div className="text-[10px] text-slate-400 font-medium">Version 3.0.7</div>
               </div>
             </div>
 
@@ -531,7 +492,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
 
         {/* Right Content Canvas */}
         <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#F5F7FA] overflow-hidden">
-          {/* STEP 1: MODERN PLAY-STORE-STYLE SCROLL-TO-UNLOCK LICENSE & POLICY */}
+          {/* STEP 1: MODERN LICENSE, PRIVACY & TELEMETRY POLICY */}
           {step === 1 && (
             <div className="flex-1 min-h-0 flex flex-col px-5 py-4 gap-3 overflow-hidden">
               <div className="shrink-0">
@@ -542,11 +503,11 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                   Review License &amp; Diagnostics Terms
                 </h1>
                 <p className="text-[12px] text-[#475569] mt-0.5">
-                  Please read to the bottom of the agreement below before accepting.
+                  Review the software license and choose whether to share anonymous error reports.
                 </p>
               </div>
 
-              {/* Play-Store-Style Scrollable Agreement Card */}
+              {/* Clean Scrollable Agreement Card */}
               <div className="flex-1 min-h-0 flex flex-col bg-white rounded-xl border border-[#DCE3EC] shadow-xs overflow-hidden">
                 <div className="px-3.5 py-2 bg-[#F8FAFC] border-b border-[#E6EAF0] flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-semibold text-[#1E293B]">
@@ -555,32 +516,13 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                       MIT Open-Source License, Privacy &amp; Diagnostics Policy
                     </span>
                   </div>
-                  <span
-                    data-testid="setup-scroll-status"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border shrink-0 transition-colors ${
-                      hasScrolledToBottom
-                        ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                        : 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]'
-                    }`}
-                  >
-                    {hasScrolledToBottom ? (
-                      <>
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>Reviewed · Ready to agree</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowDown className="w-3 h-3" />
-                        <span>Scroll to bottom ({scrollPercent}%)</span>
-                      </>
-                    )}
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE] shrink-0">
+                    <span>Local-first · MIT</span>
                   </span>
                 </div>
 
                 <div
-                  ref={termsScrollRef}
                   data-testid="setup-terms-scrollbox"
-                  onScroll={evaluateTermsScroll}
                   className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3.5 text-[11.5px] leading-[1.6] text-[#334155] select-text"
                 >
                   <div>
@@ -657,67 +599,49 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                     &mdash; End of GitMultiverse License &amp; Policy Agreement &mdash;
                   </div>
                 </div>
-
-                {/* Live Scroll Progress Bar */}
-                <div className="h-[3px] w-full bg-[#E2E8F0] shrink-0">
-                  <div
-                    className={`h-full transition-all duration-150 ${
-                      hasScrolledToBottom ? 'bg-[#10B981]' : 'bg-[#526FF0]'
-                    }`}
-                    style={{ width: `${Math.max(4, scrollPercent)}%` }}
-                  />
-                </div>
               </div>
 
               {/* License Acceptance + Optional Bug Reporting Opt-In */}
               <div className="shrink-0 space-y-2">
                 <label
                   htmlFor="setup-accept-terms"
-                  className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2 transition-all ${
-                    !hasScrolledToBottom
-                      ? 'bg-[#F1F5F9] border-[#DCE3EC] opacity-65 cursor-not-allowed'
-                      : licenseAccepted
-                      ? 'bg-[#EEF2FF]/60 border-[#526FF0] cursor-pointer'
-                      : 'bg-white border-[#CBD5E1] hover:border-[#526FF0] cursor-pointer'
+                  className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2 transition-all cursor-pointer ${
+                    licenseAccepted
+                      ? 'bg-[#EEF2FF]/60 border-[#526FF0]'
+                      : 'bg-white border-[#CBD5E1] hover:border-[#526FF0]'
                   }`}
                 >
                   <input
                     id="setup-accept-terms"
                     type="checkbox"
-                    disabled={!hasScrolledToBottom}
                     checked={licenseAccepted}
                     onChange={(e) => setLicenseAccepted(e.target.checked)}
-                    className="w-4 h-4 mt-0.5 accent-[#526FF0] cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    className="w-4 h-4 mt-0.5 accent-[#526FF0] cursor-pointer shrink-0"
                   />
                   <div className="min-w-0">
                     <div className="text-[12px] font-semibold text-[#0F172A]">
-                      I have read and agree to the MIT License and Privacy Policy
+                      I accept the MIT License and Local-First Privacy Policy
                     </div>
                     <div className="text-[10.5px] text-[#64748B]">
-                      {hasScrolledToBottom
-                        ? 'Terms reviewed. Check above to unlock Agree & Continue.'
-                        : 'Scroll to the bottom of the agreement box above to enable acceptance.'}
+                      Free open-source software — you can uninstall anytime.
                     </div>
                   </div>
                 </label>
 
                 <label
                   htmlFor="setup-telemetry-optin-step1"
-                  className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2 transition-all ${
-                    !hasScrolledToBottom
-                      ? 'bg-[#F8FAFC] border-[#E2E8F0] opacity-65 cursor-not-allowed'
-                      : enableTelemetryOptIn
-                      ? 'bg-[#ECFDF5]/60 border-[#10B981] cursor-pointer'
-                      : 'bg-white border-[#DCE3EC] hover:border-[#94A3B8] cursor-pointer'
+                  className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2 transition-all cursor-pointer ${
+                    enableTelemetryOptIn
+                      ? 'bg-[#ECFDF5]/60 border-[#10B981]'
+                      : 'bg-white border-[#DCE3EC] hover:border-[#94A3B8]'
                   }`}
                 >
                   <input
                     id="setup-telemetry-optin-step1"
                     type="checkbox"
-                    disabled={!hasScrolledToBottom}
                     checked={enableTelemetryOptIn}
                     onChange={(e) => setEnableTelemetryOptIn(e.target.checked)}
-                    className="w-4 h-4 mt-0.5 accent-[#526FF0] cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    className="w-4 h-4 mt-0.5 accent-[#526FF0] cursor-pointer shrink-0"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -1156,7 +1080,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
             <button
               type="button"
               data-testid="setup-agree-next-btn"
-              disabled={!hasScrolledToBottom || !licenseAccepted}
+              disabled={!licenseAccepted}
               onClick={handleNext}
               className={btnPrimary}
             >
