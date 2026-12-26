@@ -1096,7 +1096,9 @@ export default function WorkspaceView({
                 <div className="text-app-muted break-words font-mono text-[11px]">{shipAlert.message}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                {shipAlert.blockedBy === 'auth-403' && (
+                {(shipAlert.blockedBy === 'auth-403' ||
+                  shipAlert.blockedBy === 'protected-branch' ||
+                  shipAlert.blockedBy === 'push-error') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1105,7 +1107,7 @@ export default function WorkspaceView({
                     }}
                     className="btn-primary py-1"
                   >
-                    Fix 403 / Auth
+                    {shipAlert.blockedBy === 'protected-branch' ? 'Diagnose Branch Rule' : 'Fix 403 / Auth'}
                   </button>
                 )}
                 {shipAlert.blockedBy === 'identity' && (

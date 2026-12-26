@@ -80,7 +80,7 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## What's Implemented vs. What's Planned (`v3.0.2`)
+## What's Implemented vs. What's Planned (`v3.0.3`)
 
 | Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |
@@ -103,7 +103,7 @@ No local CLI tool can override server rules or defend against a malicious proces
 
 ## Installation
 
-All release binaries are built cleanly via GitHub Actions with verified SHA-256 `checksums.txt`.
+All release binaries are built cleanly via GitHub Actions with verified SHA-256 `checksums.txt`, keyless Sigstore Cosign bundles (`checksums.txt.sigstore.json`), and SLSA build provenance (`gh attestation verify <asset> -R JahidGittu/Git-Multiverse`).
 
 ### Windows
 

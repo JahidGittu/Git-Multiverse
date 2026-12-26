@@ -188,6 +188,10 @@ export default function AccountsView({
 
   useEffect(() => {
     if (!openMenuId) return;
+    let armed = false;
+    const armTimer = window.setTimeout(() => {
+      armed = true;
+    }, 80);
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target?.closest('[data-acct-menu-root="true"]')) {
@@ -197,12 +201,20 @@ export default function AccountsView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenMenuId(null);
     };
-    const onViewportChange = () => setOpenMenuId(null);
+    const onViewportChange = (e?: Event) => {
+      if (!armed) return;
+      const target = (e?.target as HTMLElement | null) ?? null;
+      if (target && typeof target.closest === 'function' && target.closest('[data-acct-menu-root="true"]')) {
+        return;
+      }
+      setOpenMenuId(null);
+    };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
+      window.clearTimeout(armTimer);
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onViewportChange);

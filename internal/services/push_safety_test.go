@@ -2,6 +2,9 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,5 +315,163 @@ func TestToggleSSHSigningAndPort443(t *testing.T) {
 	cfgBytes, err := os.ReadFile(filepath.Join(sshDir, "config"))
 	if err != nil || !strings.Contains(string(cfgBytes), "ssh.github.com") || !strings.Contains(string(cfgBytes), "Port 443") {
 		t.Fatalf("expected ssh.github.com:443 block in ~/.ssh/config, got %q err=%v", string(cfgBytes), err)
+	}
+}
+
+func pktLine(s string) string {
+	return fmt.Sprintf("%04x%s", len(s)+4, s)
+}
+
+func TestSafePushRepoAndTestRepoAuth_GitLabAndGitHubOrgSSOLiveHTTP(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	ctx := context.Background()
+
+	newRepo := func(name, remoteURL string) string {
+		dir := filepath.Join(tmpHome, name)
+		_ = os.MkdirAll(dir, 0755)
+		runTestGitCmd(t, dir, "init", "-b", "main")
+		runTestGitCmd(t, dir, "config", "user.name", "Push Tester")
+		runTestGitCmd(t, dir, "config", "user.email", "tester@example.com")
+		_ = os.WriteFile(filepath.Join(dir, "app.txt"), []byte("hello\n"), 0644)
+		runTestGitCmd(t, dir, "add", "app.txt")
+		runTestGitCmd(t, dir, "commit", "-m", "init")
+		runTestGitCmd(t, dir, "remote", "add", "origin", remoteURL)
+		return dir
+	}
+
+	// 1. GitLab 401 HTTP Basic: Access denied over real Git Smart-HTTP
+	// Test both promptless missing-credential fail-closed (no creds) and rejected token body (Basic header).
+	srvGitLab401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="GitLab"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("HTTP Basic: Access denied. If a password was provided for Git authentication, the password was incorrect or you're required to use a token instead of a password.\n"))
+	}))
+	defer srvGitLab401.Close()
+
+	repoGLMissing := newRepo("gl-missing-creds", srvGitLab401.URL+"/team/service.git")
+	resGLMissing, err := SafePushRepo(db, ctx, userID, repoGLMissing, false)
+	if err != nil {
+		t.Fatalf("SafePushRepo(GLMissing) returned unexpected err: %v", err)
+	}
+	if resGLMissing.Success || resGLMissing.BlockedBy != "auth-403" || len(resGLMissing.Inspection.Issues) == 0 {
+		t.Fatalf("expected BlockedBy=auth-403 with actionable diagnosis when no creds saved, got %+v issues=%+v", resGLMissing.Summary, resGLMissing.Inspection.Issues)
+	}
+
+	credURL := strings.Replace(srvGitLab401.URL, "http://", "http://oauth2:badtoken@", 1)
+	repoGL401 := newRepo("gl-401", credURL+"/team/service.git")
+	resGL401, err := SafePushRepo(db, ctx, userID, repoGL401, false)
+	if err != nil {
+		t.Fatalf("SafePushRepo(GL401) returned unexpected err: %v", err)
+	}
+	if resGL401.Success || resGL401.BlockedBy != "auth-403" {
+		t.Fatalf("expected BlockedBy=auth-403 for GitLab 401, got %+v", resGL401)
+	}
+	hasAuthRejected := false
+	for _, iss := range resGL401.Inspection.Issues {
+		if iss.ID == "error-auth-rejected" && strings.Contains(iss.Explanation, "GitLab") {
+			hasAuthRejected = true
+		}
+		if iss.ID == "error-non-fast-forward" {
+			t.Fatalf("unexpected non-fast-forward on GitLab 401 push: %+v", resGL401.Inspection.Issues)
+		}
+	}
+	if !hasAuthRejected {
+		t.Fatalf("expected error-auth-rejected with GitLab PAT hint, summary=%q issues=%+v", resGL401.Summary, resGL401.Inspection.Issues)
+	}
+	probeGL401, pErr := TestRepoAuth(db, ctx, userID, repoGL401)
+	if pErr != nil || probeGL401.Success || !strings.Contains(probeGL401.Message, "Authentication failed") {
+		t.Fatalf("unexpected TestRepoAuth(GL401): %+v err=%v", probeGL401, pErr)
+	}
+
+	// 2. GitLab Protected Branch [remote rejected] over real receive-pack pkt-line exchange
+	srvGLProtected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "info/refs") {
+			w.Header().Set("Content-Type", "application/x-git-receive-pack-advertisement")
+			adv := pktLine("# service=git-receive-pack\n") + "0000" +
+				pktLine("0000000000000000000000000000000000000000 capabilities^{}\x00report-status\n") + "0000"
+			_, _ = w.Write([]byte(adv))
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
+		resp := pktLine("unpack ok\n") +
+			pktLine("ng refs/heads/main GitLab: You are not allowed to push code to protected branches on this project.\n") +
+			"0000"
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer srvGLProtected.Close()
+
+	repoGLProt := newRepo("gl-protected", srvGLProtected.URL+"/team/protected.git")
+	resGLProt, err := SafePushRepo(db, ctx, userID, repoGLProt, false)
+	if err != nil {
+		t.Fatalf("SafePushRepo(GLProtected) failed: %v", err)
+	}
+	if resGLProt.Success || resGLProt.BlockedBy != "protected-branch" {
+		t.Fatalf("expected BlockedBy=protected-branch (NOT non-fast-forward), got %+v", resGLProt)
+	}
+	foundProt := false
+	for _, iss := range resGLProt.Inspection.Issues {
+		if iss.ID == "error-protected-branch" {
+			foundProt = true
+		}
+		if iss.ID == "error-non-fast-forward" {
+			t.Fatalf("protected branch rejection must NOT trigger non-fast-forward advice! got %+v", resGLProt.Inspection.Issues)
+		}
+	}
+	if !foundProt {
+		t.Fatalf("expected error-protected-branch in issues, got %+v", resGLProt.Inspection.Issues)
+	}
+
+	// 3. GitHub Organization SAML SSO 403 over real Git Smart-HTTP
+	srvOrgSSO := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("The 'AcmeOrg' organization has enabled or enforced SAML SSO. To access this repository, visit https://github.com/orgs/AcmeOrg/sso?authorization_request=req123\n"))
+	}))
+	defer srvOrgSSO.Close()
+
+	repoSSO := newRepo("gh-sso", srvOrgSSO.URL+"/AcmeOrg/core.git")
+	resSSO, err := SafePushRepo(db, ctx, userID, repoSSO, false)
+	if err != nil {
+		t.Fatalf("SafePushRepo(OrgSSO) failed: %v", err)
+	}
+	if resSSO.Success || resSSO.BlockedBy != "auth-403" {
+		t.Fatalf("expected BlockedBy=auth-403 for SAML SSO, got %+v", resSSO)
+	}
+	foundSSO := false
+	for _, iss := range resSSO.Inspection.Issues {
+		if iss.ID == "error-saml-sso" && strings.Contains(iss.Params["url"], "https://github.com/orgs/AcmeOrg/sso") {
+			foundSSO = true
+		}
+	}
+	if !foundSSO {
+		t.Fatalf("expected error-saml-sso with org URL param, got %+v", resSSO.Inspection.Issues)
+	}
+	probeSSO, pSSOE := TestRepoAuth(db, ctx, userID, repoSSO)
+	if pSSOE != nil || probeSSO.Success || !strings.Contains(probeSSO.Message, "SAML SSO") {
+		t.Fatalf("expected TestRepoAuth SAML SSO message, got %+v err=%v", probeSSO, pSSOE)
+	}
+
+	// 4. GitHub Fine-Grained PAT missing Contents scope (403)
+	srvFG := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Resource not accessible by personal access token\n"))
+	}))
+	defer srvFG.Close()
+
+	repoFG := newRepo("gh-fg-pat", srvFG.URL+"/AcmeOrg/private.git")
+	resFG, err := SafePushRepo(db, ctx, userID, repoFG, false)
+	if err != nil {
+		t.Fatalf("SafePushRepo(FineGrained) failed: %v", err)
+	}
+	if resFG.Success || resFG.BlockedBy != "auth-403" {
+		t.Fatalf("expected BlockedBy=auth-403 for fine-grained PAT 403, got %+v", resFG)
+	}
+	foundPATScope := false
+	for _, iss := range resFG.Inspection.Issues {
+		if iss.ID == "error-pat-scope-or-role" {
+			foundPATScope = true
+		}
+	}
+	if !foundPATScope {
+		t.Fatalf("expected error-pat-scope-or-role in issues, got %+v", resFG.Inspection.Issues)
 	}
 }

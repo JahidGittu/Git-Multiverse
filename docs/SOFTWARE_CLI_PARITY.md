@@ -1,4 +1,4 @@
-# GitMultiverse: Desktop Workbench & CLI Parity (`v3.0.2`)
+# GitMultiverse: Desktop Workbench & CLI Parity (`v3.0.3`)
 
 Both interfaces talk to the same SQLite database (`~/.config/gitmultiverse/gitmultiverse.db`), OS keystore master key, and profile files under your home directory. An account you connect in `gitm` appears immediately in the Desktop Workbench, and vice versa.
 

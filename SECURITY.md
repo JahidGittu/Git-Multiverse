@@ -25,7 +25,7 @@ GitMultiverse runs locally: your credentials, SSH keys, `.env` vault keys, and r
 - **Encrypted Backups (`GMV4`) & Device Shelf (`.gmshelf`):**
   - Disaster-recovery backups use Argon2id (`t=3, m=64 MiB, p=4`) + AES-256-GCM with AEAD-authenticated headers (`GMV4`).
   - `gitm shelf export` / `import` supports masked passphrase prompts (`-p` / `--ask-passphrase`), dry-run import by default, and strict archive path-traversal/symlink rejection.
-- **Verified Releases & Self-Updates:** All release archives ship with consolidated SHA-256 `checksums.txt`. `install.ps1`, `install.sh`, and `gitm update` verify digests before extracting or atomically replacing binaries.
+- **Verified Releases & Self-Updates:** All release archives ship with consolidated SHA-256 `checksums.txt`, keyless OIDC Sigstore signatures (`checksums.txt.sigstore.json`), and GitHub Artifact Build Provenance attestations (`gh attestation verify <asset> -R JahidGittu/Git-Multiverse`). `install.ps1`, `install.sh`, and `gitm update` verify SHA-256 digests before extracting or atomically replacing binaries. Windows `.exe` Authenticode (`WINDOWS_CERT_BASE64`) and macOS Apple Notarization (`MACOS_CERT_BASE64` / `APPLE_NOTARY_*`) activate automatically in release workflows once external signing certificates are configured.
 
 ## Reporting a Vulnerability
 

@@ -836,10 +836,29 @@ func SafePushRepo(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath s
 	low := strings.ToLower(outText)
 	blocked := "push-error"
 	switch {
-	case strings.Contains(low, "non-fast-forward") || strings.Contains(low, "fetch first") || strings.Contains(low, "rejected"):
-		blocked = "non-fast-forward"
-	case strings.Contains(low, "403") || strings.Contains(low, "401") || strings.Contains(low, "permission") || strings.Contains(low, "authentication failed") || strings.Contains(low, "could not read username"):
+	case strings.Contains(low, "gh013") || strings.Contains(low, "push protection") || strings.Contains(low, "push declined due to repository rule violations"):
+		blocked = "secret"
+	case strings.Contains(low, "gh001") || strings.Contains(low, "exceeds github's file size limit") || strings.Contains(low, "large files detected"):
+		blocked = "large-file"
+	case strings.Contains(low, "gh006") ||
+		strings.Contains(low, "protected branch") ||
+		strings.Contains(low, "changes must be made through a pull request") ||
+		strings.Contains(low, "required status check"):
+		blocked = "protected-branch"
+	case strings.Contains(low, "saml") ||
+		strings.Contains(low, "sso") ||
+		strings.Contains(low, "403") ||
+		strings.Contains(low, "401") ||
+		strings.Contains(low, "http basic: access denied") ||
+		strings.Contains(low, "resource not accessible by personal access token") ||
+		strings.Contains(low, "not allowed to push") ||
+		strings.Contains(low, "not allowed to upload") ||
+		strings.Contains(low, "permission") ||
+		strings.Contains(low, "authentication failed") ||
+		strings.Contains(low, "could not read username"):
 		blocked = "auth-403"
+	case strings.Contains(low, "non-fast-forward") || strings.Contains(low, "fetch first") || (strings.Contains(low, "[rejected]") && !strings.Contains(low, "[remote rejected]")):
+		blocked = "non-fast-forward"
 	}
 	insp, _ := AnalyzeAndDiagnoseError(db, ctx, userID, absPath, outText)
 	return &SafePushResult{

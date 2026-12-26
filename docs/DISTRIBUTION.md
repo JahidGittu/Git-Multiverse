@@ -56,7 +56,28 @@ Or manually:
 2. Copy `packaging/winget/manifests/j/JahidGittu/GitMultiverse/3.0.2/` into `manifests/j/JahidGittu/GitMultiverse/3.0.2/` in your fork.
 3. Open a Pull Request titled `New version: JahidGittu.GitMultiverse version 3.0.2` (or `New package: ...` if the initial submission is not merged yet).
 4. Microsoft's automated validation pipeline verifies the SHA-256 hashes, VirusTotal/SmartScreen scan, and portable command shim (`gitm`), then merges it into the global Windows Package Manager catalog.
-5. After the first PR is merged, add a `WINGET_GITHUB_TOKEN` PAT (with `public_repo` scope) in repository Actions Secrets — `.github/workflows/release.yml` will automatically open Microsoft WinGet update PRs on every future `v*` release.
+5. After the first PR (`#512444`) is merged, add a `WINGET_GITHUB_TOKEN` PAT (with `public_repo` scope) in repository Actions Secrets — `.github/workflows/release.yml` will automatically open Microsoft WinGet update PRs on every future `v*` release.
+
+---
+
+## Verifying Release Provenance & Configuring OS Code Signing
+
+Every `v*` release attaches consolidated SHA-256 digests (`checksums.txt`), a keyless Sigstore Cosign OIDC bundle (`checksums.txt.sigstore.json`), and GitHub Artifact Build Provenance attestations:
+
+```bash
+# Verify any downloaded archive or installer against GitHub SLSA provenance:
+gh attestation verify GitMultiverse-Windows-amd64-<ver>.zip -R JahidGittu/Git-Multiverse
+
+# Verify checksums.txt signature via Cosign:
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp "https://github.com/JahidGittu/Git-Multiverse/.*" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+```
+
+To eliminate OS SmartScreen / Gatekeeper prompts on `.exe` and macOS bundles automatically during `.github/workflows/release.yml`:
+- **Windows Authenticode:** Configure repository Actions Secrets `WINDOWS_CERT_BASE64` and `WINDOWS_CERT_PASSWORD` (an EV/OV certificate or free OSS [SignPath Foundation](https://signpath.org/) enrollment).
+- **macOS Developer ID + Notarization:** Configure `MACOS_CERT_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_NOTARY_KEY`, `APPLE_NOTARY_KEY_ID`, and `APPLE_NOTARY_ISSUER` (requires an Apple Developer Program membership; unsigned builds fall back to ad-hoc Mach-O signing only).
 
 ---
 

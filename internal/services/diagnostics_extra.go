@@ -125,9 +125,11 @@ func TestRepoAuth(db *gorm.DB, ctx context.Context, userID uuid.UUID, repoPath s
 
 	lower := strings.ToLower(raw)
 	switch {
-	case strings.Contains(lower, "403") || strings.Contains(lower, "permission") && strings.Contains(lower, "denied"):
-		res.Message = "403 Access Denied: active login token lacks permission on this remote."
-	case strings.Contains(lower, "401") || strings.Contains(lower, "authentication failed") || strings.Contains(lower, "invalid username") || strings.Contains(lower, "logon failed"):
+	case strings.Contains(lower, "saml") || strings.Contains(lower, "sso"):
+		res.Message = "Organization SAML SSO required: authorize this PAT or SSH key for the GitHub organization."
+	case strings.Contains(lower, "resource not accessible by personal access token") || strings.Contains(lower, "not allowed to") || strings.Contains(lower, "403") || (strings.Contains(lower, "permission") && strings.Contains(lower, "denied")):
+		res.Message = "403 Access Denied: active login token lacks repository scope or member permission on this remote."
+	case strings.Contains(lower, "http basic: access denied") || strings.Contains(lower, "401") || strings.Contains(lower, "authentication failed") || strings.Contains(lower, "invalid username") || strings.Contains(lower, "logon failed"):
 		res.Message = "Authentication failed: stored PAT/password is missing, invalid, or expired."
 	case strings.Contains(lower, "publickey") || strings.Contains(lower, "host key verification"):
 		res.Message = "SSH authentication rejected: OpenSSH could not validate your SSH key or host entry."

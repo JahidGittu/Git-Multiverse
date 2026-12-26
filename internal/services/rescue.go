@@ -989,15 +989,26 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 
 	if strings.Contains(lowerTrim, "401") ||
 		strings.Contains(lowerTrim, "authentication failed") ||
+		strings.Contains(lowerTrim, "http basic: access denied") ||
+		strings.Contains(lowerTrim, "could not read username") ||
+		strings.Contains(lowerTrim, "terminal prompts disabled") ||
 		strings.Contains(lowerTrim, "invalid username or password") ||
 		strings.Contains(lowerTrim, "logon failed") ||
 		strings.Contains(lowerTrim, "bad credentials") {
+		exp := "Git server rejected the Access Token or password used for this repository."
+		if strings.Contains(lowerTrim, "could not read username") || strings.Contains(lowerTrim, "terminal prompts disabled") {
+			exp = "Git could not find a saved login token for this HTTPS remote (and prompts are disabled). Store a PAT for this profile or switch remote to SSH."
+		} else if strings.Contains(lowerTrim, "http basic: access denied") || strings.Contains(lowerTrim, "gitlab") {
+			exp += " On GitLab (especially with 2FA enabled), HTTPS pushes require a Personal Access Token (read_repository + write_repository) rather than your account password."
+		} else {
+			exp += " Save a valid token (or link an SSH key) for this account in Accounts & Logins, then apply it to this project."
+		}
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-auth-rejected",
 			Severity:    "critical",
-			Title:       "Login rejected — invalid or expired token / password",
-			RootCause:   "Git server rejected the Access Token or password used for this repository.",
-			Explanation: "Save a valid token (or link an SSH key) for this account in Accounts & Logins, then apply it to this project.",
+			Title:       "Login rejected or missing — HTTPS token required",
+			RootCause:   "Git could not authenticate HTTPS push access for this repository.",
+			Explanation: exp,
 			FixID:       "bind-account-https",
 			FixLabel:    "Fix Account & Clear Old Login",
 			FixCommand:  "gitm switch <account>",
@@ -1005,7 +1016,9 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		}}, insp.Issues...)
 	}
 
-	if strings.Contains(lowerTrim, "repository not found") || strings.Contains(lowerTrim, "returned error: 404") {
+	if strings.Contains(lowerTrim, "repository not found") ||
+		strings.Contains(lowerTrim, "the project you were looking for could not be found") ||
+		strings.Contains(lowerTrim, "returned error: 404") {
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-repo-not-found",
 			Severity:    "critical",
@@ -1045,7 +1058,20 @@ func AnalyzeAndDiagnoseError(db *gorm.DB, ctx context.Context, userID uuid.UUID,
 		}}, insp.Issues...)
 	}
 
-	if strings.Contains(lowerTrim, "non-fast-forward") || strings.Contains(lowerTrim, "fetch first") || strings.Contains(lowerTrim, "[rejected]") {
+	isPolicyRejection := strings.Contains(lowerTrim, "gh013") ||
+		strings.Contains(lowerTrim, "gh001") ||
+		strings.Contains(lowerTrim, "gh006") ||
+		strings.Contains(lowerTrim, "protected branch") ||
+		strings.Contains(lowerTrim, "not allowed to push code to protected branches") ||
+		strings.Contains(lowerTrim, "not allowed to push") ||
+		strings.Contains(lowerTrim, "not allowed to upload") ||
+		strings.Contains(lowerTrim, "changes must be made through a pull request") ||
+		strings.Contains(lowerTrim, "saml enforcement") ||
+		strings.Contains(lowerTrim, "saml sso") ||
+		strings.Contains(lowerTrim, "protected by organization saml") ||
+		strings.Contains(lowerTrim, "create or update workflow")
+	if !isPolicyRejection &&
+		(strings.Contains(lowerTrim, "non-fast-forward") || strings.Contains(lowerTrim, "fetch first") || strings.Contains(lowerTrim, "[rejected]")) {
 		insp.Issues = append([]RescueDiagnosis{{
 			ID:          "error-non-fast-forward",
 			Severity:    "warning",

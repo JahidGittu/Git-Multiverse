@@ -86,7 +86,9 @@ func DiagnoseExtendedGitErrors(trimmed, lowerTrim string) []RescueDiagnosis {
 		})
 	}
 
-	if strings.Contains(lowerTrim, "saml enforcement") || strings.Contains(lowerTrim, "protected by organization saml") {
+	if strings.Contains(lowerTrim, "saml enforcement") ||
+		strings.Contains(lowerTrim, "protected by organization saml") ||
+		strings.Contains(lowerTrim, "enabled or enforced saml sso") {
 		ssoURL := ""
 		if m := reSAMLAuthURL.FindString(trimmed); m != "" {
 			ssoURL = m
@@ -95,6 +97,10 @@ func DiagnoseExtendedGitErrors(trimmed, lowerTrim string) []RescueDiagnosis {
 		if ssoURL != "" {
 			exp += " Open this link to authorize: " + ssoURL
 		}
+		params := map[string]string{}
+		if ssoURL != "" {
+			params["url"] = ssoURL
+		}
 		extra = append(extra, RescueDiagnosis{
 			ID:          "error-saml-sso",
 			Severity:    "critical",
@@ -102,6 +108,38 @@ func DiagnoseExtendedGitErrors(trimmed, lowerTrim string) []RescueDiagnosis {
 			RootCause:   "GitHub blocked access because the token/SSH key has not been SSO-authorized by the org yet.",
 			Explanation: exp,
 			FixCommand:  "Open GitHub -> Settings -> Developer settings -> Tokens -> Configure SSO -> Authorize",
+			Params:      params,
+		})
+	}
+
+	if strings.Contains(lowerTrim, "gh006") ||
+		strings.Contains(lowerTrim, "protected branch") ||
+		strings.Contains(lowerTrim, "not allowed to push code to protected branches") ||
+		strings.Contains(lowerTrim, "changes must be made through a pull request") ||
+		strings.Contains(lowerTrim, "required status check") {
+		extra = append(extra, RescueDiagnosis{
+			ID:          "error-protected-branch",
+			Severity:    "critical",
+			Title:       "Push blocked by repository branch protection rules",
+			RootCause:   "Your credentials succeeded, but GitHub/GitLab prohibits direct pushes to this protected branch.",
+			Explanation: "Create a feature branch and push a Pull Request / Merge Request instead of pushing directly to the protected branch.",
+			FixCommand:  "git switch -c feat/my-change && git push -u origin HEAD",
+		})
+	}
+
+	if strings.Contains(lowerTrim, "resource not accessible by personal access token") ||
+		strings.Contains(lowerTrim, "you are not allowed to push code to this project") ||
+		strings.Contains(lowerTrim, "you are not allowed to upload code") ||
+		strings.Contains(lowerTrim, "deploy keys are not allowed to push") {
+		extra = append(extra, RescueDiagnosis{
+			ID:          "error-pat-scope-or-role",
+			Severity:    "critical",
+			Title:       "Token scope or project role cannot push to this repository",
+			RootCause:   "The server authenticated your login, but the token lacks write scope or your member role lacks push permissions.",
+			Explanation: "For GitHub Fine-grained PATs grant 'Contents: Read and write' on this repository; for GitLab grant 'write_repository' (and verify Developer/Maintainer role or writable deploy key).",
+			FixID:       "bind-account-https",
+			FixLabel:    "Switch Account or Update Token",
+			FixCommand:  "gitm account credential set <account>",
 		})
 	}
 

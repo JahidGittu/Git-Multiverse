@@ -262,7 +262,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.2'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.3'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -535,7 +535,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.2'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.3'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">

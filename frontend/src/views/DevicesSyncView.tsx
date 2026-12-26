@@ -187,6 +187,10 @@ export default function DevicesSyncView({
     () => devices.filter((d) => !d.isSelf && d.trustStatus === 'pending'),
     [devices]
   );
+  const tamperDevices = useMemo(
+    () => pendingDevices.filter((d) => Boolean(d.tamperAlert && d.tamperAlert.trim())),
+    [pendingDevices]
+  );
   const trustedDevices = useMemo(
     () => devices.filter((d) => d.isSelf || d.trustStatus === 'trusted'),
     [devices]
@@ -375,12 +379,31 @@ export default function DevicesSyncView({
             </div>
           </div>
 
-          {pendingDevices.length > 0 && (
+          {tamperDevices.length > 0 && (
+            <div className="surface p-4 border-app-err/60 bg-app-err/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-app-err shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-app-err">
+                    Security Alert: Remote Device Key Changed ({tamperDevices.length})
+                  </div>
+                  <div className="text-app-muted mt-0.5">
+                    {tamperDevices[0].deviceName || tamperDevices[0].deviceId}: {tamperDevices[0].tamperAlert}
+                  </div>
+                </div>
+              </div>
+              <button type="button" onClick={() => setSubTab('devices')} className="btn-danger py-1 text-xs shrink-0">
+                Inspect &amp; Verify →
+              </button>
+            </div>
+          )}
+
+          {pendingDevices.length > tamperDevices.length && (
             <div className="banner-warn items-center justify-between">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
-                  <strong>{pendingDevices.length} peer device{pendingDevices.length > 1 ? 's' : ''}</strong> waiting for your fingerprint approval before receiving encrypted snapshots.
+                  <strong>{pendingDevices.length - tamperDevices.length} peer device{pendingDevices.length - tamperDevices.length > 1 ? 's' : ''}</strong> waiting for your fingerprint approval before receiving encrypted snapshots.
                 </span>
               </div>
               <button type="button" onClick={() => setSubTab('devices')} className="btn-secondary py-1 text-xs">
@@ -449,8 +472,24 @@ export default function DevicesSyncView({
                         </div>
                       </div>
                       <StatusPill
-                        tone={d.isSelf || d.trustStatus === 'trusted' ? 'ok' : d.trustStatus === 'pending' ? 'warn' : 'muted'}
-                        label={d.isSelf ? 'This device' : d.trustStatus === 'trusted' ? 'Trusted' : d.trustStatus}
+                        tone={
+                          d.tamperAlert
+                            ? 'critical'
+                            : d.isSelf || d.trustStatus === 'trusted'
+                              ? 'ok'
+                              : d.trustStatus === 'pending'
+                                ? 'warn'
+                                : 'muted'
+                        }
+                        label={
+                          d.tamperAlert
+                            ? 'Key Changed'
+                            : d.isSelf
+                              ? 'This device'
+                              : d.trustStatus === 'trusted'
+                                ? 'Trusted'
+                                : d.trustStatus
+                        }
                       />
                     </div>
                   ))
@@ -580,20 +619,37 @@ export default function DevicesSyncView({
           )}
 
           {pendingDevices.length > 0 && (
-            <div className="surface p-4 border-app-warn/50 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-app-warn">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                Devices Waiting for Your Approval ({pendingDevices.length})
+            <div className={`surface p-4 space-y-3 ${tamperDevices.length > 0 ? 'border-app-err/60 bg-app-err/5' : 'border-app-warn/50'}`}>
+              <div className={`flex items-center gap-2 text-xs font-semibold ${tamperDevices.length > 0 ? 'text-app-err' : 'text-app-warn'}`}>
+                {tamperDevices.length > 0 ? (
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {tamperDevices.length > 0
+                    ? `Security Quarantine & Pending Approval (${pendingDevices.length})`
+                    : `Devices Waiting for Your Approval (${pendingDevices.length})`}
+                </span>
               </div>
               <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
                 {pendingDevices.map((d) => (
                   <div key={d.deviceId} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="font-semibold text-app-text flex items-center gap-2">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="font-semibold text-app-text flex items-center gap-2 flex-wrap">
                         <span>{d.deviceName || d.deviceId}</span>
-                        <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
+                        {d.tamperAlert ? (
+                          <StatusPill tone="critical" label="Key Changed — Quarantined" />
+                        ) : (
+                          <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
+                        )}
                       </div>
                       <div className="font-mono text-[11px] text-app-dim">Fingerprint: {d.fingerprint}</div>
+                      {d.tamperAlert && (
+                        <div className="p-2 rounded bg-app-err/10 border border-app-err/40 text-app-err text-[11px] font-medium">
+                          {d.tamperAlert}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
@@ -613,7 +669,7 @@ export default function DevicesSyncView({
                         }}
                         className="btn-primary py-1"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {d.tamperAlert ? 'Re-Approve Key' : 'Approve'}
                       </button>
                       <button type="button" onClick={() => setRevokeTarget(d)} className="btn-danger py-1">
                         Reject
@@ -673,8 +729,24 @@ export default function DevicesSyncView({
                         </td>
                         <td className="py-3.5 px-3">
                           <StatusPill
-                            tone={d.isSelf || d.trustStatus === 'trusted' ? 'ok' : d.trustStatus === 'pending' ? 'warn' : 'muted'}
-                            label={d.isSelf ? 'Trusted (Self)' : d.trustStatus === 'trusted' ? 'Verified' : d.trustStatus}
+                            tone={
+                              d.tamperAlert
+                                ? 'critical'
+                                : d.isSelf || d.trustStatus === 'trusted'
+                                  ? 'ok'
+                                  : d.trustStatus === 'pending'
+                                    ? 'warn'
+                                    : 'muted'
+                            }
+                            label={
+                              d.tamperAlert
+                                ? 'Key Changed'
+                                : d.isSelf
+                                  ? 'Trusted (Self)'
+                                  : d.trustStatus === 'trusted'
+                                    ? 'Verified'
+                                    : d.trustStatus
+                            }
                           />
                         </td>
                         <td className="py-3.5 px-5 text-right" onClick={(e) => e.stopPropagation()}>
@@ -748,6 +820,12 @@ export default function DevicesSyncView({
                     </div>
                   </div>
                 </div>
+                {selectedDevice.tamperAlert && (
+                  <div className="p-2.5 rounded bg-app-err/10 border border-app-err/40 text-app-err flex items-start gap-2 text-[11px] font-medium">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{selectedDevice.tamperAlert}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>

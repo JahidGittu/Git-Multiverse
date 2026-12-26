@@ -10,8 +10,12 @@ Write-Host "GitMultiverse CLI Installer" -ForegroundColor Cyan
 Write-Host "===========================" -ForegroundColor Cyan
 
 $Arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { "386" }
-if ($Arch -ne "amd64" -and [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq "Arm64") {
-    $Arch = "arm64"
+try {
+    $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    if ($osArch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
+        $Arch = "arm64"
+    }
+} catch {
 }
 
 $Latest = (Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest").tag_name

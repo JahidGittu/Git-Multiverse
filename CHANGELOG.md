@@ -2,6 +2,19 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.3] - 2026-12-26
+
+### Fixed & Improved
+- **GitLab, GitHub Org SAML SSO & Protected Branch Rescue (`working_tree.go`, `rescue.go`, `rescue_advanced.go`, `diagnostics_extra.go`):**
+  - Fixed `SafePushRepo` and `AnalyzeAndDiagnoseError` precedence so `[remote rejected]` protected-branch, SAML SSO, GH013 secret scanning, and GH001 oversized-blob blocks are no longer misclassified as `non-fast-forward` (`git pull --rebase`).
+  - Added accurate diagnoses and `TestRepoAuth` messages for GitLab `HTTP Basic: Access denied` (`read_repository` + `write_repository` PAT guidance), GitLab missing project errors, promptless `could not read Username` failures, protected branch rejections (`error-protected-branch`), and insufficient Fine-Grained PAT scopes / member roles (`error-pat-scope-or-role`), verified against live Git Smart-HTTP servers (`TestSafePushRepoAndTestRepoAuth_GitLabAndGitHubOrgSSOLiveHTTP`).
+- **Desktop Tamper Quarantine & Row Menu Hardening:**
+  - Surfaced peer device `TamperAlert` key-change quarantine warnings directly in **Devices & Sync -> Overview**, **Pending Approval** cards (`Key Changed — Quarantined` + `Re-Approve Key`), and the device inspector ([`DevicesSyncView.tsx`](frontend/src/views/DevicesSyncView.tsx)), verified end-to-end across dual isolated device sandboxes in the native `GitMultiverse.exe` WebView2 window.
+  - Fixed capture-phase `scroll` event races closing portaled `Accounts` `•••` menus immediately on focus/scroll ([`AccountsView.tsx`](frontend/src/views/AccountsView.tsx)).
+- **Release Supply-Chain Provenance & ARM64 Installer Fix:**
+  - Added GitHub SLSA Build Provenance attestations (`actions/attest-build-provenance@v2`), keyless Sigstore Cosign OIDC signatures (`checksums.txt.sigstore.json`), ad-hoc macOS Mach-O signing fallback, and conditional Windows Authenticode (`WINDOWS_CERT_BASE64`) / Apple Notarization (`MACOS_CERT_BASE64`) hooks in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+  - Fixed Windows ARM64 architecture detection in [`install.ps1`](install.ps1).
+
 ## [3.0.2] - 2026-12-26
 
 ### Fixed & Improved

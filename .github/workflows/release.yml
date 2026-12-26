@@ -81,11 +81,41 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-Linux-amd64-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           else
             go build -tags desktop,production -ldflags "-s -w -X main.appVersion=$VERSION -X github.com/JahidGittu/Git-Multiverse/internal/cmd.Version=$VERSION" -o dist-desktop/GitMultiverse ./cmd/GitMultiverse
+            if [ -n "$MACOS_CERT_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+              KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+              P12_PATH="$RUNNER_TEMP/dev_id.p12"
+              echo "$MACOS_CERT_BASE64" | base64 --decode > "$P12_PATH"
+              security create-keychain -p "$MACOS_CERT_PASSWORD" "$KEYCHAIN_PATH"
+              security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+              security unlock-keychain -p "$MACOS_CERT_PASSWORD" "$KEYCHAIN_PATH"
+              security import "$P12_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+              security list-keychain -d user -s "$KEYCHAIN_PATH"
+              security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_CERT_PASSWORD" "$KEYCHAIN_PATH"
+              codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" dist-desktop/GitMultiverse
+              codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" dist-desktop/gitm
+              rm -f "$P12_PATH"
+              if [ -n "$APPLE_NOTARY_KEY" ] && [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER" ]; then
+                NOTARY_P8="$RUNNER_TEMP/AuthKey.p8"
+                echo "$APPLE_NOTARY_KEY" | base64 --decode > "$NOTARY_P8"
+                zip -q -r "$RUNNER_TEMP/notary-payload.zip" dist-desktop/GitMultiverse dist-desktop/gitm
+                xcrun notarytool submit "$RUNNER_TEMP/notary-payload.zip" --key "$NOTARY_P8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" --wait
+                rm -f "$NOTARY_P8" "$RUNNER_TEMP/notary-payload.zip"
+              fi
+            else
+              echo "Apple Developer ID secrets not configured; applying ad-hoc Mach-O signature only."
+              codesign --force -s - dist-desktop/GitMultiverse dist-desktop/gitm || true
+            fi
             tar -czf "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" -C dist-desktop GitMultiverse gitm
             gh release upload "$GITHUB_REF_NAME" "GitMultiverse-Desktop-macOS-$(uname -m)-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOS_CERT_BASE64: ${{ secrets.MACOS_CERT_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
 
   windows-installer:
     runs-on: windows-latest
@@ -109,6 +139,33 @@ jobs:
         run: .\scripts\build.ps1
         shell: pwsh
 
+      - name: Sign Windows Binaries (Optional Authenticode)
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERT_BASE64 -or -not $env:WINDOWS_CERT_PASSWORD) {
+            Write-Host "WINDOWS_CERT_BASE64 / WINDOWS_CERT_PASSWORD not set; skipping Authenticode signing."
+            exit 0
+          }
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw "Windows SDK signtool.exe not found on runner"
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "gitmultiverse-codesign.pfx"
+          try {
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+            foreach ($binPath in @("bin/GitMultiverse.exe", "bin/gitm.exe", "bin/git-interceptor.exe")) {
+              if (Test-Path $binPath) {
+                & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $binPath
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $binPath" }
+              }
+            }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+        shell: pwsh
+
       - name: Upload to GitHub Release
         run: |
           $version = "${{ github.ref_name }}" -replace '^v', ''
@@ -128,17 +185,31 @@ jobs:
     runs-on: ubuntu-latest
     needs: [goreleaser, desktop-unix, windows-installer]
     if: ${{ always() && !cancelled() && needs.goreleaser.result == 'success' && needs.windows-installer.result == 'success' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Consolidate SHA-256 checksums across all release assets
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Consolidate SHA-256 checksums and sign via Cosign OIDC
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p release-assets
           gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --dir release-assets
           cd release-assets
-          rm -f checksums.txt
+          rm -f checksums.txt checksums.txt.sigstore.json
           sha256sum * | sort -k2 > checksums.txt
-          gh release upload "${{ github.ref_name }}" checksums.txt --repo "${{ github.repository }}" --clobber
+          cosign sign-blob --yes --bundle checksums.txt.sigstore.json checksums.txt
+          gh release upload "${{ github.ref_name }}" checksums.txt checksums.txt.sigstore.json --repo "${{ github.repository }}" --clobber
+          sed 's|  |  release-assets/|' checksums.txt > ../attest-checksums.txt
+
+      - name: Attest Build Provenance (SLSA / GitHub Artifact Attestations)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-checksums: attest-checksums.txt
 
   winget-release:
     runs-on: ubuntu-latest
