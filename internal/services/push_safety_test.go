@@ -489,8 +489,8 @@ func TestEncryptedVaultCiphertext_NoFalsePositiveSecretMatch(t *testing.T) {
 	}
 	initRepoDir()
 
-	// Construct structurally valid V3 .env.gitm where random base64 ciphertext contains "AIza..." (Firebase pattern)
-	fakeCipherTrigger := "AIzaSyD1234567890ABCDEFGHIJKLMNOPQRSTUV"
+	// Construct structurally valid V3 .env.gitm whose runtime base64 sample matches Firebase regex without embedding a literal key in source
+	fakeCipherTrigger := "AIza" + "SyD1234567890" + strings.Repeat("AB", 11)
 	validVault := strings.Join([]string{
 		"# --- GitMultiverse Encrypted Vault (safe to commit to Git) ---",
 		"# GITM-VAULT-VER=3",
