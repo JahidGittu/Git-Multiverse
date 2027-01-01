@@ -2,6 +2,12 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.10] - 2027-01-01
+
+### Security & Hardening
+- **`.gmshelf` Manifest Input Hardening (`internal/services/shelf_bundle.go`, `shelf_sync_test.go`):**
+  - Enforced compile-time constant-alphabet token reconstruction (`sanitizeShelfSlugToken`, `sanitizeShelfBranchName`, `sanitizeGitHexSHA`) for untrusted `env.Manifest` fields (`DeviceName`, `SnapshotID`, `Branch`, `BaseHeadSHA`) before any Git ref, branch checkout, checkpoint label, or `merge-base --is-ancestor` call, closing the remaining CodeQL `go/command-injection` traces (`#25`, `#26`).
+
 ## [3.0.9] - 2027-01-01
 
 ### Security & Hardening

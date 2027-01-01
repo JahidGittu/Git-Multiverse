@@ -477,6 +477,11 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 		return nil, err
 	}
 
+	safeDeviceName := sanitizeShelfSlugToken(env.Manifest.DeviceName, "peer", 32)
+	safeSnapshotID := sanitizeShelfSlugToken(env.Manifest.SnapshotID, "snap", 16)
+	safeBranch := sanitizeShelfBranchName(env.Manifest.Branch)
+	safeBaseHeadSHA := sanitizeGitHexSHA(env.Manifest.BaseHeadSHA)
+
 	// Strict .git-only target guard: refuse unpacking onto an existing populated non-.git folder
 	isNewRepo := false
 	if _, statErr := os.Stat(safeTarget); statErr == nil {
@@ -540,14 +545,14 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			res.ConflictDetail = fmt.Sprintf("Worktree conflict on %d locally edited file(s) (%s); local changes preserved (use --conflict keep-both or --apply --force).", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
 			return res, nil
 		}
-		if !isNewRepo && env.Manifest.BaseHeadSHA != "" {
+		if !isNewRepo && safeBaseHeadSHA != "" {
 			if headOut, hErr := pkgGit.SafeReadOnly(safeTarget, "rev-parse", "HEAD").Output(); hErr == nil {
 				localHead := strings.TrimSpace(string(headOut))
-				if localHead != "" && localHead != env.Manifest.BaseHeadSHA {
-					isFF := pkgGit.SafeReadOnly(safeTarget, "merge-base", "--is-ancestor", localHead, env.Manifest.BaseHeadSHA).Run() == nil
+				if localHead != "" && localHead != safeBaseHeadSHA {
+					isFF := pkgGit.SafeReadOnly(safeTarget, "merge-base", "--is-ancestor", localHead, safeBaseHeadSHA).Run() == nil
 					if !isFF {
 						res.HasConflict = true
-						res.ConflictDetail = fmt.Sprintf("Base revision %s is not a fast-forward over local HEAD %s (diverged branch history).", shortSHA(env.Manifest.BaseHeadSHA), shortSHA(localHead))
+						res.ConflictDetail = fmt.Sprintf("Base revision %s is not a fast-forward over local HEAD %s (diverged branch history).", shortSHA(safeBaseHeadSHA), shortSHA(localHead))
 						return res, nil
 					}
 				}
@@ -567,7 +572,7 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			if !opts.Force {
 				return nil, fmt.Errorf("target repository %s has uncommitted local changes; commit/stash them first or re-run with --apply --force (auto-creates a checkpoint first)", safeTarget)
 			}
-			cp, cpErr := CreateCheckpoint(safeTarget, "Before shelf import "+env.Manifest.SnapshotID, true)
+			cp, cpErr := CreateCheckpoint(safeTarget, "Before shelf import "+safeSnapshotID, true)
 			if cpErr != nil {
 				return nil, fmt.Errorf("failed to create safety checkpoint before forced shelf import: %w", cpErr)
 			}
@@ -596,14 +601,8 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			return nil, fmt.Errorf("untrusted git bundle failed verify: %s (%w)", strings.TrimSpace(string(out)), vErr)
 		}
 
-		safeDev := safeProfileFilenameSlug(env.Manifest.DeviceName)
-		if safeDev == "" {
-			safeDev = "peer"
-		}
-		snapShort := safeProfileFilenameSlug(env.Manifest.SnapshotID)
-		if snapShort == "" {
-			snapShort = "snap"
-		}
+		safeDev := safeDeviceName
+		snapShort := safeSnapshotID
 		if len(snapShort) > 6 {
 			snapShort = snapShort[:6]
 		}
@@ -618,7 +617,7 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			return nil, fmt.Errorf("safe bundle fetch failed: %s (%w)", strings.TrimSpace(string(out)), fErr)
 		}
 
-		br := sanitizeShelfBranchName(env.Manifest.Branch)
+		br := safeBranch
 		importedRef := fmt.Sprintf("%s%s/%s-%s", shelfHiddenRefPrefix, safeDev, snapShort, br)
 		if pkgGit.SafeReadOnly(safeTarget, "rev-parse", "--verify", importedRef).Run() == nil {
 			res.ImportedRef = importedRef
@@ -643,11 +642,11 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 				if isFF {
 					if out, ffErr := pkgGit.Safe(safeTarget, "-c", "core.symlinks=false", "merge", "--ff-only", res.ImportedRef).CombinedOutput(); ffErr != nil {
 						res.HasConflict = true
-						res.ConflictDetail = fmt.Sprintf("Fast-forward to incoming %s failed (%s). Incoming history preserved safely at %s.", env.Manifest.DeviceName, strings.TrimSpace(string(out)), res.ImportedRef)
+						res.ConflictDetail = fmt.Sprintf("Fast-forward to incoming %s failed (%s). Incoming history preserved safely at %s.", safeDeviceName, strings.TrimSpace(string(out)), res.ImportedRef)
 					}
 				} else {
 					res.HasConflict = true
-					res.ConflictDetail = fmt.Sprintf("Local branch diverged from incoming %s. Incoming history preserved safely at %s — nothing overwritten.", env.Manifest.DeviceName, res.ImportedRef)
+					res.ConflictDetail = fmt.Sprintf("Local branch diverged from incoming %s. Incoming history preserved safely at %s — nothing overwritten.", safeDeviceName, res.ImportedRef)
 				}
 			}
 		}
@@ -660,7 +659,7 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 			res.HasConflict = true
 			res.ConflictDetail = fmt.Sprintf("Aborted worktree unpack cleanly: %d locally edited file(s) collide (%s); local edits & .env preserved untouched.", len(res.ConflictFiles), strings.Join(res.ConflictFiles, ", "))
 		} else if len(res.ConflictFiles) > 0 && strategy == models.ShelfConflictKeepBoth {
-			snapShort := safeProfileFilenameSlug(env.Manifest.SnapshotID)
+			snapShort := safeSnapshotID
 			if len(snapShort) > 8 {
 				snapShort = snapShort[:8]
 			}
@@ -1050,26 +1049,84 @@ func isGitLFSPointerFile(absPath string) bool {
 	return strings.HasPrefix(head, "version https://git-lfs.github.com/spec/v1") && strings.Contains(head, "oid sha256:")
 }
 
+const (
+	strictGitRefAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
+	strictHexAlphabet    = "0123456789abcdef"
+)
+
 func isAllowedGitRefRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
 		r == '.' || r == '_' || r == '-' || r == '/'
 }
 
-// sanitizeShelfBranchName enforces a strict safe Git branch name allowlist for untrusted
-// .gmshelf manifests so option injection (leading '-') or ref traversal ('..') cannot occur.
-func sanitizeShelfBranchName(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 128 || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") ||
-		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock") ||
-		strings.Contains(s, "..") || strings.Contains(s, "//") || strings.Contains(s, "@{") {
-		return "main"
+// sanitizeShelfSlugToken rebuilds a device/snapshot identifier strictly from the
+// compile-time strictLANSlugAlphabet allowlist so untrusted manifest values never reach paths/git commands.
+func sanitizeShelfSlugToken(raw, fallback string, maxLen int) string {
+	if maxLen <= 0 {
+		maxLen = 32
 	}
-	for _, r := range s {
-		if !isAllowedGitRefRune(r) {
-			return "main"
+	var b strings.Builder
+	var prevUnderscore bool
+	for i := 0; i < len(raw) && b.Len() < maxLen; i++ {
+		c := raw[i]
+		if idx := strings.IndexByte(strictLANSlugAlphabet, c); idx >= 0 {
+			b.WriteByte(strictLANSlugAlphabet[idx])
+			prevUnderscore = strictLANSlugAlphabet[idx] == '_'
+		} else if (c == ' ' || c == '.') && !prevUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			prevUnderscore = true
 		}
 	}
-	return s
+	res := strings.Trim(b.String(), "_-")
+	if res == "" || res == "." || res == ".." {
+		return fallback
+	}
+	return res
+}
+
+// sanitizeGitHexSHA accepts only valid 40- or 64-character Git object hashes,
+// copying bytes strictly from the compile-time hex alphabet.
+func sanitizeGitHexSHA(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 40 && len(s) != 64 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		idx := strings.IndexByte(strictHexAlphabet, s[i])
+		if idx < 0 {
+			return ""
+		}
+		b.WriteByte(strictHexAlphabet[idx])
+	}
+	return b.String()
+}
+
+// sanitizeShelfBranchName enforces a strict safe Git branch name allowlist for untrusted
+// .gmshelf manifests so option injection (leading '-') or ref traversal ('..') cannot occur,
+// reconstructing the returned token strictly from the compile-time ref alphabet.
+func sanitizeShelfBranchName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 128 {
+		return "main"
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		idx := strings.IndexByte(strictGitRefAlphabet, s[i])
+		if idx < 0 {
+			return "main"
+		}
+		b.WriteByte(strictGitRefAlphabet[idx])
+	}
+	out := b.String()
+	if strings.HasPrefix(out, "-") || strings.HasPrefix(out, "/") || strings.HasPrefix(out, ".") ||
+		strings.HasSuffix(out, "/") || strings.HasSuffix(out, ".") || strings.HasSuffix(out, ".lock") ||
+		strings.Contains(out, "..") || strings.Contains(out, "//") || strings.Contains(out, "@{") {
+		return "main"
+	}
+	return out
 }
 
 func isSafeShelfRef(ref string) bool {

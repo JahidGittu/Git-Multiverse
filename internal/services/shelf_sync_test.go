@@ -204,3 +204,33 @@ func TestSmartSyncRouter_NDALANOnlyAndPinBruteForceLockout(t *testing.T) {
 		t.Fatalf("expected sanitized target strictly inside recvRoot, got target=%q rel=%q err=%v", badTarget, rel, relErr)
 	}
 }
+
+func TestShelfManifestSanitizers_RejectOptionAndPathInjection(t *testing.T) {
+	if got := sanitizeShelfBranchName("--upload-pack=evil"); got != "main" {
+		t.Fatalf("expected option branch rejected to main, got %q", got)
+	}
+	if got := sanitizeShelfBranchName("feat/../HEAD"); got != "main" {
+		t.Fatalf("expected traversal branch rejected to main, got %q", got)
+	}
+	if got := sanitizeShelfBranchName("feature/stage5-sync"); got != "feature/stage5-sync" {
+		t.Fatalf("expected valid branch preserved, got %q", got)
+	}
+
+	validSHA := strings.Repeat("a1", 20)
+	if got := sanitizeGitHexSHA(strings.ToUpper(validSHA)); got != validSHA {
+		t.Fatalf("expected valid 40-char SHA normalized, got %q", got)
+	}
+	if got := sanitizeGitHexSHA("--is-ancestor"); got != "" {
+		t.Fatalf("expected option flag SHA rejected, got %q", got)
+	}
+	if got := sanitizeGitHexSHA("not-hex-123"); got != "" {
+		t.Fatalf("expected non-hex SHA rejected, got %q", got)
+	}
+
+	if got := sanitizeShelfSlugToken("../--evil\x00dev", "peer", 32); strings.ContainsAny(got, "./\\\x00-") && strings.HasPrefix(got, "-") {
+		t.Fatalf("expected safe device slug, got %q", got)
+	}
+	if got := sanitizeShelfSlugToken("...---", "snap", 16); got != "snap" {
+		t.Fatalf("expected fallback for punctuation-only slug, got %q", got)
+	}
+}
