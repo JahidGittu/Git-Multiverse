@@ -529,25 +529,147 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 	if err != nil {
 		return nil, err
 	}
-	var discoveredRecords []GitHubVaultDeviceRecord
+	type vaultDeviceEntry struct {
+		fileName string
+		fileSHA  string
+		rec      GitHubVaultDeviceRecord
+		valid    bool
+	}
+	var jsonItems []githubContentsItem
 	for _, it := range items {
-		if it.Type != "" && it.Type != "file" {
+		if (it.Type == "" || it.Type == "file") && strings.HasSuffix(strings.ToLower(it.Name), ".json") {
+			jsonItems = append(jsonItems, it)
+		}
+	}
+	fetched := make([]vaultDeviceEntry, len(jsonItems))
+	if len(jsonItems) > 0 {
+		jobs := make(chan int, len(jsonItems))
+		workers := 4
+		if len(jsonItems) < workers {
+			workers = len(jsonItems)
+		}
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					it := jsonItems[idx]
+					fileSHA, raw, ok, gErr := c.getFileContents(ctx, login, "devices/"+it.Name, token)
+					if gErr != nil || !ok {
+						continue
+					}
+					var rec GitHubVaultDeviceRecord
+					if json.Unmarshal(raw, &rec) != nil || strings.TrimSpace(rec.DeviceID) == "" {
+						continue
+					}
+					fetched[idx] = vaultDeviceEntry{
+						fileName: it.Name,
+						fileSHA:  fileSHA,
+						rec:      rec,
+						valid:    true,
+					}
+				}
+			}()
+		}
+		for i := range jsonItems {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	deviceTrustMu.Lock()
+	localReg := loadDeviceTrustRegistryLocked()
+	deviceTrustMu.Unlock()
+	trustedByID := make(map[string]bool, len(localReg))
+	revokedByID := make(map[string]bool, len(localReg))
+	for id, lr := range localReg {
+		switch lr.TrustStatus {
+		case DeviceTrustStatusTrusted:
+			trustedByID[id] = true
+		case DeviceTrustStatusRevoked:
+			revokedByID[id] = true
+		}
+	}
+
+	slottedHostNames := make(map[string]bool)
+	if dev.HostSlotHash != "" && strings.TrimSpace(dev.DeviceName) != "" {
+		slottedHostNames[strings.ToLower(strings.TrimSpace(dev.DeviceName))] = true
+	}
+	newestBySlot := make(map[string]vaultDeviceEntry)
+	for _, e := range fetched {
+		if !e.valid || e.rec.DeviceID == dev.DeviceID {
 			continue
 		}
-		if !strings.HasSuffix(strings.ToLower(it.Name), ".json") {
+		nameKey := strings.ToLower(strings.TrimSpace(e.rec.DeviceName))
+		slot := strings.TrimSpace(e.rec.HostSlotHash)
+		if slot != "" {
+			if nameKey != "" {
+				slottedHostNames[nameKey] = true
+			}
+			prev, ok := newestBySlot[slot]
+			if !ok || e.rec.UpdatedAt.After(prev.rec.UpdatedAt) {
+				newestBySlot[slot] = e
+			}
+		}
+	}
+
+	newestUnslottedByName := make(map[string]vaultDeviceEntry)
+	for _, e := range fetched {
+		if !e.valid || e.rec.DeviceID == dev.DeviceID || strings.TrimSpace(e.rec.HostSlotHash) != "" {
 			continue
 		}
-		fileSHA, raw, ok, gErr := c.getFileContents(ctx, login, "devices/"+it.Name, token)
-		if gErr != nil || !ok {
+		if trustedByID[e.rec.DeviceID] || revokedByID[e.rec.DeviceID] {
 			continue
 		}
-		var rec GitHubVaultDeviceRecord
-		if json.Unmarshal(raw, &rec) != nil || strings.TrimSpace(rec.DeviceID) == "" {
+		nameKey := strings.ToLower(strings.TrimSpace(e.rec.DeviceName))
+		if nameKey == "" || slottedHostNames[nameKey] {
 			continue
 		}
-		// Automatically prune superseded keys previously uploaded by THIS exact machine slot (reinstalls).
-		if dev.HostSlotHash != "" && rec.HostSlotHash == dev.HostSlotHash && rec.DeviceID != dev.DeviceID {
-			if dErr := c.deleteFileContents(ctx, login, "devices/"+it.Name, token, fmt.Sprintf("chore(device): replace superseded key %s from %s", rec.DeviceID, dev.DeviceName), fileSHA); dErr == nil {
+		prev, ok := newestUnslottedByName[nameKey]
+		if !ok || e.rec.UpdatedAt.After(prev.rec.UpdatedAt) {
+			newestUnslottedByName[nameKey] = e
+		}
+	}
+
+	var discoveredRecords []GitHubVaultDeviceRecord
+	for _, e := range fetched {
+		if !e.valid {
+			continue
+		}
+		rec := e.rec
+		if rec.DeviceID == dev.DeviceID {
+			discoveredRecords = append(discoveredRecords, rec)
+			continue
+		}
+		slot := strings.TrimSpace(rec.HostSlotHash)
+		nameKey := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+		selfNameKey := strings.ToLower(strings.TrimSpace(dev.DeviceName))
+
+		shouldPrune := false
+		switch {
+		case dev.HostSlotHash != "" && slot == dev.HostSlotHash:
+			// Reinstall on THIS exact physical OS profile slot.
+			shouldPrune = true
+		case slot != "" && newestBySlot[slot].rec.DeviceID != rec.DeviceID && !trustedByID[rec.DeviceID] && !revokedByID[rec.DeviceID]:
+			// Older non-trusted entry sharing an identical non-empty physical HostSlotHash.
+			shouldPrune = true
+		case slot == "" && !trustedByID[rec.DeviceID] && !revokedByID[rec.DeviceID]:
+			if selfNameKey != "" && nameKey == selfNameKey {
+				// Pre-v3.0.11 unslotted entry from this computer's hostname.
+				shouldPrune = true
+			} else if slottedHostNames[nameKey] {
+				// Pre-v3.0.11 ghost from a peer machine that has already upgraded to HostSlotHash.
+				shouldPrune = true
+			} else if newest, ok := newestUnslottedByName[nameKey]; ok && newest.rec.DeviceID != rec.DeviceID {
+				// Older duplicate among multiple unslotted entries for the same peer hostname.
+				shouldPrune = true
+			}
+		}
+
+		if shouldPrune {
+			if dErr := c.deleteFileContents(ctx, login, "devices/"+e.fileName, token, fmt.Sprintf("chore(device): prune stale duplicate key %s (%s)", rec.DeviceID, rec.DeviceName), e.fileSHA); dErr == nil {
 				removeLocalTrustEntry(rec.DeviceID)
 				continue
 			}
@@ -613,30 +735,59 @@ func (c *GitHubVaultClient) ListIncomingSnapshots(ctx context.Context, owner, to
 	if err != nil {
 		return nil, err
 	}
-	var out []GitHubVaultSnapshotSummary
+	var manItems []githubContentsItem
 	for _, it := range items {
-		if !strings.HasSuffix(strings.ToLower(it.Name), ".json") {
-			continue
+		if strings.HasSuffix(strings.ToLower(it.Name), ".json") {
+			manItems = append(manItems, it)
 		}
-		_, raw, ok, gErr := c.getFileContents(ctx, login, "manifests/"+it.Name, token)
-		if gErr != nil || !ok {
-			continue
+	}
+	outSlots := make([]*GitHubVaultSnapshotSummary, len(manItems))
+	if len(manItems) > 0 {
+		jobs := make(chan int, len(manItems))
+		workers := 4
+		if len(manItems) < workers {
+			workers = len(manItems)
 		}
-		var meta GitHubVaultManifestBlob
-		if json.Unmarshal(raw, &meta) != nil || meta.SnapshotPath == "" {
-			continue
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					it := manItems[idx]
+					_, raw, ok, gErr := c.getFileContents(ctx, login, "manifests/"+it.Name, token)
+					if gErr != nil || !ok {
+						continue
+					}
+					var meta GitHubVaultManifestBlob
+					if json.Unmarshal(raw, &meta) != nil || meta.SnapshotPath == "" {
+						continue
+					}
+					if _, vErr := ValidateSafeGitHubVaultSubpath(meta.SnapshotPath); vErr != nil {
+						continue
+					}
+					outSlots[idx] = &GitHubVaultSnapshotSummary{
+						AccountName:     accName,
+						AccountUsername: login,
+						SnapshotPath:    meta.SnapshotPath,
+						Manifest:        meta.Manifest,
+						SizeBytes:       meta.SizeBytes,
+						FromOtherDevice: currentDeviceID == "" || meta.Manifest.DeviceID != currentDeviceID,
+					}
+				}
+			}()
 		}
-		if _, vErr := ValidateSafeGitHubVaultSubpath(meta.SnapshotPath); vErr != nil {
-			continue
+		for i := range manItems {
+			jobs <- i
 		}
-		out = append(out, GitHubVaultSnapshotSummary{
-			AccountName:     accName,
-			AccountUsername: login,
-			SnapshotPath:    meta.SnapshotPath,
-			Manifest:        meta.Manifest,
-			SizeBytes:       meta.SizeBytes,
-			FromOtherDevice: currentDeviceID == "" || meta.Manifest.DeviceID != currentDeviceID,
-		})
+		close(jobs)
+		wg.Wait()
+	}
+	out := make([]GitHubVaultSnapshotSummary, 0, len(manItems))
+	for _, slot := range outSlots {
+		if slot != nil {
+			out = append(out, *slot)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Manifest.CreatedAt.After(out[j].Manifest.CreatedAt)

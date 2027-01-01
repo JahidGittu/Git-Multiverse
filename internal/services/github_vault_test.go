@@ -451,11 +451,12 @@ func TestDeviceVaultSelfPruneAndStaleCleanup(t *testing.T) {
 	// Seed legacy v3.0.10 duplicate entries (no HostSlotHash): 1 matching self DeviceName + 3 for PEER-PC
 	ageID, _ := age.GenerateHybridIdentity()
 	sampleID := ageID.Recipient().String()
-	legacyPut := func(id, name string, updated time.Time) {
+	legacyPut := func(id, name, slot string, updated time.Time) {
 		b, _ := json.Marshal(GitHubVaultDeviceRecord{
 			DeviceID:     id,
 			DeviceName:   name,
 			AgeRecipient: sampleID,
+			HostSlotHash: slot,
 			UpdatedAt:    updated,
 		})
 		fake.mu.Lock()
@@ -464,29 +465,55 @@ func TestDeviceVaultSelfPruneAndStaleCleanup(t *testing.T) {
 		fake.mu.Unlock()
 	}
 	now := time.Now().UTC()
-	legacyPut("legacy-self-old", dev2.DeviceName, now.Add(-3*time.Hour))
-	legacyPut("peer-oldest", "DESKTOP-PEER", now.Add(-48*time.Hour))
-	legacyPut("peer-middle", "DESKTOP-PEER", now.Add(-24*time.Hour))
-	legacyPut("peer-newest", "DESKTOP-PEER", now.Add(-1*time.Hour))
+	legacyPut("legacy-self-old", dev2.DeviceName, "", now.Add(-3*time.Hour))
+	legacyPut("peer-oldest", "DESKTOP-PEER", "", now.Add(-48*time.Hour))
+	legacyPut("peer-middle", "DESKTOP-PEER", "", now.Add(-24*time.Hour))
+	legacyPut("peer-newest", "DESKTOP-PEER", "", now.Add(-1*time.Hour))
+	legacyPut("upgraded-legacy-ghost", "DESKTOP-UPGRADED", "", now.Add(-12*time.Hour))
+	legacyPut("upgraded-slotted", "DESKTOP-UPGRADED", "slot:peer-upgraded-hash", now.Add(-10*time.Minute))
 
 	if _, err := SyncGitHubDeviceRing(ctx, dbA, userA, "personal"); err != nil {
 		t.Fatalf("sync legacy duplicates: %v", err)
 	}
-	pruneRes, err := PruneStaleVaultDevices(ctx, dbA, userA)
-	if err != nil {
-		t.Fatalf("PruneStaleVaultDevices failed: %v", err)
-	}
-	if pruneRes.RemovedCount != 3 || pruneRes.VaultDeletedCount != 3 {
-		t.Fatalf("expected 3 stale duplicates removed from vault, got %+v", pruneRes)
-	}
-
 	recs, _ := ListDeviceTrustRecords()
 	var remainingIDs []string
 	for _, r := range recs {
 		remainingIDs = append(remainingIDs, r.DeviceID)
 	}
-	if len(recs) != 2 || !strings.Contains(strings.Join(remainingIDs, ","), "peer-newest") {
-		t.Fatalf("expected only self + peer-newest remaining, got %+v", remainingIDs)
+	if len(recs) != 3 || !strings.Contains(strings.Join(remainingIDs, ","), "peer-newest") || !strings.Contains(strings.Join(remainingIDs, ","), "upgraded-slotted") {
+		t.Fatalf("expected SyncGitHubDeviceRing to auto-prune legacy reinstalls down to self + peer-newest + upgraded-slotted, got %+v", remainingIDs)
+	}
+	fake.mu.Lock()
+	_, legacySelfInVault := fake.files["devices/legacy-self-old.json"]
+	_, legacyUpgradedGhostInVault := fake.files["devices/upgraded-legacy-ghost.json"]
+	_, peerOldestInVault := fake.files["devices/peer-oldest.json"]
+	fake.mu.Unlock()
+	if legacySelfInVault || legacyUpgradedGhostInVault || peerOldestInVault {
+		t.Fatalf("expected auto-prune to delete superseded unslotted keys from vault (self=%v upgradedGhost=%v peerOld=%v)",
+			legacySelfInVault, legacyUpgradedGhostInVault, peerOldestInVault)
+	}
+
+	// Verify explicit PruneStaleVaultDevices also cleans manual duplicates added after initial sync (e.g., pending clone of an already-trusted name)
+	if err := ApproveTrustedDevice("peer-newest"); err != nil {
+		t.Fatalf("ApproveTrustedDevice failed: %v", err)
+	}
+	legacyPut("peer-late-unslotted-dup", "DESKTOP-PEER", "", now.Add(-2*time.Hour))
+	_, _ = ReconcileGitHubVaultDevices([]GitHubVaultDeviceRecord{
+		{DeviceID: "peer-newest", DeviceName: "DESKTOP-PEER", AgeRecipient: sampleID, UpdatedAt: now.Add(-1 * time.Hour)},
+		{DeviceID: "upgraded-slotted", DeviceName: "DESKTOP-UPGRADED", AgeRecipient: sampleID, HostSlotHash: "slot:peer-upgraded-hash", UpdatedAt: now.Add(-10 * time.Minute)},
+		{DeviceID: "peer-late-unslotted-dup", DeviceName: "DESKTOP-PEER", AgeRecipient: sampleID, UpdatedAt: now.Add(-2 * time.Hour)},
+	})
+	pruneRes, err := PruneStaleVaultDevices(ctx, dbA, userA)
+	if err != nil {
+		t.Fatalf("PruneStaleVaultDevices failed: %v", err)
+	}
+	if pruneRes.RemovedCount != 1 || pruneRes.VaultDeletedCount != 1 {
+		t.Fatalf("expected 1 stale duplicate removed from vault, got %+v", pruneRes)
+	}
+
+	// Purge upgraded-slotted and peer-newest explicitly from GitHub Vault & registry
+	if err := PurgeTrustedDevice(ctx, dbA, userA, "upgraded-slotted", true); err != nil {
+		t.Fatalf("PurgeTrustedDevice upgraded-slotted failed: %v", err)
 	}
 
 	// Purge peer-newest explicitly from GitHub Vault & registry

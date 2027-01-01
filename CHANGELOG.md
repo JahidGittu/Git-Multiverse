@@ -2,6 +2,18 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.15] - 2027-01-01
+
+### Fixed & Improved
+- **Automatic Stale & Legacy Device Pruning (`github_vault_sync.go`, `device_trust.go`):**
+  - `SyncDevicePublicKeyRing` and `ReconcileGitHubVaultDevices` now automatically prune pre-`v3.0.11` unslotted (`HostSlotHash == ""`) non-trusted duplicates matching the current PC hostname, peer hostnames that have already upgraded to `HostSlotHash`, and older non-trusted duplicates of the same hostname, removing dead ghost keys from GitHub Vault (`devices/*.json`) and local `device_trust_registry.json` cleanly without requiring manual cleanup.
+  - Added bounded 4-worker concurrency when fetching `devices/*.json` and `manifests/*.json` in GitHub Private Vault to avoid sequential latency stalls.
+- **1-Click Auto-Restart Updater & Rate-Limit Fallback (`App.tsx`, `SystemView.tsx`, `updater.go`):**
+  - Clicking **Update** in the top header or Settings now downloads, verifies SHA-256 + PE headers, and **automatically** closes, swaps, and relaunches the updated app once 100% ready—no second click required (`Restart to Update` remains as fallback for pre-staged updates on startup).
+  - Added zero-quota `github.com/.../releases/latest` redirect + `checksums.txt` fallback in `CheckForUpdatesForTarget` whenever the unauthenticated GitHub REST API hits HTTP `403`/`429` rate limits on shared IPs.
+- **Devices Table Filter Wrap (`DevicesSyncView.tsx`):**
+  - Adjusted responsive breakpoint on the Registered Devices header bar (`lg:flex-row`) so filter pills and search stay uncrowded at `1280px` desktop window widths.
+
 ## [3.0.14] - 2027-01-01
 
 ### Security & Release

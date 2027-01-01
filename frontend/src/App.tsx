@@ -358,6 +358,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [focusRootsSection, setFocusRootsSection] = useState(false);
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
   const prevUpdatePhaseRef = useRef<string>('idle');
+  const autoInstallWhenReadyRef = useRef<boolean>(false);
   const [bootPhase, setBootPhase] = useState<'core' | 'repos' | 'done'>('core');
   const [splashMounted, setSplashMounted] = useState(
     () => !(typeof window !== 'undefined' && window.innerWidth <= 700 && window.innerHeight <= 520)
@@ -696,32 +697,9 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     return next;
   }, []);
 
-  const handleStartBackgroundUpdate = useCallback(async () => {
-    const cur = updateState;
-    if (cur && cur.updateAvailable && !cur.supportsInAppInstall) {
-      if (cur.releaseUrl) {
-        await openExternalURL(cur.releaseUrl).catch(() => {});
-      }
-      return;
-    }
-    try {
-      const next = await startBackgroundUpdate();
-      prevUpdatePhaseRef.current = next.state;
-      setUpdateState(next);
-      if (next.state === 'error') {
-        toast(next.errorMessage || 'Update download failed', 'error');
-      } else if (next.state === 'ready') {
-        toast(`Update v${next.latestVersion} is verified and ready to install.`, 'success');
-      } else if (next.state === 'downloading') {
-        toast(`Downloading v${next.latestVersion} in the background...`, 'info');
-      }
-    } catch (err) {
-      toast(String(err), 'error');
-    }
-  }, [toast, updateState]);
-
   const handleRestartToUpdate = useCallback(async () => {
     if (updateState?.state === 'installing') return;
+    autoInstallWhenReadyRef.current = false;
     prevUpdatePhaseRef.current = 'installing';
     setUpdateState((prev) =>
       prev
@@ -744,6 +722,35 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
     }
   }, [toast, updateState?.state]);
 
+  const handleStartBackgroundUpdate = useCallback(async () => {
+    const cur = updateState;
+    if (cur && cur.updateAvailable && !cur.supportsInAppInstall) {
+      if (cur.releaseUrl) {
+        await openExternalURL(cur.releaseUrl).catch(() => {});
+      }
+      return;
+    }
+    try {
+      autoInstallWhenReadyRef.current = true;
+      const next = await startBackgroundUpdate();
+      prevUpdatePhaseRef.current = next.state;
+      setUpdateState(next);
+      if (next.state === 'error') {
+        autoInstallWhenReadyRef.current = false;
+        toast(next.errorMessage || 'Update download failed', 'error');
+      } else if (next.state === 'ready') {
+        autoInstallWhenReadyRef.current = false;
+        toast(`Update v${next.latestVersion} verified — installing & restarting...`, 'info');
+        await handleRestartToUpdate();
+      } else if (next.state === 'downloading') {
+        toast(`Downloading v${next.latestVersion} in background — app will auto-restart when verified.`, 'info');
+      }
+    } catch (err) {
+      autoInstallWhenReadyRef.current = false;
+      toast(String(err), 'error');
+    }
+  }, [handleRestartToUpdate, toast, updateState]);
+
   useEffect(() => {
     if (updateState?.state !== 'downloading' && updateState?.state !== 'installing') {
       return;
@@ -757,9 +764,16 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         prevUpdatePhaseRef.current = next.state;
         setUpdateState(next);
         if (prevPhase === 'downloading' && next.state === 'ready') {
-          toast(`v${next.latestVersion} downloaded & SHA-256 verified. Click Restart to Update.`, 'success');
-          addLog('system', `Update v${next.latestVersion} staged & verified`);
+          addLog('system', `Update v${next.latestVersion} staged & SHA-256 verified`);
+          if (autoInstallWhenReadyRef.current) {
+            autoInstallWhenReadyRef.current = false;
+            toast(`v${next.latestVersion} verified — restarting cleanly to apply...`, 'info');
+            void handleRestartToUpdate();
+          } else {
+            toast(`v${next.latestVersion} downloaded & SHA-256 verified. Click Restart to Update.`, 'success');
+          }
         } else if (prevPhase === 'downloading' && next.state === 'error') {
+          autoInstallWhenReadyRef.current = false;
           toast(next.errorMessage || 'Background update download failed', 'error');
         } else if (!isWailsRuntime() && prevPhase === 'installing' && next.state === 'idle') {
           toast(`Preview simulated update to v${next.currentVersion}`, 'success');
@@ -772,7 +786,7 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [addLog, toast, updateState?.state]);
+  }, [addLog, handleRestartToUpdate, toast, updateState?.state]);
 
   useEffect(() => {
     const rt = (window as { runtime?: { EventsOn?: (event: string, cb: (data: string) => void) => () => void } }).runtime;
@@ -1803,10 +1817,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                       updateState.state === 'ready'
                         ? `Restart GitMultiverse to install verified v${updateState.latestVersion}`
                         : updateState.state === 'downloading'
-                          ? `Downloading v${updateState.latestVersion} in background (${updateState.percent ?? 0}%)`
+                          ? `Downloading v${updateState.latestVersion} in background (${updateState.percent ?? 0}%) — restarts automatically when ready`
                           : updateState.state === 'installing'
                             ? `Installing v${updateState.latestVersion} & restarting...`
-                            : `Download v${updateState.latestVersion} in background while you work`
+                            : `Download, verify SHA-256, and automatically restart to update to v${updateState.latestVersion}`
                     }
                     className={`h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
                       updateState.state === 'ready' || updateState.state === 'installing'

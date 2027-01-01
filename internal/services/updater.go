@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,9 +34,11 @@ const (
 )
 
 const (
-	defaultReleasesAPI = "https://api.github.com/repos/JahidGittu/Git-Multiverse/releases/latest"
-	maxManifestBytes   = 2 << 20   // 2 MiB
-	maxAssetBytes      = 150 << 20 // 150 MiB
+	defaultReleasesAPI    = "https://api.github.com/repos/JahidGittu/Git-Multiverse/releases/latest"
+	defaultWebLatestURL   = "https://github.com/JahidGittu/Git-Multiverse/releases/latest"
+	defaultWebReleasesURL = "https://github.com/JahidGittu/Git-Multiverse/releases"
+	maxManifestBytes      = 2 << 20   // 2 MiB
+	maxAssetBytes         = 150 << 20 // 150 MiB
 )
 
 // UpdateCheckResult summarizes whether a newer GitMultiverse release is available on GitHub.
@@ -688,6 +692,13 @@ func CheckForUpdatesForTarget(ctx context.Context, currentVersion string, target
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			if endpoint == defaultReleasesAPI || strings.TrimSpace(os.Getenv("GITM_UPDATE_WEB_LATEST_URL")) != "" {
+				if webRes, wErr := checkUpdatesViaWebRedirect(reqCtx, strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"), target); wErr == nil {
+					return webRes, nil
+				}
+			}
+		}
 		return nil, fmt.Errorf("GitHub releases returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
@@ -724,6 +735,137 @@ func CheckForUpdatesForTarget(ctx context.Context, currentVersion string, target
 		}
 	}
 	out.ChecksumURL = checksumURL
+	return out, nil
+}
+
+func isAllowedTestingOverrideURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	ip := net.ParseIP(host)
+	return (u.Scheme == "http" || u.Scheme == "https") && (host == "localhost" || (ip != nil && ip.IsLoopback()))
+}
+
+func sanitizeSemverTagStrict(tag string) string {
+	t := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+	t = strings.TrimPrefix(t, "V")
+	parts := strings.Split(t, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	for _, p := range parts {
+		if p == "" || len(p) > 6 {
+			return ""
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return ""
+			}
+		}
+	}
+	return parts[0] + "." + parts[1] + "." + parts[2]
+}
+
+// checkUpdatesViaWebRedirect bypasses GitHub's 60 req/hr unauthenticated REST API quota by resolving
+// `github.com/<owner>/<repo>/releases/latest` -> 302 tag URL + `checksums.txt`.
+func checkUpdatesViaWebRedirect(ctx context.Context, cur string, target UpdateTargetKind) (*UpdateCheckResult, error) {
+	webURL := defaultWebLatestURL
+	downloadBase := defaultWebReleasesURL + "/download"
+	releaseTagBase := defaultWebReleasesURL + "/tag"
+
+	if override := strings.TrimSpace(os.Getenv("GITM_UPDATE_WEB_LATEST_URL")); override != "" {
+		if !isAllowedTestingOverrideURL(override) {
+			return nil, errors.New("invalid test web redirect URL")
+		}
+		u, _ := url.Parse(override)
+		origin := u.Scheme + "://" + u.Host
+		webURL = override
+		downloadBase = origin + "/releases/download"
+		releaseTagBase = origin + "/releases/tag"
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	noRedir := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, webURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "GitMultiverse/"+cur)
+	resp, err := noRedir.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("expected redirect from %s, got HTTP %d", webURL, resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return nil, errors.New("missing Location header on releases/latest redirect")
+	}
+	locURL, err := url.Parse(loc)
+	if err != nil {
+		return nil, err
+	}
+	segs := strings.Split(strings.Trim(locURL.Path, "/"), "/")
+	if len(segs) == 0 {
+		return nil, errors.New("empty release redirect path")
+	}
+	latest := sanitizeSemverTagStrict(segs[len(segs)-1])
+	if latest == "" {
+		return nil, fmt.Errorf("unrecognized release tag in redirect: %q", segs[len(segs)-1])
+	}
+
+	tag := "v" + latest
+	checksumURL := fmt.Sprintf("%s/%s/checksums.txt", downloadBase, tag)
+	out := &UpdateCheckResult{
+		CurrentVersion:  cur,
+		LatestVersion:   latest,
+		UpdateAvailable: CompareSemver(latest, cur) > 0,
+		ReleaseURL:      fmt.Sprintf("%s/%s", releaseTagBase, tag),
+		ChecksumURL:     checksumURL,
+	}
+
+	csReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, checksumURL, nil)
+	if err != nil {
+		return out, nil
+	}
+	csReq.Header.Set("User-Agent", "GitMultiverse/"+cur)
+	csResp, err := updateHTTPClient.Do(csReq)
+	if err != nil {
+		return out, nil
+	}
+	defer func() { _ = csResp.Body.Close() }()
+	if csResp.StatusCode == http.StatusOK {
+		scanner := bufio.NewScanner(io.LimitReader(csResp.Body, maxManifestBytes))
+		for scanner.Scan() {
+			fields := strings.Fields(scanner.Text())
+			if len(fields) < 2 {
+				continue
+			}
+			name := filepath.Base(fields[1])
+			lower := strings.ToLower(name)
+			matched := false
+			if target == UpdateTargetCLI {
+				matched = matchesPlatformCLIAsset(lower, runtime.GOOS, runtime.GOARCH)
+			} else {
+				matched = matchesPlatformDesktopAsset(lower, runtime.GOOS, runtime.GOARCH)
+			}
+			if matched {
+				out.AssetName = name
+				out.DownloadURL = fmt.Sprintf("%s/%s/%s", downloadBase, tag, name)
+				break
+			}
+		}
+	}
 	return out, nil
 }
 

@@ -204,9 +204,11 @@ func ListDeviceTrustRecords() ([]DeviceTrustRecord, error) {
 func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, error) {
 	selfDev, _ := EnsureDeviceIdentity()
 	selfID := ""
+	selfNameKey := ""
 	selfSlot := ""
 	if selfDev != nil {
 		selfID = selfDev.DeviceID
+		selfNameKey = strings.ToLower(strings.TrimSpace(selfDev.DeviceName))
 		selfSlot = selfDev.HostSlotHash
 	}
 
@@ -217,8 +219,25 @@ func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, e
 	changed := false
 	now := time.Now().UTC()
 
+	slottedHosts := make(map[string]bool)
+	if selfSlot != "" && selfNameKey != "" {
+		slottedHosts[selfNameKey] = true
+	}
+	for _, r := range records {
+		if strings.TrimSpace(r.HostSlotHash) != "" {
+			nk := strings.ToLower(strings.TrimSpace(r.DeviceName))
+			if nk != "" {
+				slottedHosts[nk] = true
+			}
+		}
+	}
+
 	for id, rec := range reg {
-		if (selfID != "" && id == selfID) || (selfSlot != "" && rec.HostSlotHash == selfSlot) {
+		nk := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+		isSelfSlotDup := (selfID != "" && id == selfID) || (selfSlot != "" && rec.HostSlotHash == selfSlot)
+		isOwnLegacyGhost := rec.HostSlotHash == "" && rec.TrustStatus == DeviceTrustStatusPending && selfNameKey != "" && nk == selfNameKey
+		isUpgradedPeerLegacyGhost := rec.HostSlotHash == "" && rec.TrustStatus == DeviceTrustStatusPending && slottedHosts[nk]
+		if isSelfSlotDup || isOwnLegacyGhost || isUpgradedPeerLegacyGhost {
 			delete(reg, id)
 			changed = true
 		}
@@ -226,8 +245,14 @@ func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, e
 
 	for _, r := range records {
 		id := strings.TrimSpace(r.DeviceID)
+		nk := strings.ToLower(strings.TrimSpace(r.DeviceName))
 		if id == "" || (selfID != "" && id == selfID) || (selfSlot != "" && r.HostSlotHash == selfSlot) {
 			continue
+		}
+		if strings.TrimSpace(r.HostSlotHash) == "" && selfNameKey != "" && nk == selfNameKey {
+			if existing, ok := reg[id]; !ok || existing.TrustStatus == DeviceTrustStatusPending {
+				continue
+			}
 		}
 		var updatedAtPtr *time.Time
 		if !r.UpdatedAt.IsZero() {

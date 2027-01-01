@@ -309,7 +309,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.14'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.15'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -590,13 +590,13 @@ export default function SystemView({
                   ) : null}
                 </div>
                 <p className="text-xs text-app-muted">
-                  Downloads verified GitHub Releases in the background and restarts cleanly to apply. Current version:{' '}
-                  <code className="font-mono text-app-text">v{sysInfo?.appVersion || activeUpdateState?.currentVersion || '3.0.14'}</code>
+                  Downloads verified GitHub Releases in the background and restarts automatically to apply. Current version:{' '}
+                  <code className="font-mono text-app-text">v{sysInfo?.appVersion || activeUpdateState?.currentVersion || '3.0.15'}</code>
                 </p>
                 {activeUpdateState?.state === 'ready' ? (
                   <div className="text-xs text-app-ok flex items-center gap-1.5">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    SHA-256 verified and staged. Click Restart to Update whenever you are ready.
+                    SHA-256 verified and ready to install.
                   </div>
                 ) : activeUpdateState?.state === 'error' && activeUpdateState.errorMessage ? (
                   <div className="text-xs text-app-err">{activeUpdateState.errorMessage}</div>
@@ -698,7 +698,7 @@ export default function SystemView({
                     {activeUpdateState?.supportsInAppInstall
                       ? activeUpdateState.state === 'error'
                         ? `Retry Update v${activeUpdateState.latestVersion}`
-                        : `Download Update v${activeUpdateState.latestVersion}`
+                        : `Update to v${activeUpdateState.latestVersion}`
                       : `Install v${activeUpdateState?.latestVersion || updateInfo?.latestVersion}`}
                   </button>
                 )}

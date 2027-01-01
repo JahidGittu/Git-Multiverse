@@ -824,7 +824,7 @@ export default function DevicesSyncView({
 
           {/* Registered Devices Table + Selected Inspector (Design Spec) */}
           <div className="surface overflow-hidden">
-            <div className="px-5 py-4 border-b border-app-border flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-app-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-app-text">
                   {deviceFilter === 'trusted'

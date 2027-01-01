@@ -305,10 +305,37 @@ func TestDesktopStagedUpdater_VerifySwapAndGuards(t *testing.T) {
 		if pErr != nil || ver != "3.0.99" || cmd == nil || len(cmd.Args) < 6 {
 			t.Fatalf("PrepareStagedRestartCommand failed: cmd=%v ver=%q err=%v", cmd, ver, pErr)
 		}
-		// Tamper detection right before restart
-		_ = os.WriteFile(desktopStagedPath(targetExe), []byte("MZtampered"), 0755)
-		if _, _, tErr := PrepareStagedRestartCommand("3.0.12", targetExe); tErr == nil {
-			t.Fatalf("expected PrepareStagedRestartCommand to refuse tampered staged binary")
+	// Tamper detection right before restart
+	_ = os.WriteFile(desktopStagedPath(targetExe), []byte("MZtampered"), 0755)
+	if _, _, tErr := PrepareStagedRestartCommand("3.0.12", targetExe); tErr == nil {
+		t.Fatalf("expected PrepareStagedRestartCommand to refuse tampered staged binary")
+	}
+	}
+
+	// Verify 403 rate-limit fallback resolves tag + asset via /releases/latest redirect + checksums.txt
+	var webSrv *httptest.Server
+	webSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/latest":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		case "/releases/latest":
+			http.Redirect(w, r, webSrv.URL+"/releases/tag/v3.0.99", http.StatusFound)
+		case "/releases/download/v3.0.99/checksums.txt":
+			_, _ = w.Write([]byte(expectedSHA + "  " + assetName + "\n"))
+		default:
+			http.NotFound(w, r)
 		}
+	}))
+	defer webSrv.Close()
+	t.Setenv("GITM_UPDATE_API_URL", webSrv.URL+"/api/latest")
+	t.Setenv("GITM_UPDATE_WEB_LATEST_URL", webSrv.URL+"/releases/latest")
+
+	fbInfo, err := CheckForUpdatesForTarget(context.Background(), "3.0.14", UpdateTargetDesktop)
+	if err != nil {
+		t.Fatalf("rate-limit web redirect fallback failed: %v", err)
+	}
+	if !fbInfo.UpdateAvailable || fbInfo.LatestVersion != "3.0.99" || fbInfo.AssetName != assetName || !strings.HasSuffix(fbInfo.DownloadURL, "/"+assetName) {
+		t.Fatalf("unexpected fallback result: %+v", fbInfo)
 	}
 }
