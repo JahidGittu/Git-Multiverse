@@ -54,7 +54,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 const MIT_LICENSE_TEXT = `MIT License
 
-Copyright (c) 2026 GitMultiverse
+Copyright (c) 2024-2027 Jahid Hossen (GitMultiverse)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -438,7 +438,7 @@ export default function SetupWizardView({ onEnterWorkbench }: SetupWizardViewPro
                 <div className="text-[13px] font-bold tracking-tight text-white leading-tight truncate">
                   GitMultiverse
                 </div>
-                <div className="text-[10px] text-slate-400 font-medium">Version 3.0.12</div>
+                <div className="text-[10px] text-slate-400 font-medium">Version 3.0.13</div>
               </div>
             </div>
 

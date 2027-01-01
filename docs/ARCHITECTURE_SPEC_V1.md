@@ -1,12 +1,12 @@
 # GitMultiverse Architecture Specification v1.0
 
-**Status:** v3.0.0 Local-First Baseline (Stages 0–5 & 7 Verified locally; **Stage 6 Hosted Control Plane remains PLANNED**)
+**Status:** `v3.0.x` Local-First Baseline (Stages 0–5 & 7 Verified locally since `v3.0.0`; **Stage 6 Hosted Control Plane remains PLANNED**)
 
 **Product principle:** Powerful under the hood. Simple on the surface.
 
 **Scope:** Local-first developer identity, independent workspaces, collaboration, repository routing, secret protection, and secure work handoff.
 
-> **Implementation boundary:** Local-first foundations defined in Stages 0–5 & Stage 7 (`ContextResolver`, local/organization workspaces, role bindings, metadata-bound Vault v3 & temporary leases, allowlisted multi-device sync governance, and productivity additions) are implemented and verified in `v3.0.0` alongside [`ADR_AND_RELEASE_GATE.md`](./ADR_AND_RELEASE_GATE.md). **Stage 6 (`Hosted Control Plane`)**—hosted dashboard, server-side authorization, realtime approvals/revocation relay, SSO/SAML, billing, and enterprise controls—remains **PLANNED** and is **not** implemented in `v3.0.0`.
+> **Implementation boundary:** Local-first foundations defined in Stages 0–5 & Stage 7 (`ContextResolver`, local/organization workspaces, role bindings, metadata-bound Vault v3 & temporary leases, allowlisted multi-device sync governance, and productivity additions) were introduced in `v3.0.0` and continue across `v3.0.x` alongside [`ADR_AND_RELEASE_GATE.md`](./ADR_AND_RELEASE_GATE.md). **Stage 6 (`Hosted Control Plane`)**—hosted dashboard, server-side authorization, realtime approvals/revocation relay, SSO/SAML, billing, and enterprise controls—remains **PLANNED** and is **not** implemented in `v3.0.x`.
 
 ---
 
@@ -424,7 +424,7 @@ Vault metadata (`GITM-VAULT-VER=3`), device recipient enrollment, temporary acce
 
 Per-workspace sync routes, destination allowlists, conflict-safe snapshots, resumable transfer, opt-in LAN/GitHub private relay, and offline trust refresh.
 
-### Stage 6 — hosted control plane `[PLANNED — Not in v3.0.0]`
+### Stage 6 — hosted control plane `[PLANNED — Not in v3.0.x]`
 
 Only when validated demand justifies it: hosted workspace dashboard, realtime approvals, server-side authorization, encrypted relay, billing, and enterprise controls.
 

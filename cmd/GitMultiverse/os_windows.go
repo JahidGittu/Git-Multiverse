@@ -12,14 +12,30 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/installer"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"gorm.io/gorm"
 )
+
+func platformWaitForProcessExit(pid int, timeout time.Duration) {
+	if pid <= 0 {
+		return
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		time.Sleep(600 * time.Millisecond)
+		return
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	ms := uint32(timeout.Milliseconds())
+	_, _ = windows.WaitForSingleObject(h, ms)
+}
 
 func platformRunUninstaller() {
 	installer.RunUninstaller()

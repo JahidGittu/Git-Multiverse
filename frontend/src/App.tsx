@@ -4,15 +4,18 @@ import {
   Bell,
   ChevronRight,
   Copy,
+  DownloadCloud,
   FolderGit2,
   HelpCircle,
   KeyRound,
   Laptop,
   LayoutDashboard,
+  Loader2,
   Minus,
   Moon,
   PanelLeft,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   Square,
@@ -44,11 +47,14 @@ import DevicesSyncView, { type DevicesSubTab } from './views/DevicesSyncView';
 import {
   analyzeError,
   applyRescueFix,
+  checkForUpdates,
+  consumePostUpdateNotice,
   getAccounts,
   getAuditLogs,
   getBootMode,
   getCloneHistory,
   getDashboardStats,
+  getDesktopUpdateState,
   getDirectoryRules,
   getInitialRepo,
   getPatterns,
@@ -58,14 +64,17 @@ import {
   getWorkbenchState,
   importGitAccounts,
   inspectRepoConfig,
+  installStagedUpdateAndRestart,
   isWailsRuntime,
   launchUninstallerAndQuit,
   listGitHubVaultSnapshots,
+  openExternalURL,
   runInstallation,
   saveWorkbenchState,
   scanRepositories,
   selectDirectory,
   shouldShowInstaller,
+  startBackgroundUpdate,
   switchProfile,
   unsetRepoConfig,
   verifySessionLockPasscode,
@@ -78,6 +87,7 @@ import type {
   Account,
   AuditLog,
   CloneEntry,
+  DesktopUpdateState,
   DashboardStats,
   DirectoryRule,
   GitHubVaultSnapshotSummary,
@@ -346,6 +356,8 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
   const [inspecting, setInspecting] = useState(false);
   const [logs, setLogs] = useState<OutputLogEntry[]>([]);
   const [focusRootsSection, setFocusRootsSection] = useState(false);
+  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
+  const prevUpdatePhaseRef = useRef<string>('idle');
   const [bootPhase, setBootPhase] = useState<'core' | 'repos' | 'done'>('core');
   const [splashMounted, setSplashMounted] = useState(
     () => !(typeof window !== 'undefined' && window.innerWidth <= 700 && window.innerHeight <= 520)
@@ -652,9 +664,115 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
         await scanRepos();
       } finally {
         setBootPhase('done');
+        void (async () => {
+          const updatedTo = await consumePostUpdateNotice().catch(() => '');
+          if (updatedTo) {
+            toast(`GitMultiverse updated to v${updatedTo}`, 'success');
+            addLog('system', `Updated to v${updatedTo} cleanly`);
+          }
+          const initialUpd = await getDesktopUpdateState().catch(() => null);
+          if (initialUpd) {
+            prevUpdatePhaseRef.current = initialUpd.state;
+            setUpdateState(initialUpd);
+          }
+          try {
+            await checkForUpdates();
+            const synced = await getDesktopUpdateState();
+            prevUpdatePhaseRef.current = synced.state;
+            setUpdateState(synced);
+          } catch {
+            // Keep offline startup silent if GitHub Releases is unreachable.
+          }
+        })();
       }
     })();
-  }, [initialBootRepo, refreshAll, scanRepos]);
+  }, [addLog, initialBootRepo, refreshAll, scanRepos, toast]);
+
+  const handleCheckForUpdates = useCallback(async (): Promise<DesktopUpdateState | null> => {
+    await checkForUpdates();
+    const next = await getDesktopUpdateState();
+    prevUpdatePhaseRef.current = next.state;
+    setUpdateState(next);
+    return next;
+  }, []);
+
+  const handleStartBackgroundUpdate = useCallback(async () => {
+    const cur = updateState;
+    if (cur && cur.updateAvailable && !cur.supportsInAppInstall) {
+      if (cur.releaseUrl) {
+        await openExternalURL(cur.releaseUrl).catch(() => {});
+      }
+      return;
+    }
+    try {
+      const next = await startBackgroundUpdate();
+      prevUpdatePhaseRef.current = next.state;
+      setUpdateState(next);
+      if (next.state === 'error') {
+        toast(next.errorMessage || 'Update download failed', 'error');
+      } else if (next.state === 'ready') {
+        toast(`Update v${next.latestVersion} is verified and ready to install.`, 'success');
+      } else if (next.state === 'downloading') {
+        toast(`Downloading v${next.latestVersion} in the background...`, 'info');
+      }
+    } catch (err) {
+      toast(String(err), 'error');
+    }
+  }, [toast, updateState]);
+
+  const handleRestartToUpdate = useCallback(async () => {
+    if (updateState?.state === 'installing') return;
+    prevUpdatePhaseRef.current = 'installing';
+    setUpdateState((prev) =>
+      prev
+        ? {
+            ...prev,
+            state: 'installing',
+            message: `Installing v${prev.latestVersion} & restarting...`,
+          }
+        : prev
+    );
+    try {
+      await installStagedUpdateAndRestart();
+    } catch (err) {
+      const latest = await getDesktopUpdateState().catch(() => null);
+      if (latest) {
+        prevUpdatePhaseRef.current = latest.state;
+        setUpdateState(latest);
+      }
+      toast(String(err), 'error');
+    }
+  }, [toast, updateState?.state]);
+
+  useEffect(() => {
+    if (updateState?.state !== 'downloading' && updateState?.state !== 'installing') {
+      return;
+    }
+    let alive = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await getDesktopUpdateState();
+        if (!alive) return;
+        const prevPhase = prevUpdatePhaseRef.current;
+        prevUpdatePhaseRef.current = next.state;
+        setUpdateState(next);
+        if (prevPhase === 'downloading' && next.state === 'ready') {
+          toast(`v${next.latestVersion} downloaded & SHA-256 verified. Click Restart to Update.`, 'success');
+          addLog('system', `Update v${next.latestVersion} staged & verified`);
+        } else if (prevPhase === 'downloading' && next.state === 'error') {
+          toast(next.errorMessage || 'Background update download failed', 'error');
+        } else if (!isWailsRuntime() && prevPhase === 'installing' && next.state === 'idle') {
+          toast(`Preview simulated update to v${next.currentVersion}`, 'success');
+        }
+      } catch {
+        // Ignore transient poll errors while restarting.
+      }
+    }, 350);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [addLog, toast, updateState?.state]);
 
   useEffect(() => {
     const rt = (window as { runtime?: { EventsOn?: (event: string, cb: (data: string) => void) => () => void } }).runtime;
@@ -1663,6 +1781,64 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
 
             {/* Right Controls */}
             <div className="flex items-center gap-1.5 wails-no-drag shrink-0">
+              {updateState &&
+                (updateState.updateAvailable ||
+                  updateState.state === 'downloading' ||
+                  updateState.state === 'ready' ||
+                  updateState.state === 'installing') && (
+                  <button
+                    type="button"
+                    disabled={updateState.state === 'installing'}
+                    onClick={() => {
+                      if (updateState.state === 'ready') {
+                        void handleRestartToUpdate();
+                      } else if (updateState.state === 'downloading') {
+                        setPage('system');
+                        setSystemSub('general');
+                      } else {
+                        void handleStartBackgroundUpdate();
+                      }
+                    }}
+                    title={
+                      updateState.state === 'ready'
+                        ? `Restart GitMultiverse to install verified v${updateState.latestVersion}`
+                        : updateState.state === 'downloading'
+                          ? `Downloading v${updateState.latestVersion} in background (${updateState.percent ?? 0}%)`
+                          : updateState.state === 'installing'
+                            ? `Installing v${updateState.latestVersion} & restarting...`
+                            : `Download v${updateState.latestVersion} in background while you work`
+                    }
+                    className={`h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
+                      updateState.state === 'ready' || updateState.state === 'installing'
+                        ? 'bg-app-ok/15 hover:bg-app-ok/25 text-app-ok border-app-ok/35'
+                        : 'bg-app-accent/15 hover:bg-app-accent/25 text-app-accent-soft border-app-accent/35'
+                    }`}
+                  >
+                    {updateState.state === 'ready' ? (
+                      <>
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>Restart to Update</span>
+                      </>
+                    ) : updateState.state === 'installing' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>Restarting...</span>
+                      </>
+                    ) : updateState.state === 'downloading' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span className="tabular-nums">Updating {updateState.percent ?? 0}%</span>
+                      </>
+                    ) : (
+                      <>
+                        <DownloadCloud className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {updateState.state === 'error' ? 'Retry' : 'Update'} v{updateState.latestVersion}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => setCloneModalOpen(true)}
@@ -1974,6 +2150,10 @@ function DesktopApp({ initialState }: { initialState: WorkbenchUIState }) {
                   activeRepoPath={activeRepoPath}
                   onScanRepos={scanRepos}
                   cliAvailable={stats?.cliAvailable}
+                  updateState={updateState}
+                  onCheckUpdates={handleCheckForUpdates}
+                  onStartBackgroundUpdate={handleStartBackgroundUpdate}
+                  onRestartToUpdate={handleRestartToUpdate}
                 />
               )}
             </ErrorBoundary>

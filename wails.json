@@ -13,8 +13,8 @@
   "info": {
     "companyName": "Jahid Hossen",
     "productName": "GitMultiverse",
-    "productVersion": "3.0.12",
-    "copyright": "Copyright 2026 Jahid Hossen",
+    "productVersion": "3.0.13",
+    "copyright": "Copyright (c) 2024-2027 Jahid Hossen",
     "comments": "Multi-Account Git Identity & Encrypted Environment Workbench"
   },
   "frontend:dir": "frontend",

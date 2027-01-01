@@ -9,7 +9,7 @@ GitMultiverse follows a clean **Open-Core (MIT Core + Private Enterprise Sync)**
 3. **Git Interceptor (`cmd/git-interceptor`) & Domain Services (`pkg/detection`, `pkg/git`, `internal/services`):** Safe URL parsing, OS keystore / DPAPI master key protection, local SQLite store, `includeIf` profile switching, `.env.gitm` V2/V3 vaults, pre-AI checkpoints, and pre-commit secret/identity guardrails.
 4. **Hardened Local HTTP Server Reference (`cmd/backend`, `internal/handlers`, `internal/middleware`):** Included and security-hardened (constant-time session tokens, fail-closed auth, strict CORS origin rejection, IDOR ownership checks) for local self-hosted development.
 
-## Closed-Source Commercial Extensions (`Status: PLANNED — Not Implemented in v3.0.0`)
+## Closed-Source Commercial Extensions (`Status: PLANNED — Not Implemented in v3.0.x`)
 
 Planned future Stage 6 / commercial capabilities live outside this public repository and are **not shipped or implemented** in `v3.0.x`:
 

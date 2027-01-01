@@ -1965,7 +1965,53 @@ func (a *App) ExportSupportBundle(repoPath string) (*services.SupportBundleResul
 }
 
 func (a *App) CheckForUpdates() (*services.UpdateCheckResult, error) {
-	return services.CheckForUpdates(a.safeCtx(), appVersion)
+	exe, _ := os.Executable()
+	info, _, err := services.CheckDesktopUpdateState(a.safeCtx(), appVersion, exe)
+	return info, err
+}
+
+func (a *App) GetDesktopUpdateState() services.DesktopUpdateState {
+	exe, _ := os.Executable()
+	return services.GetDesktopUpdateState(appVersion, exe)
+}
+
+func (a *App) StartBackgroundUpdate() (services.DesktopUpdateState, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return services.DesktopUpdateState{}, err
+	}
+	return services.StartDesktopUpdateDownload(appVersion, exe), nil
+}
+
+func (a *App) InstallStagedUpdateAndRestart() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd, _, err := services.PrepareStagedRestartCommand(appVersion, exe)
+	if err != nil {
+		return err
+	}
+	if sErr := cmd.Start(); sErr != nil {
+		return fmt.Errorf("failed to launch staged updater: %w", sErr)
+	}
+	go func(ctx context.Context) {
+		time.Sleep(150 * time.Millisecond)
+		a.captureAndSaveWindowBounds()
+		_ = a.StopLANReceiveSession()
+		if ctx != nil {
+			wailsRuntime.Quit(ctx)
+		}
+	}(a.ctx)
+	return nil
+}
+
+func (a *App) ConsumePostUpdateNotice() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := postUpdateVersionNotice
+	postUpdateVersionNotice = ""
+	return v
 }
 
 func (a *App) ApplySelfUpdate() (*services.UpdateApplyResult, error) {

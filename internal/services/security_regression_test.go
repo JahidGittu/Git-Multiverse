@@ -2,12 +2,15 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -205,4 +208,107 @@ func TestMasterKeyReadOnlyLoadDoesNotCreate(t *testing.T) {
 		t.Fatalf("loadDeviceMasterKey roundtrip mismatch: got=%q want=%q err=%v", loaded, mk, err)
 	}
 	_ = time.Now()
+}
+
+func TestDesktopStagedUpdater_VerifySwapAndGuards(t *testing.T) {
+	t.Cleanup(func() {
+		desktopUpdateMu.Lock()
+		desktopUpdateState = DesktopUpdateState{}
+		desktopUpdateMu.Unlock()
+	})
+
+	dir := t.TempDir()
+	exeName := "GitMultiverse"
+	if runtime.GOOS == "windows" {
+		exeName = "GitMultiverse.exe"
+	}
+	targetExe := filepath.Join(dir, exeName)
+	if err := os.WriteFile(targetExe, []byte("OLD-BINARY"), 0755); err != nil {
+		t.Fatalf("write targetExe: %v", err)
+	}
+
+	stagedPayload := append([]byte("MZ"), make([]byte, 2048)...)
+	copy(stagedPayload[256:], []byte("NEW-VERIFIED-BINARY-V3013"))
+	sum := sha256.Sum256(stagedPayload)
+	expectedSHA := hex.EncodeToString(sum[:])
+
+	stagedPath := desktopStagedPath(targetExe)
+	if err := os.WriteFile(stagedPath, stagedPayload, 0755); err != nil {
+		t.Fatalf("write stagedPath: %v", err)
+	}
+
+	// Security guard: refuse mismatched directory, unexpected filename, and bad SHA-256
+	if _, _, err := ValidateFinishUpdateParams(stagedPath, filepath.Join(t.TempDir(), exeName), expectedSHA); err == nil {
+		t.Fatalf("expected error for cross-directory target")
+	}
+	if _, _, err := ValidateFinishUpdateParams(stagedPath, filepath.Join(dir, "evil.exe"), expectedSHA); err == nil {
+		t.Fatalf("expected error for non-GitMultiverse binary name")
+	}
+	if _, _, err := ValidateFinishUpdateParams(stagedPath, targetExe, strings.Repeat("0", 64)); err == nil {
+		t.Fatalf("expected SHA-256 mismatch error")
+	}
+
+	// Atomic swap replaces targetExe cleanly after waitFn runs
+	waited := false
+	if err := SwapTargetExecutableAfterPID(stagedPath, targetExe, expectedSHA, 12345, func() { waited = true }); err != nil {
+		t.Fatalf("SwapTargetExecutableAfterPID failed: %v", err)
+	}
+	if !waited {
+		t.Fatalf("expected waitFn to execute before swap")
+	}
+	gotBytes, err := os.ReadFile(targetExe)
+	if err != nil || !strings.Contains(string(gotBytes), "NEW-VERIFIED-BINARY-V3013") {
+		t.Fatalf("targetExe was not replaced cleanly: err=%v len=%d", err, len(gotBytes))
+	}
+	CleanupStagedUpdateArtifacts(targetExe)
+	if _, statErr := os.Stat(stagedPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected staged binary cleaned up")
+	}
+
+	// End-to-end StageDesktopUpdate HTTP download + SHA-256 + PE verification
+	assetName := "GitMultiverse-Windows-" + runtime.GOARCH + "-3.0.99.exe"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v3.0.99",
+				"html_url": srv.URL + "/releases/tag/v3.0.99",
+				"body":     "Release v3.0.99 notes",
+				"assets": []map[string]string{
+					{"name": assetName, "browser_download_url": srv.URL + "/dl/" + assetName},
+					{"name": "checksums.txt", "browser_download_url": srv.URL + "/checksums.txt"},
+				},
+			})
+		case "/checksums.txt":
+			_, _ = w.Write([]byte(expectedSHA + "  " + assetName + "\n"))
+		case "/dl/" + assetName:
+			_, _ = w.Write(stagedPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("GITM_UPDATE_API_URL", srv.URL+"/latest")
+
+	info, st, cErr := CheckDesktopUpdateState(context.Background(), "3.0.12", targetExe)
+	if cErr != nil || !info.UpdateAvailable || st.State != "available" {
+		t.Fatalf("CheckDesktopUpdateState unexpected: info=%+v st=%+v err=%v", info, st, cErr)
+	}
+
+	if runtime.GOOS == "windows" {
+		stagedRes, sErr := StageDesktopUpdate(context.Background(), "3.0.12", targetExe)
+		if sErr != nil || stagedRes.State != "ready" || stagedRes.Percent != 100 || stagedRes.VerifiedSHA256 != expectedSHA {
+			t.Fatalf("StageDesktopUpdate failed: res=%+v err=%v", stagedRes, sErr)
+		}
+		cmd, ver, pErr := PrepareStagedRestartCommand("3.0.12", targetExe)
+		if pErr != nil || ver != "3.0.99" || cmd == nil || len(cmd.Args) < 6 {
+			t.Fatalf("PrepareStagedRestartCommand failed: cmd=%v ver=%q err=%v", cmd, ver, pErr)
+		}
+		// Tamper detection right before restart
+		_ = os.WriteFile(desktopStagedPath(targetExe), []byte("MZtampered"), 0755)
+		if _, _, tErr := PrepareStagedRestartCommand("3.0.12", targetExe); tErr == nil {
+			t.Fatalf("expected PrepareStagedRestartCommand to refuse tampered staged binary")
+		}
+	}
 }

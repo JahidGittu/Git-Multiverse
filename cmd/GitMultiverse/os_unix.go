@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/installertui"
 	"github.com/JahidGittu/Git-Multiverse/internal/services"
@@ -217,13 +218,15 @@ func platformApplyWindowIcon(_ string) {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "3.0.12"
+			version = "3.0.13"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}
 }
 
 func platformBringWindowToFront(_ string) {}
+
+func platformWaitForProcessExit(_ int, _ time.Duration) {}
 
 func platformShowFatalError(msg string) {
 	log.Print(msg)

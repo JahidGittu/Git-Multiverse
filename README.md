@@ -36,7 +36,7 @@ The CLI and Desktop app share the same local SQLite database and encrypted key s
 
 https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
-> **Full HD (1080p):** [Download `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) — Walkthrough in Bangla covering everyday multi-account workflows. See [What's Implemented vs. Planned](#whats-implemented-vs-whats-planned-v301) and [Security Limits](#security-limits--honest-expectations) below for exact current behavior.
+> **Full HD (1080p):** [Download `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) — Walkthrough in Bangla covering everyday multi-account workflows. See [What's Implemented vs. Planned](#whats-implemented-vs-whats-planned-v3013) and [Security Limits](#security-limits--honest-expectations) below for exact current behavior.
 
 ---
 
@@ -80,12 +80,12 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## What's Implemented vs. What's Planned (`v3.0.3`)
+## What's Implemented vs. What's Planned (`v3.0.13`)
 
 | Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |
-| **Implemented (Local-First)** | Multi-account identity routing (`use`, `init`, `auth login`, `rescue`), read-only `whoami`/`agent signal`, `.env.gitm` (`V2` + local workspace-bound `V3`), `env run`, `gitm checkpoint`, `gitm agent init/signal`, local isolated Workspaces, team/project role bindings, Git-native signed manifests, allowlisted `.gmshelf` / private GitHub vault sync (`Stages 1–5`), redacted insights & cleaner (`Stage 7`), full Wails Desktop Workbench | [ADR Registry & Release Gate](docs/ADR_AND_RELEASE_GATE.md) |
-| **Experimental (Opt-In)** | Direct LAN P2P sync (`GITM_EXPERIMENTAL_LAN=1`), `PATH` wrapper (`git-interceptor` via `gitm install`) | Off by default ([interceptor decision notes](docs/design/git-interceptor-decision.md)) |
+| **Implemented (Local-First)** | Multi-account identity routing (`use`, `init`, `auth login`, `auth refresh`, `rescue`), live GitHub scope & token permission inspector, read-only `whoami`/`agent signal`, `.env.gitm` (`V2` + local workspace-bound `V3`), `env run`, `gitm checkpoint`, `gitm agent init/signal`, local isolated Workspaces, team/project role bindings, Git-native signed manifests, allowlisted `.gmshelf` / private GitHub sync vault (`Stages 1–5`) with automatic host-slot replacement & stale device pruning, 1-click opt-in Wi-Fi LAN discovery (`gitm shelf discover`, `gitm-lan://` quick pair codes), redacted insights & cleaner (`Stage 7`), opt-in redacted telemetry (`gitm telemetry`), Wails Desktop Workbench (Hybrid Light & Midnight Slate-Indigo Dark themes) with VS Code-style in-app background auto-updater | [ADR Registry & Release Gate](docs/ADR_AND_RELEASE_GATE.md) |
+| **Experimental (Opt-In)** | `PATH` Git wrapper (`git-interceptor` via `gitm install`); direct Wi-Fi LAN P2P sync is off by default and toggled per user in **Devices & Sync** or `gitm shelf policy --lan` | Off by default ([interceptor decision notes](docs/design/git-interceptor-decision.md)) |
 | **Planned (Not Built Yet)** | **Stage 6 (Hosted Control Plane)** & commercial sync relay: centralized server policy enforcement, real-time org revocation relay, SSO/SAML/OIDC, compliance dashboards, optional MCP bridge | [Architecture Spec](docs/ARCHITECTURE_SPEC_V1.md) · [Open-Core Boundary](docs/OPEN_CORE_SPLIT.md) |
 
 ---
@@ -204,10 +204,14 @@ Git-Multiverse/
 │   └── installer/            # Unix TUI installer
 ├── internal/
 │   ├── cmd/                  # Cobra commands, interactive pickers, exit codes
-│   ├── services/             # Vault crypto, OS keystore, .env vault, checkpoints, shelf, push guard
-│   ├── config/               # XDG / GITM_CONFIG_DIR resolution & app config
-│   ├── database/             # Local SQLite schema & migrations
-│   └── models/               # Domain models
+│   ├── config/               # XDG / GITM_CONFIG_DIR resolution & SQLite initialization
+│   ├── handlers/             # Local HTTP API handlers & telemetry endpoints
+│   ├── installer/            # Windows GUI installer & ARP uninstaller
+│   ├── installertui/         # Cross-platform interactive TUI setup wizard
+│   ├── middleware/           # Constant-time session auth, strict CORS & rate limiting
+│   ├── models/               # Domain models
+│   ├── repository/           # SQLite repositories & data queries
+│   └── services/             # Vault crypto, OS keystore, .env vault, checkpoints, shelf, updater, push guard
 ├── pkg/
 │   ├── git/                  # Safe Git subprocess wrapper & strict URL parser
 │   └── detection/            # Multi-account org/pattern detection

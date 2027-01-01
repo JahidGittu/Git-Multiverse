@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -69,6 +71,587 @@ type githubReleasePayload struct {
 }
 
 var updateHTTPClient = &http.Client{Timeout: 45 * time.Second}
+
+// DesktopUpdateState tracks VS Code-style in-app background download & staged restart readiness.
+type DesktopUpdateState struct {
+	State                string `json:"state"` // idle | checking | available | downloading | ready | installing | error
+	CurrentVersion       string `json:"currentVersion"`
+	LatestVersion        string `json:"latestVersion"`
+	UpdateAvailable      bool   `json:"updateAvailable"`
+	SupportsInAppInstall bool   `json:"supportsInAppInstall"`
+	AssetName            string `json:"assetName,omitempty"`
+	DownloadURL          string `json:"downloadUrl,omitempty"`
+	ReleaseURL           string `json:"releaseUrl,omitempty"`
+	ReleaseNotes         string `json:"releaseNotes,omitempty"`
+	BytesDownloaded      int64  `json:"bytesDownloaded,omitempty"`
+	TotalBytes           int64  `json:"totalBytes,omitempty"`
+	Percent              int    `json:"percent,omitempty"`
+	VerifiedSHA256       string `json:"verifiedSha256,omitempty"`
+	ErrorMessage         string `json:"errorMessage,omitempty"`
+	Message              string `json:"message,omitempty"`
+}
+
+type stagedDesktopUpdateMeta struct {
+	Version      string `json:"version"`
+	SHA256       string `json:"sha256"`
+	AssetName    string `json:"assetName"`
+	DownloadedAt string `json:"downloadedAt"`
+}
+
+var (
+	desktopUpdateMu    sync.Mutex
+	desktopUpdateState DesktopUpdateState
+)
+
+func desktopStagedPath(destBinaryPath string) string {
+	return filepath.Clean(destBinaryPath + ".staged")
+}
+
+func desktopStagedMetaPath(destBinaryPath string) string {
+	return filepath.Clean(destBinaryPath + ".staged.meta.json")
+}
+
+func supportsInAppDesktopSwap() bool {
+	return runtime.GOOS == "windows"
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return strings.ToLower(hex.EncodeToString(h.Sum(nil))), nil
+}
+
+func isValidWindowsPEFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 1024 {
+		return false
+	}
+	var hdr [2]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	return hdr[0] == 'M' && hdr[1] == 'Z'
+}
+
+func readValidStagedMeta(currentVersion, destBinaryPath string) (*stagedDesktopUpdateMeta, string, bool) {
+	if strings.TrimSpace(destBinaryPath) == "" {
+		return nil, "", false
+	}
+	stagedPath := desktopStagedPath(destBinaryPath)
+	metaPath := desktopStagedMetaPath(destBinaryPath)
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return nil, "", false
+	}
+	var meta stagedDesktopUpdateMeta
+	if json.Unmarshal(raw, &meta) != nil || strings.TrimSpace(meta.Version) == "" || len(meta.SHA256) != 64 {
+		return nil, "", false
+	}
+	if CompareSemver(meta.Version, currentVersion) <= 0 {
+		// Already running target or newer version -> discard stale stage files
+		_ = os.Remove(stagedPath)
+		_ = os.Remove(metaPath)
+		return nil, "", false
+	}
+	actual, err := fileSHA256Hex(stagedPath)
+	if err != nil || actual != strings.ToLower(strings.TrimSpace(meta.SHA256)) {
+		return nil, "", false
+	}
+	return &meta, stagedPath, true
+}
+
+// GetDesktopUpdateState returns the live VS Code-style updater snapshot for header pill & System view.
+func GetDesktopUpdateState(currentVersion, exePath string) DesktopUpdateState {
+	curClean := strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
+	desktopUpdateMu.Lock()
+	st := desktopUpdateState
+	desktopUpdateMu.Unlock()
+
+	if st.State == "" {
+		st = DesktopUpdateState{
+			State:                "idle",
+			CurrentVersion:       curClean,
+			SupportsInAppInstall: supportsInAppDesktopSwap(),
+		}
+	}
+	st.CurrentVersion = curClean
+	st.SupportsInAppInstall = supportsInAppDesktopSwap()
+
+	if st.State != "downloading" && st.State != "installing" {
+		if meta, _, ok := readValidStagedMeta(curClean, exePath); ok {
+			st.State = "ready"
+			st.LatestVersion = meta.Version
+			st.UpdateAvailable = true
+			st.AssetName = meta.AssetName
+			st.VerifiedSHA256 = meta.SHA256
+			st.Percent = 100
+			st.ErrorMessage = ""
+			if st.Message == "" {
+				st.Message = fmt.Sprintf("Update v%s ready — restart to apply.", meta.Version)
+			}
+			desktopUpdateMu.Lock()
+			desktopUpdateState = st
+			desktopUpdateMu.Unlock()
+		}
+	}
+	return st
+}
+
+// CheckDesktopUpdateState queries GitHub Releases and updates shared DesktopUpdateState without clobbering active downloads.
+func CheckDesktopUpdateState(ctx context.Context, currentVersion, exePath string) (*UpdateCheckResult, DesktopUpdateState, error) {
+	curClean := strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
+	desktopUpdateMu.Lock()
+	curState := desktopUpdateState
+	desktopUpdateMu.Unlock()
+
+	if curState.State == "downloading" || curState.State == "installing" {
+		return &UpdateCheckResult{
+			CurrentVersion:  curClean,
+			LatestVersion:   curState.LatestVersion,
+			UpdateAvailable: curState.UpdateAvailable,
+			ReleaseURL:      curState.ReleaseURL,
+			ReleaseNotes:    curState.ReleaseNotes,
+			AssetName:       curState.AssetName,
+			DownloadURL:     curState.DownloadURL,
+		}, curState, nil
+	}
+
+	info, err := CheckForUpdatesForTarget(ctx, curClean, UpdateTargetDesktop)
+	if err != nil {
+		return nil, GetDesktopUpdateState(curClean, exePath), err
+	}
+
+	desktopUpdateMu.Lock()
+	defer desktopUpdateMu.Unlock()
+
+	next := DesktopUpdateState{
+		State:                "idle",
+		CurrentVersion:       info.CurrentVersion,
+		LatestVersion:        info.LatestVersion,
+		UpdateAvailable:      info.UpdateAvailable,
+		SupportsInAppInstall: supportsInAppDesktopSwap(),
+		AssetName:            info.AssetName,
+		DownloadURL:          info.DownloadURL,
+		ReleaseURL:           info.ReleaseURL,
+		ReleaseNotes:         info.ReleaseNotes,
+	}
+	if info.UpdateAvailable {
+		if meta, _, ok := readValidStagedMeta(info.CurrentVersion, exePath); ok && CompareSemver(meta.Version, info.LatestVersion) >= 0 {
+			next.State = "ready"
+			next.LatestVersion = meta.Version
+			next.AssetName = meta.AssetName
+			next.VerifiedSHA256 = meta.SHA256
+			next.Percent = 100
+			next.Message = fmt.Sprintf("Update v%s ready — restart to apply.", meta.Version)
+		} else {
+			next.State = "available"
+			next.Message = fmt.Sprintf("GitMultiverse v%s is available.", info.LatestVersion)
+		}
+	} else {
+		next.Message = fmt.Sprintf("Up to date (v%s).", info.CurrentVersion)
+	}
+	desktopUpdateState = next
+	return info, next, nil
+}
+
+// StartDesktopUpdateDownload begins a non-blocking background download + SHA-256 verification.
+func StartDesktopUpdateDownload(currentVersion, destBinaryPath string) DesktopUpdateState {
+	curClean := strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
+	desktopUpdateMu.Lock()
+	if desktopUpdateState.State == "downloading" || desktopUpdateState.State == "installing" {
+		st := desktopUpdateState
+		desktopUpdateMu.Unlock()
+		return st
+	}
+	if meta, _, ok := readValidStagedMeta(curClean, destBinaryPath); ok {
+		st := DesktopUpdateState{
+			State:                "ready",
+			CurrentVersion:       curClean,
+			LatestVersion:        meta.Version,
+			UpdateAvailable:      true,
+			SupportsInAppInstall: supportsInAppDesktopSwap(),
+			AssetName:            meta.AssetName,
+			VerifiedSHA256:       meta.SHA256,
+			Percent:              100,
+			ReleaseURL:           desktopUpdateState.ReleaseURL,
+			Message:              fmt.Sprintf("Update v%s ready — restart to apply.", meta.Version),
+		}
+		desktopUpdateState = st
+		desktopUpdateMu.Unlock()
+		return st
+	}
+	desktopUpdateState.State = "downloading"
+	desktopUpdateState.CurrentVersion = curClean
+	desktopUpdateState.SupportsInAppInstall = supportsInAppDesktopSwap()
+	desktopUpdateState.BytesDownloaded = 0
+	desktopUpdateState.TotalBytes = 0
+	desktopUpdateState.Percent = 1
+	desktopUpdateState.ErrorMessage = ""
+	desktopUpdateState.Message = "Preparing download..."
+	snap := desktopUpdateState
+	desktopUpdateMu.Unlock()
+
+	go func() {
+		_, _ = StageDesktopUpdate(context.Background(), curClean, destBinaryPath)
+	}()
+	return snap
+}
+
+type downloadProgressWriter struct {
+	totalBytes int64
+	written    int64
+	lastPct    int
+	onProgress func(written, total int64, pct int)
+}
+
+func (pw *downloadProgressWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	pw.written += int64(n)
+	if pw.totalBytes > 0 && pw.onProgress != nil {
+		pct := int((pw.written * 100) / pw.totalBytes)
+		if pct > 99 {
+			pct = 99
+		}
+		if pct < 1 {
+			pct = 1
+		}
+		if pct != pw.lastPct {
+			pw.lastPct = pct
+			pw.onProgress(pw.written, pw.totalBytes, pct)
+		}
+	}
+	return n, nil
+}
+
+// StageDesktopUpdate downloads the Desktop release asset in the background, verifies SHA-256
+// and binary integrity, and stages it at `<destBinaryPath>.staged` ready for clean restart swap.
+func StageDesktopUpdate(ctx context.Context, currentVersion, destBinaryPath string) (*DesktopUpdateState, error) {
+	setError := func(err error, relURL string) (*DesktopUpdateState, error) {
+		desktopUpdateMu.Lock()
+		desktopUpdateState.State = "error"
+		desktopUpdateState.ErrorMessage = err.Error()
+		desktopUpdateState.Message = err.Error()
+		if relURL != "" {
+			desktopUpdateState.ReleaseURL = relURL
+		}
+		st := desktopUpdateState
+		desktopUpdateMu.Unlock()
+		return &st, err
+	}
+
+	info, err := CheckForUpdatesForTarget(ctx, currentVersion, UpdateTargetDesktop)
+	if err != nil {
+		return setError(err, "")
+	}
+	if !info.UpdateAvailable {
+		desktopUpdateMu.Lock()
+		desktopUpdateState = DesktopUpdateState{
+			State:                "idle",
+			CurrentVersion:       info.CurrentVersion,
+			LatestVersion:        info.LatestVersion,
+			UpdateAvailable:      false,
+			SupportsInAppInstall: supportsInAppDesktopSwap(),
+			ReleaseURL:           info.ReleaseURL,
+			Message:              fmt.Sprintf("Already on latest version (v%s).", info.CurrentVersion),
+		}
+		st := desktopUpdateState
+		desktopUpdateMu.Unlock()
+		return &st, nil
+	}
+	if info.DownloadURL == "" || info.ChecksumURL == "" {
+		return setError(fmt.Errorf("release v%s lacks a verifiable asset or checksums.txt", info.LatestVersion), info.ReleaseURL)
+	}
+	if !supportsInAppDesktopSwap() {
+		return setError(fmt.Errorf("in-app binary swap is Windows-only; download %s from Releases", info.AssetName), info.ReleaseURL)
+	}
+
+	expectedHash, err := fetchAssetChecksum(ctx, info.ChecksumURL, info.AssetName)
+	if err != nil {
+		return setError(err, info.ReleaseURL)
+	}
+
+	if meta, _, ok := readValidStagedMeta(info.CurrentVersion, destBinaryPath); ok &&
+		CompareSemver(meta.Version, info.LatestVersion) >= 0 && meta.SHA256 == expectedHash {
+		desktopUpdateMu.Lock()
+		desktopUpdateState = DesktopUpdateState{
+			State:                "ready",
+			CurrentVersion:       info.CurrentVersion,
+			LatestVersion:        info.LatestVersion,
+			UpdateAvailable:      true,
+			SupportsInAppInstall: true,
+			AssetName:            info.AssetName,
+			DownloadURL:          info.DownloadURL,
+			ReleaseURL:           info.ReleaseURL,
+			ReleaseNotes:         info.ReleaseNotes,
+			VerifiedSHA256:       expectedHash,
+			Percent:              100,
+			Message:              fmt.Sprintf("Update v%s ready — restart to apply.", info.LatestVersion),
+		}
+		st := desktopUpdateState
+		desktopUpdateMu.Unlock()
+		return &st, nil
+	}
+
+	desktopUpdateMu.Lock()
+	desktopUpdateState.State = "downloading"
+	desktopUpdateState.CurrentVersion = info.CurrentVersion
+	desktopUpdateState.LatestVersion = info.LatestVersion
+	desktopUpdateState.UpdateAvailable = true
+	desktopUpdateState.AssetName = info.AssetName
+	desktopUpdateState.DownloadURL = info.DownloadURL
+	desktopUpdateState.ReleaseURL = info.ReleaseURL
+	desktopUpdateState.ReleaseNotes = info.ReleaseNotes
+	desktopUpdateState.Message = fmt.Sprintf("Downloading v%s...", info.LatestVersion)
+	desktopUpdateMu.Unlock()
+
+	dlTmp := filepath.Clean(destBinaryPath + ".dl.tmp")
+	_ = os.Remove(dlTmp)
+	dlFile, err := os.OpenFile(dlTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return setError(fmt.Errorf("cannot write update to %s (run as administrator or download manually): %w", filepath.Dir(destBinaryPath), err), info.ReleaseURL)
+	}
+	cleanupTmp := true
+	defer func() {
+		_ = dlFile.Close()
+		if cleanupTmp {
+			_ = os.Remove(dlTmp)
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.DownloadURL, nil)
+	if err != nil {
+		return setError(err, info.ReleaseURL)
+	}
+	req.Header.Set("User-Agent", "GitMultiverse/"+info.CurrentVersion)
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return setError(err, info.ReleaseURL)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return setError(fmt.Errorf("download failed with HTTP %d", resp.StatusCode), info.ReleaseURL)
+	}
+
+	hasher := sha256.New()
+	pw := &downloadProgressWriter{
+		totalBytes: resp.ContentLength,
+		onProgress: func(written, total int64, pct int) {
+			desktopUpdateMu.Lock()
+			desktopUpdateState.BytesDownloaded = written
+			desktopUpdateState.TotalBytes = total
+			desktopUpdateState.Percent = pct
+			desktopUpdateState.Message = fmt.Sprintf("Downloading v%s (%d%%)...", info.LatestVersion, pct)
+			desktopUpdateMu.Unlock()
+		},
+	}
+	if _, err := io.Copy(io.MultiWriter(dlFile, hasher, pw), io.LimitReader(resp.Body, maxAssetBytes)); err != nil {
+		return setError(err, info.ReleaseURL)
+	}
+	if err := dlFile.Close(); err != nil {
+		return setError(err, info.ReleaseURL)
+	}
+
+	actualHash := strings.ToLower(hex.EncodeToString(hasher.Sum(nil)))
+	if actualHash != expectedHash {
+		return setError(fmt.Errorf("SHA-256 verification failed for %s", info.AssetName), info.ReleaseURL)
+	}
+	if runtime.GOOS == "windows" && !isValidWindowsPEFile(dlTmp) {
+		return setError(fmt.Errorf("downloaded update %s failed PE executable check", info.AssetName), info.ReleaseURL)
+	}
+
+	stagedPath := desktopStagedPath(destBinaryPath)
+	_ = os.Remove(stagedPath)
+	if err := os.Rename(dlTmp, stagedPath); err != nil {
+		return setError(fmt.Errorf("cannot stage update binary: %w", err), info.ReleaseURL)
+	}
+	cleanupTmp = false
+	_ = os.Chmod(stagedPath, 0755)
+
+	meta := stagedDesktopUpdateMeta{
+		Version:      info.LatestVersion,
+		SHA256:       actualHash,
+		AssetName:    info.AssetName,
+		DownloadedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	rawMeta, _ := json.MarshalIndent(meta, "", "  ")
+	if err := os.WriteFile(desktopStagedMetaPath(destBinaryPath), rawMeta, 0600); err != nil {
+		_ = os.Remove(stagedPath)
+		return setError(err, info.ReleaseURL)
+	}
+
+	desktopUpdateMu.Lock()
+	desktopUpdateState = DesktopUpdateState{
+		State:                "ready",
+		CurrentVersion:       info.CurrentVersion,
+		LatestVersion:        info.LatestVersion,
+		UpdateAvailable:      true,
+		SupportsInAppInstall: true,
+		AssetName:            info.AssetName,
+		DownloadURL:          info.DownloadURL,
+		ReleaseURL:           info.ReleaseURL,
+		ReleaseNotes:         info.ReleaseNotes,
+		BytesDownloaded:      pw.written,
+		TotalBytes:           pw.written,
+		Percent:              100,
+		VerifiedSHA256:       actualHash,
+		Message:              fmt.Sprintf("Update v%s ready — restart to apply.", info.LatestVersion),
+	}
+	st := desktopUpdateState
+	desktopUpdateMu.Unlock()
+	return &st, nil
+}
+
+// PrepareStagedRestartCommand re-verifies the staged update binary's SHA-256 right before
+// exit and builds the shell-free relaunch command (`<staged> --finish-update ...`).
+func PrepareStagedRestartCommand(currentVersion, destBinaryPath string) (*exec.Cmd, string, error) {
+	if !supportsInAppDesktopSwap() {
+		return nil, "", errors.New("in-app restart updater is supported on Windows single-binary installs")
+	}
+	cleanDest := sanitizeControlRunes(filepath.Clean(destBinaryPath))
+	meta, stagedPath, ok := readValidStagedMeta(strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"), cleanDest)
+	if !ok {
+		return nil, "", errors.New("no verified staged update ready to install")
+	}
+	cleanStaged := sanitizeControlRunes(filepath.Clean(stagedPath))
+	cleanSHA := sanitizeHexToken64(meta.SHA256)
+	if cleanSHA == "" {
+		return nil, "", errors.New("staged update metadata missing valid SHA-256")
+	}
+	desktopUpdateMu.Lock()
+	desktopUpdateState.State = "installing"
+	desktopUpdateState.Message = fmt.Sprintf("Restarting to apply v%s...", meta.Version)
+	desktopUpdateMu.Unlock()
+
+	cmd := HiddenCmd(cleanStaged, "--finish-update", "--target", cleanDest, "--wait-pid", strconv.Itoa(os.Getpid()), "--sha256", cleanSHA)
+	return cmd, meta.Version, nil
+}
+
+func sanitizeControlRunes(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == 0 || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func sanitizeHexToken64(s string) string {
+	const hexChars = "0123456789abcdef"
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if len(lower) != 64 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(64)
+	for i := 0; i < 64; i++ {
+		idx := strings.IndexByte(hexChars, lower[i])
+		if idx < 0 {
+			return ""
+		}
+		b.WriteByte(hexChars[idx])
+	}
+	return b.String()
+}
+
+// ValidateFinishUpdateParams ensures `--finish-update` can ONLY overwrite `GitMultiverse.exe`
+// inside the exact same directory as `selfExe` and strictly matches `expectedSHA`.
+func ValidateFinishUpdateParams(selfExe, targetExe, expectedSHA string) (string, string, error) {
+	cleanSelf := sanitizeControlRunes(filepath.Clean(strings.TrimSpace(selfExe)))
+	cleanTarget := sanitizeControlRunes(filepath.Clean(strings.TrimSpace(targetExe)))
+	cleanSHA := sanitizeHexToken64(expectedSHA)
+	if cleanSelf == "" || cleanTarget == "" || cleanSHA == "" {
+		return "", "", errors.New("invalid finish-update parameters")
+	}
+	if !strings.EqualFold(filepath.Dir(cleanSelf), filepath.Dir(cleanTarget)) {
+		return "", "", errors.New("refusing update target outside staged executable directory")
+	}
+	base := filepath.Base(cleanTarget)
+	if !strings.EqualFold(base, "GitMultiverse.exe") && !strings.EqualFold(base, "GitMultiverse") {
+		return "", "", fmt.Errorf("refusing unexpected update binary name %q", base)
+	}
+	actualSHA, err := fileSHA256Hex(cleanSelf)
+	if err != nil {
+		return "", "", fmt.Errorf("cannot verify staged binary: %w", err)
+	}
+	if actualSHA != cleanSHA {
+		return "", "", fmt.Errorf("staged binary SHA-256 mismatch (got %s, expected %s)", actualSHA, cleanSHA)
+	}
+	return cleanSelf, cleanTarget, nil
+}
+
+// SwapTargetExecutableAfterPID waits for the previous GUI process via waitFn, then atomically replaces targetExe.
+func SwapTargetExecutableAfterPID(selfExe, targetExe, expectedSHA string, oldPID int, waitFn func()) error {
+	cleanSelf, cleanTarget, err := ValidateFinishUpdateParams(selfExe, targetExe, expectedSHA)
+	if err != nil {
+		return err
+	}
+	if waitFn != nil {
+		waitFn()
+	}
+
+	tmpNew := cleanTarget + ".swap.tmp"
+	oldBackup := fmt.Sprintf("%s.old.%d", cleanTarget, oldPID)
+	var lastErr error
+	for attempt := 0; attempt < 25; attempt++ {
+		_ = os.Remove(tmpNew)
+		if cErr := copyFileExact(cleanSelf, tmpNew, 0755); cErr != nil {
+			lastErr = cErr
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		_ = os.Remove(oldBackup)
+		hadOld := false
+		if _, stErr := os.Stat(cleanTarget); stErr == nil {
+			hadOld = true
+			if rErr := os.Rename(cleanTarget, oldBackup); rErr != nil {
+				lastErr = rErr
+				_ = os.Remove(tmpNew)
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+		}
+		if rErr := os.Rename(tmpNew, cleanTarget); rErr != nil {
+			if hadOld {
+				_ = os.Rename(oldBackup, cleanTarget)
+			}
+			_ = os.Remove(tmpNew)
+			lastErr = rErr
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		_ = os.Remove(oldBackup)
+		return nil
+	}
+	if lastErr != nil {
+		return fmt.Errorf("timed out replacing running executable %s: %w", cleanTarget, lastErr)
+	}
+	return nil
+}
+
+// CleanupStagedUpdateArtifacts removes temporary `.staged`, `.dl.tmp`, and leftover `.old.*` files next to exePath.
+func CleanupStagedUpdateArtifacts(exePath string) {
+	if strings.TrimSpace(exePath) == "" {
+		return
+	}
+	clean := filepath.Clean(exePath)
+	_ = os.Remove(desktopStagedPath(clean))
+	_ = os.Remove(desktopStagedMetaPath(clean))
+	_ = os.Remove(clean + ".dl.tmp")
+	_ = os.Remove(clean + ".swap.tmp")
+	cleanupStaleOldBinaries(clean)
+}
 
 // CheckForUpdates queries GitHub Releases for the latest stable GitMultiverse Desktop release.
 func CheckForUpdates(ctx context.Context, currentVersion string) (*UpdateCheckResult, error) {
@@ -168,7 +751,8 @@ func matchesPlatformDesktopAsset(lowerName, goos, goarch string) bool {
 	}
 	switch goos {
 	case "windows":
-		return strings.Contains(lowerName, "windows") && strings.Contains(lowerName, goarch) && strings.HasSuffix(lowerName, ".exe") && !strings.Contains(lowerName, "cli") && !strings.HasPrefix(lowerName, "gitm")
+		isBareGitm := strings.HasPrefix(lowerName, "gitm-") || strings.HasPrefix(lowerName, "gitm_") || lowerName == "gitm.exe"
+		return strings.Contains(lowerName, "windows") && strings.Contains(lowerName, goarch) && strings.HasSuffix(lowerName, ".exe") && !strings.Contains(lowerName, "cli") && !isBareGitm
 	case "darwin":
 		return (strings.Contains(lowerName, "darwin") || strings.Contains(lowerName, "macos")) && (strings.Contains(lowerName, goarch) || strings.Contains(lowerName, "universal")) && strings.HasSuffix(lowerName, ".tar.gz")
 	case "linux":

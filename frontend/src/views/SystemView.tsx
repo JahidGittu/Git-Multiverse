@@ -35,12 +35,14 @@ import {
   clearTelemetryQueue,
   exportSupportBundle,
   getDashboardStats,
+  getDesktopUpdateState,
   getInstallProgress,
   getSampleTelemetryPayload,
   getScanRoots,
   getSessionLockEnabled,
   getSystemInfo,
   getTelemetrySettings,
+  installStagedUpdateAndRestart,
   launchUninstallerAndQuit,
   listQueuedTelemetryEvents,
   openExternalURL,
@@ -50,9 +52,11 @@ import {
   sendTelemetryQueueNow,
   setScanRoots,
   setSessionLockPasscode,
+  startBackgroundUpdate,
 } from '../api';
 import type {
   DashboardStats,
+  DesktopUpdateState,
   InstallProgress,
   SupportBundleResult,
   SystemInfo,
@@ -93,6 +97,10 @@ interface SystemViewProps {
   activeRepoPath?: string;
   onScanRepos?: () => Promise<void>;
   cliAvailable?: boolean | null;
+  updateState?: DesktopUpdateState | null;
+  onCheckUpdates?: () => Promise<DesktopUpdateState | null>;
+  onStartBackgroundUpdate?: () => Promise<void>;
+  onRestartToUpdate?: () => Promise<void>;
 }
 
 const SHELL_SNIPPETS = [
@@ -134,6 +142,10 @@ export default function SystemView({
   activeRepoPath = '',
   onScanRepos,
   cliAvailable,
+  updateState: sharedUpdateState = null,
+  onCheckUpdates,
+  onStartBackgroundUpdate,
+  onRestartToUpdate,
 }: SystemViewProps) {
   const { toast } = useToast();
   const [internalSub, setInternalSub] = useState<SystemSubTab>('overview');
@@ -152,8 +164,10 @@ export default function SystemView({
   const [rootsLoaded, setRootsLoaded] = useState(false);
   const [newScanRoot, setNewScanRoot] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [localUpdateState, setLocalUpdateState] = useState<DesktopUpdateState | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingSelf, setUpdatingSelf] = useState(false);
+  const activeUpdateState = sharedUpdateState ?? localUpdateState;
   const [bundle, setBundle] = useState<SupportBundleResult | null>(null);
   const [exportingBundle, setExportingBundle] = useState(false);
   const [cliRefOpen, setCliRefOpen] = useState(false);
@@ -295,7 +309,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.12'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.13'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -554,76 +568,160 @@ export default function SystemView({
             </div>
           </div>
 
-          <div className="surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
-                <span className="text-sm font-bold text-app-text">Software Updates</span>
-                {updateInfo && (
-                  <StatusPill
-                    tone={updateInfo.updateAvailable ? 'info' : 'ok'}
-                    label={updateInfo.updateAvailable ? `v${updateInfo.latestVersion} Available` : 'Up to Date'}
-                  />
-                )}
-              </div>
-              <p className="text-xs text-app-muted">
-                Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.12'}</code>
-              </p>
-              {updateInfo && !updateInfo.updateAvailable && (
-                <div className="text-xs text-app-ok flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Running latest release (v{updateInfo.currentVersion})
+          <div className="surface p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <DownloadCloud className="w-4 h-4 text-app-accent-soft" />
+                  <span className="text-sm font-bold text-app-text">Software Updates</span>
+                  {activeUpdateState?.state === 'ready' ? (
+                    <StatusPill tone="ok" label={`v${activeUpdateState.latestVersion} Ready to Restart`} />
+                  ) : activeUpdateState?.state === 'downloading' ? (
+                    <StatusPill tone="info" label={`Downloading ${activeUpdateState.percent ?? 0}%`} />
+                  ) : activeUpdateState?.state === 'installing' ? (
+                    <StatusPill tone="info" label="Restarting..." />
+                  ) : activeUpdateState?.updateAvailable || updateInfo?.updateAvailable ? (
+                    <StatusPill
+                      tone="info"
+                      label={`v${activeUpdateState?.latestVersion || updateInfo?.latestVersion} Available`}
+                    />
+                  ) : activeUpdateState || updateInfo ? (
+                    <StatusPill tone="ok" label="Up to Date" />
+                  ) : null}
                 </div>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={checkingUpdate}
-                onClick={async () => {
-                  setCheckingUpdate(true);
-                  try {
-                    const res = await checkForUpdates();
-                    setUpdateInfo(res);
-                    toast(
-                      res.updateAvailable ? `Update available: v${res.latestVersion}` : `Up to date (v${res.currentVersion})`,
-                      res.updateAvailable ? 'info' : 'success'
-                    );
-                  } catch (err) {
-                    toast(String(err), 'error');
-                  } finally {
-                    setCheckingUpdate(false);
-                  }
-                }}
-                className="btn-secondary"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                {checkingUpdate ? 'Checking...' : 'Check for Updates'}
-              </button>
-              {updateInfo?.updateAvailable && (
+                <p className="text-xs text-app-muted">
+                  Downloads verified GitHub Releases in the background and restarts cleanly to apply. Current version:{' '}
+                  <code className="font-mono text-app-text">v{sysInfo?.appVersion || activeUpdateState?.currentVersion || '3.0.13'}</code>
+                </p>
+                {activeUpdateState?.state === 'ready' ? (
+                  <div className="text-xs text-app-ok flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    SHA-256 verified and staged. Click Restart to Update whenever you are ready.
+                  </div>
+                ) : activeUpdateState?.state === 'error' && activeUpdateState.errorMessage ? (
+                  <div className="text-xs text-app-err">{activeUpdateState.errorMessage}</div>
+                ) : (activeUpdateState && !activeUpdateState.updateAvailable) ||
+                  (updateInfo && !updateInfo.updateAvailable) ? (
+                  <div className="text-xs text-app-ok flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    Running latest release (v{activeUpdateState?.currentVersion || updateInfo?.currentVersion})
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={updatingSelf}
+                  disabled={checkingUpdate || activeUpdateState?.state === 'downloading' || activeUpdateState?.state === 'installing'}
                   onClick={async () => {
-                    setUpdatingSelf(true);
+                    setCheckingUpdate(true);
                     try {
-                      const res = await applySelfUpdate();
-                      toast(res.message, 'success');
+                      if (onCheckUpdates) {
+                        const synced = await onCheckUpdates();
+                        if (synced) {
+                          toast(
+                            synced.updateAvailable
+                              ? `Update available: v${synced.latestVersion}`
+                              : `Up to date (v${synced.currentVersion})`,
+                            synced.updateAvailable ? 'info' : 'success'
+                          );
+                        }
+                      } else {
+                        const res = await checkForUpdates();
+                        setUpdateInfo(res);
+                        const st = await getDesktopUpdateState().catch(() => null);
+                        if (st) setLocalUpdateState(st);
+                        toast(
+                          res.updateAvailable ? `Update available: v${res.latestVersion}` : `Up to date (v${res.currentVersion})`,
+                          res.updateAvailable ? 'info' : 'success'
+                        );
+                      }
                     } catch (err) {
                       toast(String(err), 'error');
-                      if (updateInfo.releaseUrl) openExternalURL(updateInfo.releaseUrl).catch(() => {});
                     } finally {
-                      setUpdatingSelf(false);
+                      setCheckingUpdate(false);
                     }
                   }}
-                  className="btn-primary"
+                  className="btn-secondary"
                 >
-                  {updatingSelf && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Install v{updateInfo.latestVersion}
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  {checkingUpdate ? 'Checking...' : 'Check for Updates'}
                 </button>
-              )}
+                {activeUpdateState?.state === 'ready' ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (onRestartToUpdate) {
+                        await onRestartToUpdate();
+                      } else {
+                        await installStagedUpdateAndRestart();
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Restart to Update v{activeUpdateState.latestVersion}
+                  </button>
+                ) : activeUpdateState?.state === 'downloading' ? (
+                  <button type="button" disabled className="btn-secondary opacity-80">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Downloading {activeUpdateState.percent ?? 0}%
+                  </button>
+                ) : (activeUpdateState?.updateAvailable || updateInfo?.updateAvailable) && (
+                  <button
+                    type="button"
+                    disabled={updatingSelf || activeUpdateState?.state === 'installing'}
+                    onClick={async () => {
+                      if (activeUpdateState?.supportsInAppInstall && onStartBackgroundUpdate) {
+                        await onStartBackgroundUpdate();
+                        return;
+                      }
+                      if (activeUpdateState?.supportsInAppInstall) {
+                        const st = await startBackgroundUpdate();
+                        setLocalUpdateState(st);
+                        return;
+                      }
+                      setUpdatingSelf(true);
+                      try {
+                        const res = await applySelfUpdate();
+                        toast(res.message, 'success');
+                      } catch (err) {
+                        toast(String(err), 'error');
+                        const relUrl = activeUpdateState?.releaseUrl || updateInfo?.releaseUrl;
+                        if (relUrl) openExternalURL(relUrl).catch(() => {});
+                      } finally {
+                        setUpdatingSelf(false);
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    {(updatingSelf || activeUpdateState?.state === 'installing') && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {activeUpdateState?.supportsInAppInstall
+                      ? activeUpdateState.state === 'error'
+                        ? `Retry Update v${activeUpdateState.latestVersion}`
+                        : `Download Update v${activeUpdateState.latestVersion}`
+                      : `Install v${activeUpdateState?.latestVersion || updateInfo?.latestVersion}`}
+                  </button>
+                )}
+              </div>
             </div>
+            {activeUpdateState?.state === 'downloading' && (
+              <div className="space-y-1 pt-1">
+                <div className="w-full h-1.5 rounded-full bg-app-hover overflow-hidden border border-app-border">
+                  <div
+                    className="h-full bg-app-accent transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(5, activeUpdateState.percent ?? 5))}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-app-muted tabular-nums">
+                  <span>{activeUpdateState.message || `Downloading v${activeUpdateState.latestVersion} in background...`}</span>
+                  <span>
+                    {activeUpdateState.bytesDownloaded && activeUpdateState.totalBytes
+                      ? `${(activeUpdateState.bytesDownloaded / (1024 * 1024)).toFixed(1)} / ${(activeUpdateState.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : `${activeUpdateState.percent ?? 0}%`}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -21,7 +21,7 @@ import (
 // Must match internal/installer license text exactly
 const licenseText = `GitMultiverse License Agreement
 
-Copyright (c) 2024 GitMultiverse Team
+Copyright (c) 2024-2027 Jahid Hossen (GitMultiverse)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

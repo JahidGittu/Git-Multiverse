@@ -606,6 +606,33 @@ export interface UpdateApplyResult {
   message: string;
 }
 
+export type DesktopUpdateLifecycleState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'installing'
+  | 'error';
+
+export interface DesktopUpdateState {
+  state: DesktopUpdateLifecycleState;
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  supportsInAppInstall: boolean;
+  assetName?: string;
+  downloadUrl?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+  percent?: number;
+  verifiedSha256?: string;
+  errorMessage?: string;
+  message?: string;
+}
+
 export interface WorkingTreeFile {
   path: string;
   origPath?: string;

@@ -5,9 +5,12 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/JahidGittu/Git-Multiverse/internal/cmd"
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
@@ -33,7 +36,9 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.12"
+var appVersion = "3.0.13"
+
+var postUpdateVersionNotice string
 
 var (
 	db  *gorm.DB
@@ -48,6 +53,17 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+
+	if len(os.Args) >= 2 {
+		arg := strings.ToLower(os.Args[1])
+		if arg == "--finish-update" {
+			os.Exit(runFinishUpdateHelper(os.Args[2:]))
+		}
+	}
+
+	if exePath, eErr := os.Executable(); eErr == nil {
+		services.CleanupStagedUpdateArtifacts(exePath)
+	}
 
 	if len(os.Args) >= 2 {
 		arg := strings.ToLower(os.Args[1])
@@ -99,6 +115,11 @@ func main() {
 	// CLI mode: delegate commands unless explicitly launching desktop window
 	if len(os.Args) > 1 {
 		first := strings.ToLower(os.Args[1])
+		if first == "--post-update" {
+			postUpdateVersionNotice = appVersion
+			runGUI("workbench", false)
+			return
+		}
 		if first != "--gui" && first != "--workbench" {
 			runCLI()
 			return
@@ -126,6 +147,61 @@ func runCLI() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runFinishUpdateHelper(args []string) int {
+	var targetExe, waitPIDStr, expectedSHA string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--target":
+			if i+1 < len(args) {
+				targetExe = args[i+1]
+				i++
+			}
+		case "--wait-pid":
+			if i+1 < len(args) {
+				waitPIDStr = args[i+1]
+				i++
+			}
+		case "--sha256":
+			if i+1 < len(args) {
+				expectedSHA = args[i+1]
+				i++
+			}
+		}
+	}
+	selfExe, err := os.Executable()
+	if err != nil {
+		platformShowFatalError(fmt.Sprintf("Update failed locating staged executable: %v", err))
+		return 1
+	}
+	waitPID, _ := strconv.Atoi(strings.TrimSpace(waitPIDStr))
+	err = services.SwapTargetExecutableAfterPID(selfExe, targetExe, expectedSHA, waitPID, func() {
+		platformWaitForProcessExit(waitPID, 20*time.Second)
+	})
+	if err != nil {
+		platformShowFatalError(fmt.Sprintf("Could not finish updating GitMultiverse: %v", err))
+		return 1
+	}
+
+	// Keep adjacent CLI binaries (`gitm.exe`, `git-interceptor.exe`), marker, and Add/Remove Programs version in sync.
+	installDir := filepath.Dir(filepath.Clean(targetExe))
+	binDir := filepath.Join(installDir, "bin")
+	if os.MkdirAll(binDir, 0755) == nil {
+		for _, binName := range platformCLIBinaryNames() {
+			if data, rErr := embeddedBinaries.ReadFile("bin/" + binName); rErr == nil {
+				_ = os.WriteFile(filepath.Join(binDir, binName), data, 0755)
+			}
+		}
+		platformFinalizeInstall(installDir, binDir, filepath.Clean(targetExe), appVersion)
+	}
+
+	relaunch := services.HiddenCmd(filepath.Clean(targetExe), "--post-update")
+	if sErr := relaunch.Start(); sErr != nil {
+		platformShowFatalError(fmt.Sprintf("Updated cleanly to v%s, but failed to relaunch automatically: %v", appVersion, sErr))
+		return 1
+	}
+	return 0
 }
 
 func parseAuthPickerArgs(args []string) (repo, host string) {

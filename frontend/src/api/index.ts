@@ -45,6 +45,7 @@ import type {
   SupportBundleResult,
   UpdateCheckResult,
   UpdateApplyResult,
+  DesktopUpdateState,
   ConfigPreviewResult,
   RepoSafetyReport,
   AuthPickerContext,
@@ -520,6 +521,38 @@ async function callGo<T>(method: string, ...args: unknown[]): Promise<T> {
 
 let previewInstallStep = 0;
 let previewUninstallStep = 0;
+let previewDownloadStartMs = 0;
+let previewPostUpdateNotice = (() => {
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('postUpdate') || '';
+})();
+let previewDesktopUpdateState: DesktopUpdateState = (() => {
+  const wantAvailable =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('previewUpdate') === 'available';
+  return wantAvailable
+    ? {
+        state: 'available',
+        currentVersion: '3.0.13',
+        latestVersion: '3.0.14',
+        updateAvailable: true,
+        supportsInAppInstall: true,
+        assetName: 'gitmultiverse-windows-amd64-v3.0.14.exe',
+        downloadUrl:
+          'https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.14/gitmultiverse-windows-amd64-v3.0.14.exe',
+        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.14',
+        message: 'Version 3.0.14 is available.',
+      }
+    : {
+        state: 'idle',
+        currentVersion: '3.0.13',
+        latestVersion: '3.0.13',
+        updateAvailable: false,
+        supportsInAppInstall: true,
+        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
+        message: 'Up to date (v3.0.13).',
+      };
+})();
 let previewScanRootsCache: string[] = ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'];
 let previewWorkbenchStateCache: WorkbenchUIState = {
   visualSpecVersion: 2,
@@ -1036,7 +1069,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.12',
+        appVersion: '3.0.13',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1161,9 +1194,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.12 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.13 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.12',
+        appVersion: '3.0.13',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1173,21 +1206,114 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       } satisfies SupportBundleResult as T;
     }
     case 'CheckForUpdates': {
+      const wantAvailable =
+        previewDesktopUpdateState.updateAvailable ||
+        (typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('previewUpdate') === 'available');
+      if (wantAvailable && previewDesktopUpdateState.state === 'idle') {
+        previewDesktopUpdateState = {
+          ...previewDesktopUpdateState,
+          state: 'available',
+          latestVersion: '3.0.14',
+          updateAvailable: true,
+          supportsInAppInstall: true,
+          assetName: 'gitmultiverse-windows-amd64-v3.0.14.exe',
+          downloadUrl:
+            'https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.14/gitmultiverse-windows-amd64-v3.0.14.exe',
+          releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.14',
+          message: 'Version 3.0.14 is available.',
+        };
+      }
       return {
-        currentVersion: '3.0.12',
-        latestVersion: '3.0.12',
-        updateAvailable: false,
-        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
+        currentVersion: previewDesktopUpdateState.currentVersion,
+        latestVersion: previewDesktopUpdateState.latestVersion,
+        updateAvailable: previewDesktopUpdateState.updateAvailable,
+        releaseUrl:
+          previewDesktopUpdateState.releaseUrl || 'https://github.com/JahidGittu/Git-Multiverse/releases',
+        assetName: previewDesktopUpdateState.assetName,
+        downloadUrl: previewDesktopUpdateState.downloadUrl,
       } satisfies UpdateCheckResult as T;
+    }
+    case 'GetDesktopUpdateState': {
+      if (previewDesktopUpdateState.state === 'downloading' && previewDownloadStartMs > 0) {
+        const elapsed = Date.now() - previewDownloadStartMs;
+        if (elapsed >= 900) {
+          previewDesktopUpdateState = {
+            ...previewDesktopUpdateState,
+            state: 'ready',
+            percent: 100,
+            bytesDownloaded: 31457280,
+            totalBytes: 31457280,
+            verifiedSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            message: `Update v${previewDesktopUpdateState.latestVersion} verified (SHA-256) and ready. Restart to update.`,
+          };
+        } else {
+          const pct = Math.min(95, Math.max(12, Math.round((elapsed / 900) * 100)));
+          previewDesktopUpdateState = {
+            ...previewDesktopUpdateState,
+            percent: pct,
+            bytesDownloaded: Math.round((31457280 * pct) / 100),
+            totalBytes: 31457280,
+          };
+        }
+      } else if (previewDesktopUpdateState.state === 'installing' && previewDownloadStartMs > 0) {
+        if (Date.now() - previewDownloadStartMs >= 800) {
+          const nextVer = previewDesktopUpdateState.latestVersion || '3.0.14';
+          previewDesktopUpdateState = {
+            state: 'idle',
+            currentVersion: nextVer,
+            latestVersion: nextVer,
+            updateAvailable: false,
+            supportsInAppInstall: true,
+            releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
+            message: `Updated to v${nextVer}.`,
+          };
+        }
+      }
+      return { ...previewDesktopUpdateState } satisfies DesktopUpdateState as T;
+    }
+    case 'StartBackgroundUpdate': {
+      if (
+        previewDesktopUpdateState.state === 'downloading' ||
+        previewDesktopUpdateState.state === 'ready' ||
+        !previewDesktopUpdateState.updateAvailable
+      ) {
+        return { ...previewDesktopUpdateState } satisfies DesktopUpdateState as T;
+      }
+      previewDownloadStartMs = Date.now();
+      previewDesktopUpdateState = {
+        ...previewDesktopUpdateState,
+        state: 'downloading',
+        percent: 10,
+        bytesDownloaded: 3145728,
+        totalBytes: 31457280,
+        errorMessage: undefined,
+        message: `Downloading v${previewDesktopUpdateState.latestVersion} in background...`,
+      };
+      return { ...previewDesktopUpdateState } satisfies DesktopUpdateState as T;
+    }
+    case 'InstallStagedUpdateAndRestart': {
+      previewDownloadStartMs = Date.now();
+      previewDesktopUpdateState = {
+        ...previewDesktopUpdateState,
+        state: 'installing',
+        message: `Restarting to install v${previewDesktopUpdateState.latestVersion}...`,
+      };
+      return undefined as T;
+    }
+    case 'ConsumePostUpdateNotice': {
+      const notice = previewPostUpdateNotice;
+      previewPostUpdateNotice = '';
+      return notice as T;
     }
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '3.0.12',
-        newVersion: '3.0.12',
+        oldVersion: previewDesktopUpdateState.currentVersion,
+        newVersion: previewDesktopUpdateState.latestVersion,
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (3.0.12).',
+        message: `Already on latest version (${previewDesktopUpdateState.currentVersion}).`,
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1313,7 +1439,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return {
         event_id: 'sample-event-uuid',
         install_id: 'preview-install',
-        app_version: '3.0.12',
+        app_version: '3.0.13',
         os: 'windows',
         arch: 'amd64',
         surface: 'desktop',
@@ -2392,6 +2518,10 @@ export const uploadSSHKeyToAccountGitHub = (accountID: string, keyID: string) =>
 export const exportSupportBundle = (repoPath = '') =>
   callGo<SupportBundleResult>('ExportSupportBundle', repoPath);
 export const checkForUpdates = () => callGo<UpdateCheckResult>('CheckForUpdates');
+export const getDesktopUpdateState = () => callGo<DesktopUpdateState>('GetDesktopUpdateState');
+export const startBackgroundUpdate = () => callGo<DesktopUpdateState>('StartBackgroundUpdate');
+export const installStagedUpdateAndRestart = () => callGo<void>('InstallStagedUpdateAndRestart');
+export const consumePostUpdateNotice = () => callGo<string>('ConsumePostUpdateNotice');
 export const applySelfUpdate = () => callGo<UpdateApplyResult>('ApplySelfUpdate');
 
 // Commits & Backup

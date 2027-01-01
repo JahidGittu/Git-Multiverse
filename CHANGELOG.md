@@ -2,6 +2,20 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.13] - 2027-01-01
+
+### Added
+- **VS Code-Style Top-Header Background Auto-Updater (`updater.go`, `cmd/GitMultiverse/*`, `App.tsx`, `SystemView.tsx`):**
+  - Added silent release check on startup and a compact VS Code-style action pill next to `+` in the top header (`Update vX.Y.Z` -> live `Updating N%` -> `Restart to Update`).
+  - Downloads run asynchronously in the background while work continues; staged binaries are verified against `checksums.txt` SHA-256 and Windows PE signature headers both on download completion and immediately before restart.
+  - Clicking **Restart to Update** launches an isolated `--finish-update` helper process (strictly constrained to the current binary directory, no shell execution), waits cleanly for the previous PID to exit, atomically swaps `GitMultiverse.exe` plus embedded `bin/gitm.exe` & `bin/git-interceptor.exe`, updates install markers & ARP metadata, and automatically relaunches with a post-update confirmation toast.
+  - Fixed `matchesPlatformDesktopAsset` so `gitmultiverse-windows-amd64-*.exe` is no longer misclassified as a `gitm` CLI asset.
+
+### Changed
+- **Documentation & Licensing Alignment (`LICENSE`, `README.md`, `docs/*`, `installer.go`, `installertui/wizard.go`, `SetupWizardView.tsx`, `wails.json`):**
+  - Unified copyright notices across `LICENSE`, native GUI/TUI installers, setup wizard, and build metadata to `2024-2027 Jahid Hossen (GitMultiverse)`.
+  - Updated `README.md`, `docs/GUIDE.md`, `docs/DISTRIBUTION.md`, `docs/ARCHITECTURE_SPEC_V1.md`, `docs/OPEN_CORE_SPLIT.md`, `docs/design/env-vault-crypto.md`, and `packaging/README.md` to accurately reflect `v3.0.13` features, WinGet schema `1.28.0`, and real `internal/` package directories.
+
 ## [3.0.12] - 2027-01-01
 
 ### Improved

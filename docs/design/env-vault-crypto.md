@@ -1,6 +1,6 @@
 # Environment Vault Cryptography — V2 / Stage 4 V3 Behavior & Boundaries
 
-**Status:** Reflects `v3.0.0` local vault formats (`GITM-VAULT-VER=2` default + Stage 4 opt-in `GITM-VAULT-VER=3` workspace-bound vault); **hosted Stage 6 server escrow/revocation relay remains PLANNED, not implemented**.
+**Status:** Reflects `v3.0.x` local vault formats (`GITM-VAULT-VER=2` default + Stage 4 opt-in `GITM-VAULT-VER=3` workspace-bound vault); **hosted Stage 6 server escrow/revocation relay remains PLANNED, not implemented**.
 
 **Dependency observed in go.mod:** filippo.io/age v1.4.0.
 
