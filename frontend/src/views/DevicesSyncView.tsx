@@ -41,7 +41,6 @@ import {
   listGitHubVaultSnapshots,
   listSyncFolderSnapshots,
   pairLANDevice,
-  pruneStaleVaultDevices,
   pullGitHubVaultSnapshot,
   pullGitHubVaultSnapshotWithStrategy,
   purgeTrustedDevice,
@@ -144,7 +143,6 @@ export default function DevicesSyncView({
   const [copiedId, setCopiedId] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<DeviceTrustRecord | null>(null);
   const [deleteFromVaultChecked, setDeleteFromVaultChecked] = useState(true);
-  const [pruneConfirmOpen, setPruneConfirmOpen] = useState(false);
   const [oneOffConfirmOpen, setOneOffConfirmOpen] = useState(false);
   const [discoveredPeers, setDiscoveredPeers] = useState<LANPeerBeacon[]>([]);
   const [deviceFilter, setDeviceFilter] = useState<'trusted' | 'all' | 'pending' | 'revoked'>('trusted');
@@ -165,11 +163,10 @@ export default function DevicesSyncView({
 
   const loadAll = useCallback(async () => {
     try {
-      const [cfg, devs, snaps, ghSnaps] = await Promise.all([
+      const [cfg, devs, snaps] = await Promise.all([
         getSyncConfig(),
         listDeviceTrustRecords().catch(() => []),
         listSyncFolderSnapshots().catch(() => []),
-        listGitHubVaultSnapshots().catch(() => []),
       ]);
       setSyncCfg(cfg);
       if (cfg.policy !== 'paused') {
@@ -177,7 +174,15 @@ export default function DevicesSyncView({
       }
       setDevices(devs);
       setInbox(snaps);
-      setVaultInbox(ghSnaps);
+      void listGitHubVaultSnapshots()
+        .then(async (ghSnaps) => {
+          setVaultInbox(ghSnaps);
+          const refreshedDevs = await listDeviceTrustRecords().catch(() => null);
+          if (refreshedDevs) {
+            setDevices(refreshedDevs);
+          }
+        })
+        .catch(() => {});
     } catch {
       // Keep page resilient when offline
     }
@@ -213,50 +218,6 @@ export default function DevicesSyncView({
     () => devices.find((d) => d.isSelf) || devices[0] || null,
     [devices]
   );
-  const nameCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const d of devices) {
-      if (d.trustStatus === 'revoked') continue;
-      const key = (d.deviceName || '').trim().toLowerCase();
-      if (key) counts[key] = (counts[key] || 0) + 1;
-    }
-    return counts;
-  }, [devices]);
-  const staleDuplicateDevices = useMemo(() => {
-    const selfName = (selfDevice?.deviceName || '').trim().toLowerCase();
-    const seenByName: Record<string, DeviceTrustRecord[]> = {};
-    for (const d of devices) {
-      if (d.isSelf || d.trustStatus === 'trusted') continue;
-      const key = (d.deviceName || '').trim().toLowerCase();
-      if (!seenByName[key]) seenByName[key] = [];
-      seenByName[key].push(d);
-    }
-    const stale = new Set<string>();
-    for (const d of devices) {
-      if (d.isSelf || d.trustStatus === 'trusted') continue;
-      const key = (d.deviceName || '').trim().toLowerCase();
-      if (selfName && key === selfName) {
-        stale.add(d.deviceId);
-        continue;
-      }
-      if (trustedDevices.some((td) => (td.deviceName || '').trim().toLowerCase() === key)) {
-        stale.add(d.deviceId);
-      }
-    }
-    for (const grp of Object.values(seenByName)) {
-      if (grp.length > 1) {
-        const sorted = [...grp].sort((a, b) => {
-          const ta = Date.parse(a.updatedAt || a.firstSeenAt || '') || 0;
-          const tb = Date.parse(b.updatedAt || b.firstSeenAt || '') || 0;
-          return tb - ta;
-        });
-        for (let i = 1; i < sorted.length; i++) {
-          stale.add(sorted[i].deviceId);
-        }
-      }
-    }
-    return devices.filter((d) => stale.has(d.deviceId));
-  }, [devices, selfDevice, trustedDevices]);
   const selectedDevice = useMemo(
     () => devices.find((d) => d.deviceId === selectedDeviceId) || trustedDevices[0] || devices[0] || null,
     [devices, selectedDeviceId, trustedDevices]
@@ -745,28 +706,9 @@ export default function DevicesSyncView({
                       : `Devices Waiting for Your Approval (${pendingDevices.length})`}
                   </span>
                 </div>
-                {staleDuplicateDevices.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={Boolean(busy)}
-                    onClick={() => setPruneConfirmOpen(true)}
-                    className="btn-secondary py-1 text-[11px]"
-                  >
-                    Clean {staleDuplicateDevices.length} Stale Duplicate{staleDuplicateDevices.length === 1 ? '' : 's'}
-                  </button>
-                )}
               </div>
-              {staleDuplicateDevices.length > 0 && (
-                <div className="text-[11px] text-app-muted bg-app-input/70 border border-app-border rounded px-3 py-2">
-                  Multiple old keys match existing computer names (usually from previous installs/resets). Clean stale duplicates to keep only the latest active key per computer.
-                </div>
-              )}
               <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
-                {pendingDevices.map((d) => {
-                  const nameLower = (d.deviceName || '').trim().toLowerCase();
-                  const sameAsSelf = Boolean(selfDevice?.deviceName && nameLower === selfDevice.deviceName.trim().toLowerCase());
-                  const isDupName = Boolean(nameLower && (nameCounts[nameLower] || 0) > 1);
-                  return (
+                {pendingDevices.map((d) => (
                     <div key={d.deviceId} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="space-y-1 min-w-0 flex-1">
                         <div className="font-semibold text-app-text flex items-center gap-2 flex-wrap">
@@ -776,11 +718,6 @@ export default function DevicesSyncView({
                           ) : (
                             <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
                           )}
-                          {sameAsSelf ? (
-                            <StatusPill tone="muted" withIcon={false} label="Same PC name · likely reinstall" />
-                          ) : isDupName ? (
-                            <StatusPill tone="muted" withIcon={false} label="Duplicate PC name" />
-                          ) : null}
                         </div>
                         <div className="font-mono text-[11px] text-app-dim">
                           Fingerprint: {d.fingerprint} · ID: {d.deviceId.slice(0, 8)}...
@@ -816,8 +753,7 @@ export default function DevicesSyncView({
                         </button>
                       </div>
                     </div>
-                  );
-                })}
+                ))}
               </div>
             </div>
           )}
@@ -1902,33 +1838,6 @@ export default function DevicesSyncView({
           </label>
         )}
       </ConfirmModal>
-
-      {/* Clean Stale Duplicate Devices Confirmation */}
-      <ConfirmModal
-        open={pruneConfirmOpen}
-        onClose={() => setPruneConfirmOpen(false)}
-        danger
-        busy={busy === 'prune'}
-        title={`Clean ${staleDuplicateDevices.length} Stale Duplicate Key${staleDuplicateDevices.length === 1 ? '' : 's'}?`}
-        description="Deletes older pending/revoked keys matching your current PC name or older duplicates from your private GitHub Vault and local registry, keeping the latest active key per computer intact."
-        confirmLabel="Clean Duplicates"
-        onConfirm={async () => {
-          setBusy('prune');
-          try {
-            const res = await pruneStaleVaultDevices();
-            toast(
-              `Cleaned ${res.removedCount} duplicate device key(s) (${res.vaultDeletedCount} removed from GitHub Vault)`,
-              'success'
-            );
-            setPruneConfirmOpen(false);
-            await loadAll();
-          } catch (err) {
-            toast(String(err), 'error');
-          } finally {
-            setBusy('');
-          }
-        }}
-      />
 
       {/* Explicit Confirmation for One-Time Transfer Outside Approved Allowlist */}
       <ConfirmModal

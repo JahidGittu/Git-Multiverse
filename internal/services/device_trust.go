@@ -146,10 +146,35 @@ func ListDeviceTrustRecords() ([]DeviceTrustRecord, error) {
 		seen[selfDev.DeviceID] = true
 	}
 
+	slottedNames := make(map[string]bool)
+	selfNameKey := ""
+	selfSlot := ""
+	if selfErr == nil && selfDev != nil {
+		selfNameKey = strings.ToLower(strings.TrimSpace(selfDev.DeviceName))
+		selfSlot = strings.TrimSpace(selfDev.HostSlotHash)
+		if selfSlot != "" && selfNameKey != "" {
+			slottedNames[selfNameKey] = true
+		}
+	}
+	for _, rec := range reg {
+		if strings.TrimSpace(rec.HostSlotHash) != "" {
+			nk := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+			if nk != "" {
+				slottedNames[nk] = true
+			}
+		}
+	}
+
 	var rest []DeviceTrustRecord
 	for _, rec := range reg {
 		if seen[rec.DeviceID] {
 			continue
+		}
+		if rec.TrustStatus == DeviceTrustStatusPending && strings.TrimSpace(rec.HostSlotHash) == "" {
+			nk := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+			if (selfNameKey != "" && nk == selfNameKey) || slottedNames[nk] {
+				continue
+			}
 		}
 		seen[rec.DeviceID] = true
 		rest = append(rest, rec)
