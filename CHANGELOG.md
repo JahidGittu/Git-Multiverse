@@ -2,6 +2,12 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.14] - 2027-01-01
+
+### Security & Release
+- **Preview External URL Origin Allowlist (`frontend/src/api/index.ts`):**
+  - Added strict HTTPS + static origin allowlist sanitization (`sanitizePreviewExternalURL`) in `OpenExternalURL` browser-preview dispatch and semver format validation on preview URL query hints, resolving CodeQL JS alert `#33` (`js/client-side-unvalidated-url-redirection`).
+
 ## [3.0.13] - 2027-01-01
 
 ### Added
