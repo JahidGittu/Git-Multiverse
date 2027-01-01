@@ -467,7 +467,24 @@ const previewState = (() => {
     },
   };
 
-  return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo, workingTreeByRepo };
+  let syncConfig: SyncConfig = {
+    policy: 'paused',
+    syncFolder: '',
+    githubAccount: '',
+    autoIncludeEnv: true,
+    autoOnCommit: false,
+    syncScope: 'selected',
+    watchedRepos: ['C:\\Users\\dev\\Projects\\Git-Multiverse'],
+    autoWatchNewRepos: false,
+    lanEnabled: false,
+    experimentalLanEnabled: false,
+  };
+  const syncRuntime = {
+    config: syncConfig,
+    peerApproved: false,
+  };
+
+  return { accounts, sshKeys, patterns, rules, repos, inspectionByRepo, workingTreeByRepo, syncRuntime };
 })();
 
 const TELEMETRY_METHODS = new Set([
@@ -561,24 +578,24 @@ let previewDesktopUpdateState: DesktopUpdateState = (() => {
   return wantAvailable
     ? {
         state: 'available',
-        currentVersion: '3.0.16',
-        latestVersion: '3.0.17',
+        currentVersion: '3.0.17',
+        latestVersion: '3.0.18',
         updateAvailable: true,
         supportsInAppInstall: true,
-        assetName: 'gitmultiverse-windows-amd64-v3.0.17.exe',
+        assetName: 'gitmultiverse-windows-amd64-v3.0.18.exe',
         downloadUrl:
-          'https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.17/gitmultiverse-windows-amd64-v3.0.17.exe',
-        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.17',
-        message: 'Version 3.0.17 is available.',
+          'https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.18/gitmultiverse-windows-amd64-v3.0.18.exe',
+        releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases/tag/v3.0.18',
+        message: 'Version 3.0.18 is available.',
       }
     : {
         state: 'idle',
-        currentVersion: '3.0.16',
-        latestVersion: '3.0.16',
+        currentVersion: '3.0.17',
+        latestVersion: '3.0.17',
         updateAvailable: false,
         supportsInAppInstall: true,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
-        message: 'Up to date (v3.0.16).',
+        message: 'Up to date (v3.0.17).',
       };
 })();
 let previewScanRootsCache: string[] = ['C:\\Users\\dev\\Projects', 'C:\\Users\\dev\\Workspace'];
@@ -1097,7 +1114,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.16',
+        appVersion: '3.0.17',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1222,9 +1239,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.16 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.17 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.16',
+        appVersion: '3.0.17',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1467,7 +1484,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return {
         event_id: 'sample-event-uuid',
         install_id: 'preview-install',
-        app_version: '3.0.16',
+        app_version: '3.0.17',
         os: 'windows',
         arch: 'amd64',
         surface: 'desktop',
@@ -1954,35 +1971,40 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'DiscoverGitRepos':
       return previewState.repos as T;
     case 'GetSyncConfig':
-      return {
-        policy: 'paused',
-        syncFolder: '',
-        autoIncludeEnv: true,
-        autoOnCommit: false,
-        syncScope: 'selected',
-        watchedRepos: [defaultPath],
-        autoWatchNewRepos: false,
-        lanEnabled: false,
-        experimentalLanEnabled: false,
-      } satisfies SyncConfig as T;
+      return { ...previewState.syncRuntime.config } satisfies SyncConfig as T;
     case 'SetLANEnabled':
-      return {
-        policy: 'paused',
-        syncFolder: '',
-        autoIncludeEnv: true,
-        autoOnCommit: false,
-        syncScope: 'selected',
-        watchedRepos: [defaultPath],
-        autoWatchNewRepos: false,
+      previewState.syncRuntime.config = {
+        ...previewState.syncRuntime.config,
         lanEnabled: Boolean(args[0]),
         experimentalLanEnabled: Boolean(args[0]),
-      } satisfies SyncConfig as T;
+      };
+      return { ...previewState.syncRuntime.config } satisfies SyncConfig as T;
     case 'DiscoverLANPeers':
       return [] satisfies LANPeerBeacon[] as T;
     case 'SaveSyncConfig':
+      previewState.syncRuntime.config = {
+        ...previewState.syncRuntime.config,
+        ...((args[0] as SyncConfig) || {}),
+      };
+      return undefined as T;
+    case 'DisconnectGitHubSyncAccount':
+      previewState.syncRuntime.config = {
+        ...previewState.syncRuntime.config,
+        githubAccount: '',
+        policy:
+          previewState.syncRuntime.config.policy === 'auto' || previewState.syncRuntime.config.policy === 'github-vault'
+            ? 'paused'
+            : previewState.syncRuntime.config.policy,
+      };
+      previewState.syncRuntime.peerApproved = false;
+      return undefined as T;
     case 'ApproveTrustedDevice':
+      previewState.syncRuntime.peerApproved = true;
+      return undefined as T;
     case 'RevokeTrustedDevice':
     case 'PurgeTrustedDevice':
+      previewState.syncRuntime.peerApproved = false;
+      return undefined as T;
     case 'StopLANReceiveSession':
       return undefined as T;
     case 'PruneStaleVaultDevices':
@@ -1991,8 +2013,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         vaultDeletedCount: 0,
         remainingCount: 1,
       } satisfies DevicePruneResult as T;
-    case 'ListDeviceTrustRecords':
-      return [
+    case 'ListDeviceTrustRecords': {
+      const base: DeviceTrustRecord[] = [
         {
           deviceId: 'self-local',
           deviceName: 'This Workstation',
@@ -2005,18 +2027,41 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           firstSeenAt: new Date().toISOString(),
           approvedAt: new Date().toISOString(),
         },
-      ] satisfies DeviceTrustRecord[] as T;
+      ];
+      const cloudConnected = Boolean(previewState.syncRuntime.config.githubAccount?.trim());
+      if (cloudConnected) {
+        base.push({
+          deviceId: 'laptop-a-dev',
+          deviceName: 'Laptop-A (Ubuntu)',
+          source: 'github-vault',
+          ageRecipient: 'age1pq1laptopadevexamplekey0000',
+          fingerprint: 'SHA256:74e14241d7c286ba',
+          keyHash: '74e14241d7c286ba',
+          trustStatus: previewState.syncRuntime.peerApproved ? 'trusted' : 'pending',
+          isSelf: false,
+          firstSeenAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+          approvedAt: previewState.syncRuntime.peerApproved ? new Date().toISOString() : '',
+        });
+      }
+      return base satisfies DeviceTrustRecord[] as T;
+    }
     case 'IsAutoShadowEnvEnabled':
       return true as T;
     case 'SetAutoShadowEnvEnabled':
       return { enabled: Boolean(args[1]), gitignoreAdded: true, created: args[1] ? ['.env.gitm'] : [] } satisfies AutoShadowResult as T;
     case 'SyncGitHubDeviceRing':
-      return 2 as T;
-    case 'ListGitHubVaultSnapshots':
+      return (previewState.syncRuntime.config.githubAccount?.trim() ? 2 : 0) as T;
+    case 'ListGitHubVaultSnapshots': {
+      const cloudOn =
+        previewState.syncRuntime.config.policy === 'auto' || previewState.syncRuntime.config.policy === 'github-vault';
+      if (!cloudOn || !previewState.syncRuntime.config.githubAccount?.trim()) {
+        return [] satisfies GitHubVaultSnapshotSummary[] as T;
+      }
+      const acct = previewState.syncRuntime.config.githubAccount;
       return [
         {
-          accountName: 'alex-work',
-          accountUsername: 'alex-work',
+          accountName: acct,
+          accountUsername: acct,
           snapshotPath: 'snapshots/f9e8d7c6--laptop-a.gmshelf',
           sizeBytes: 24576,
           fromOtherDevice: true,
@@ -2026,8 +2071,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
             repoFingerprint: 'f9e8d7c6',
             repoName: 'fintech-api',
             branch: 'feat/stripe-v2',
-            accountHint: 'alex-work',
-            accountEmail: 'alex@acme-corp.dev',
+            accountHint: acct,
+            accountEmail: 'alex@personal.dev',
             deviceId: 'laptop-a-dev',
             deviceName: 'Laptop-A (Ubuntu)',
             hasBundle: true,
@@ -2036,6 +2081,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
           },
         },
       ] satisfies GitHubVaultSnapshotSummary[] as T;
+    }
     case 'PullGitHubVaultSnapshot':
       return {
         manifest: {
@@ -2705,6 +2751,8 @@ export const pruneStaleVaultDevices = () =>
   callGo<DevicePruneResult>('PruneStaleVaultDevices');
 export const listGitHubVaultSnapshots = () =>
   asList(callGo<GitHubVaultSnapshotSummary[]>('ListGitHubVaultSnapshots'));
+export const disconnectGitHubSyncAccount = (removeSelfFromVault = false) =>
+  callGo<void>('DisconnectGitHubSyncAccount', removeSelfFromVault);
 export const pullGitHubVaultSnapshot = (
   accountName: string,
   snapshotPath: string,

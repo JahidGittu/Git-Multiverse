@@ -2,6 +2,17 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.17] - 2027-01-01
+
+### Changed & Fixed
+- **Strict Opt-In Multi-Device Cloud Sync (`github_vault_sync.go`, `device_trust.go`, `app.go`, `shelf.go`):**
+  - While Sync is `Paused` or local-only (`folder` / `lan-only`), GitMultiverse performs zero GitHub Vault API calls, creates no vault repositories, and never surfaces remote `github-vault` peer computers—keeping auto-imported local Git push/commit accounts strictly isolated.
+  - Cloud sync operations target only the single user-selected `GitHubAccount` (falling back to the single default token-backed GitHub account when unconfigured only after explicit opt-in), instead of spraying encryption keys or scanning across unrelated work/client accounts.
+  - Added `App.DisconnectGitHubSyncAccount(removeSelfFromVault bool)` to pause cloud sync, clear the connected sync account, prune local remote `github-vault` device records, and optionally unregister the current machine from GitHub Vault.
+- **Explicit Cloud Sync Account Picker & Calm Approval UX (`DevicesSyncView.tsx`):**
+  - Added a Google-Drive-style single-account **Choose One GitHub Sync Account** modal gated behind `Enable Sync` and `Check sync` / `Sync Device Ring` when cloud sync is disconnected, plus a persistent `Private Sync Vault: @<username>` identity banner with `Switch Account` and `Disconnect` actions.
+  - Replaced high-friction pending-fingerprint warnings with calm computer approval copy (`Allow Computer` / `Waiting for Approval`) while preserving cryptographic SHA-256 verification and key-change quarantine guards.
+
 ## [3.0.16] - 2027-01-01
 
 ### Fixed

@@ -1354,14 +1354,14 @@ func (a *App) maybeRegisterDeviceRingAsync(userID uuid.UUID) {
 	if a.ctx == nil {
 		return
 	}
-	pol := services.LoadSyncConfig().Policy
-	if pol != services.RoutingPolicyAuto && pol != services.RoutingPolicyGitHub {
+	cfg := services.LoadSyncConfig()
+	if (cfg.Policy != services.RoutingPolicyAuto && cfg.Policy != services.RoutingPolicyGitHub) || strings.TrimSpace(cfg.GitHubAccount) == "" {
 		return
 	}
 	go func() {
 		bgCtx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		defer cancel()
-		_, _ = services.SyncGitHubDeviceRing(bgCtx, a.db, userID, "")
+		_, _ = services.SyncGitHubDeviceRing(bgCtx, a.db, userID, cfg.GitHubAccount)
 	}()
 }
 
@@ -3247,6 +3247,9 @@ func (a *App) SyncGitHubDeviceRing() (int, error) {
 		return 0, err
 	}
 	cfg := services.LoadSyncConfig()
+	if (cfg.Policy != services.RoutingPolicyAuto && cfg.Policy != services.RoutingPolicyGitHub) && strings.TrimSpace(cfg.GitHubAccount) == "" {
+		return 0, fmt.Errorf("connect a GitHub sync account first in Devices & Sync")
+	}
 	keys, err := services.SyncGitHubDeviceRing(ctx, a.db, user.ID, cfg.GitHubAccount)
 	if err != nil {
 		return 0, err
@@ -3255,7 +3258,39 @@ func (a *App) SyncGitHubDeviceRing() (int, error) {
 }
 
 func (a *App) ListDeviceTrustRecords() ([]services.DeviceTrustRecord, error) {
-	return services.ListDeviceTrustRecords()
+	recs, err := services.ListDeviceTrustRecords()
+	if err != nil {
+		return nil, err
+	}
+	cfg := services.LoadSyncConfig()
+	cloudSyncConnected := cfg.Policy == services.RoutingPolicyAuto || cfg.Policy == services.RoutingPolicyGitHub || strings.TrimSpace(cfg.GitHubAccount) != ""
+	if cloudSyncConnected {
+		return recs, nil
+	}
+	filtered := make([]services.DeviceTrustRecord, 0, len(recs))
+	for _, r := range recs {
+		if r.IsSelf || !strings.EqualFold(strings.TrimSpace(r.Source), "github-vault") {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered, nil
+}
+
+func (a *App) DisconnectGitHubSyncAccount(removeSelfFromVault bool) error {
+	ctx := a.safeCtx()
+	cfg := services.LoadSyncConfig()
+	if removeSelfFromVault {
+		user, err := a.getGuestUser()
+		if err == nil && user != nil {
+			_ = services.RemoveSelfDeviceFromConfiguredVault(ctx, a.db, user.ID, cfg.GitHubAccount)
+		}
+	}
+	cfg.Policy = services.RoutingPolicyPaused
+	cfg.GitHubAccount = ""
+	if err := services.SaveSyncConfig(cfg); err != nil {
+		return err
+	}
+	return services.DisconnectGitHubSyncState()
 }
 
 func (a *App) ApproveTrustedDevice(deviceID string) error {

@@ -838,6 +838,36 @@ func resolveGitHubTokenForAccount(ctx context.Context, db *gorm.DB, acc *models.
 	return ""
 }
 
+func resolveAllGitHubTokensForVaultCleanup(ctx context.Context, db *gorm.DB, userID uuid.UUID) []githubSyncAccountCreds {
+	if db == nil {
+		return nil
+	}
+	accounts, err := repository.NewAccountRepository(db).FindByUserID(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	var out []githubSyncAccountCreds
+	for _, acc := range accounts {
+		if !strings.EqualFold(acc.Provider, models.ProviderGitHub) {
+			continue
+		}
+		tok := resolveGitHubTokenForAccount(ctx, db, &acc)
+		if tok == "" {
+			continue
+		}
+		user := strings.TrimSpace(acc.Username)
+		if user == "" {
+			user = strings.TrimSpace(acc.Name)
+		}
+		out = append(out, githubSyncAccountCreds{
+			Account:  acc,
+			Username: user,
+			Token:    tok,
+		})
+	}
+	return out
+}
+
 func resolveAllGitHubSyncCredentials(ctx context.Context, db *gorm.DB, userID uuid.UUID, preferredAccount string) []githubSyncAccountCreds {
 	if db == nil {
 		return nil
@@ -869,7 +899,17 @@ func resolveAllGitHubSyncCredentials(ctx context.Context, db *gorm.DB, userID uu
 			Token:    tok,
 		})
 	}
-	return out
+	if len(out) <= 1 || pref != "" {
+		return out
+	}
+	// Never spray device keys across secondary/client GitHub accounts when no explicit account was chosen:
+	// stick strictly to the single default GitHub account.
+	for _, cand := range out {
+		if cand.Account.IsDefault {
+			return []githubSyncAccountCreds{cand}
+		}
+	}
+	return []githubSyncAccountCreds{out[0]}
 }
 
 func resolveGitHubSyncCredentialForRepo(ctx context.Context, db *gorm.DB, userID uuid.UUID, repoDir, preferredAccount string) (*githubSyncAccountCreds, error) {
@@ -971,7 +1011,8 @@ func ListGitHubVaultSnapshots(ctx context.Context, db *gorm.DB, userID uuid.UUID
 
 // ListGitHubVaultSnapshotsWithLocalMatch populates LocalMatchPath/LocalMatchBranch against extra local roots.
 func ListGitHubVaultSnapshotsWithLocalMatch(ctx context.Context, db *gorm.DB, userID uuid.UUID, cfg SyncConfig, extraRoots []string) ([]GitHubVaultSnapshotSummary, error) {
-	if cfg.Policy == RoutingPolicyLANOnly {
+	// Strict Opt-In Privacy Guard: never touch GitHub or register devices remotely while Sync is paused or local-only.
+	if cfg.Policy != RoutingPolicyAuto && cfg.Policy != RoutingPolicyGitHub {
 		return nil, nil
 	}
 	creds := resolveAllGitHubSyncCredentials(ctx, db, userID, cfg.GitHubAccount)

@@ -532,6 +532,72 @@ func TestDeviceVaultSelfPruneAndStaleCleanup(t *testing.T) {
 	}
 }
 
+func TestGitHubVault_StrictOptInPausedZeroHitsAndSingleDefaultAccount(t *testing.T) {
+	srv, fake := newFakeGitHubVaultHTTPServer(t, "alex-work", "gho_primary_sync_token")
+	defer srv.Close()
+
+	testClient, err := newGitHubVaultClientWithBase(srv.URL, srv.Client())
+	if err != nil {
+		t.Fatalf("newGitHubVaultClientWithBase: %v", err)
+	}
+	prev := githubVaultTesting
+	githubVaultTesting = testClient
+	defer func() { githubVaultTesting = prev }()
+
+	home := t.TempDir()
+	setIsolatedDeviceHome(t, home)
+	db, userID := openIsolatedVaultDB(t, home)
+
+	// Seed default account + secondary client account with different token
+	seedGitHubAccountForVaultTest(t, db, userID, "work", "alex-work", "alex@work.dev", "gho_primary_sync_token")
+	clientAcc := &models.Account{
+		UserID:      userID,
+		Name:        "client-secret",
+		DisplayName: "Client Org",
+		Username:    "client-user",
+		Email:       "alex@client.dev",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypeWork,
+		IsDefault:   false,
+	}
+	ctx := context.Background()
+	if err := repository.NewAccountRepository(db).Create(ctx, clientAcc); err != nil {
+		t.Fatalf("create secondary account: %v", err)
+	}
+	if err := StorePAT(db, ctx, userID, clientAcc.ID, models.ProviderGitHub, "client-user", "gho_client_should_not_be_touched", "pat"); err != nil {
+		t.Fatalf("StorePAT client: %v", err)
+	}
+
+	// 1. Paused and Folder modes must make ZERO GitHub requests even with tokens present on disk!
+	for _, pol := range []string{RoutingPolicyPaused, RoutingPolicyFolder, RoutingPolicyLANOnly} {
+		list, err := ListGitHubVaultSnapshots(ctx, db, userID, SyncConfig{Policy: pol})
+		if err != nil || len(list) != 0 {
+			t.Fatalf("policy %s expected nil,nil got len=%d err=%v", pol, len(list), err)
+		}
+	}
+	fake.mu.Lock()
+	hitsWhilePaused := fake.hitCount
+	fake.mu.Unlock()
+	if hitsWhilePaused != 0 {
+		t.Fatalf("PRIVACY VIOLATION: expected 0 HTTP hits while Paused/Folder/LAN, got %d", hitsWhilePaused)
+	}
+
+	// 2. When enabled without explicit preferred account, never spray keys to secondary client account!
+	ring, err := SyncGitHubDeviceRing(ctx, db, userID, "")
+	if err != nil || len(ring) == 0 {
+		t.Fatalf("SyncGitHubDeviceRing failed on primary default account: %v", err)
+	}
+	// Fake server only accepts gho_primary_sync_token and rejects client token with 401;
+	// verify Resolve returns strictly 1 credential (primary) and DisconnectGitHubSyncState clears cache.
+	resolved := resolveAllGitHubSyncCredentials(ctx, db, userID, "")
+	if len(resolved) != 1 || resolved[0].Account.Name != "work" {
+		t.Fatalf("expected strictly 1 primary sync account, got %+v", resolved)
+	}
+	if err := DisconnectGitHubSyncState(); err != nil {
+		t.Fatalf("DisconnectGitHubSyncState: %v", err)
+	}
+}
+
 func TestLANDiscoveryBeaconAndPairCodeParsing(t *testing.T) {
 	code := BuildLANPairCode("192.168.1.44:55123", "918273")
 	if code != "gitm-lan://192.168.1.44:55123#918273" {

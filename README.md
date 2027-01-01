@@ -80,7 +80,7 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## What's Implemented vs. What's Planned (`v3.0.16`)
+## What's Implemented vs. What's Planned (`v3.0.17`)
 
 | Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |

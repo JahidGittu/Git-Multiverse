@@ -476,6 +476,10 @@ var shelfPullCmd = &cobra.Command{
 			return err
 		}
 		cfg := services.LoadSyncConfig()
+		if cfg.Policy != services.RoutingPolicyAuto && cfg.Policy != services.RoutingPolicyGitHub && len(args) == 0 {
+			fmt.Println("\n  Multi-device GitHub sync is paused/local-only. Enable sync first (e.g. gitm shelf policy auto --github-account <name>).")
+			return nil
+		}
 		list, err := services.ListGitHubVaultSnapshots(cmd.Context(), db, user.ID, cfg)
 		if err != nil {
 			return err

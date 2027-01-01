@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Download,
   FolderGit2,
@@ -13,6 +14,7 @@ import {
   Laptop,
   Loader2,
   Lock,
+  LogOut,
   PackageOpen,
   Plus,
   Radio,
@@ -22,18 +24,22 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserCheck,
   Wifi,
   WifiOff,
   XCircle,
 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
+import Modal from '../components/Modal';
 import StatusPill from '../components/StatusPill';
 import { ProjectSelectionPanel, normalizeRepoPathKey } from '../components/SyncScopePickerModal';
 import {
   approveTrustedDevice,
   autoSyncAllDevices,
+  disconnectGitHubSyncAccount,
   discoverLANPeers,
   exportRepoShelfBundle,
+  getAccounts,
   getSyncConfig,
   importRepoShelfBundle,
   importRepoShelfBundleWithStrategy,
@@ -58,6 +64,7 @@ import {
   syncGitHubDeviceRing,
 } from '../api';
 import type {
+  Account,
   DeviceTrustRecord,
   FolderSnapshotSummary,
   GitHubVaultSnapshotSummary,
@@ -126,8 +133,9 @@ export default function DevicesSyncView({
     onSubTabChange?.(next);
   };
 
-  const [syncCfg, setSyncCfg] = useState<SyncConfig>({ policy: 'paused', syncFolder: '' });
+  const [syncCfg, setSyncCfg] = useState<SyncConfig>({ policy: 'paused', syncFolder: '', githubAccount: '' });
   const [preferredMethod, setPreferredMethod] = useState<Exclude<SyncRoutingPolicy, 'paused'>>('auto');
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [devices, setDevices] = useState<DeviceTrustRecord[]>([]);
   const [inbox, setInbox] = useState<FolderSnapshotSummary[]>([]);
   const [vaultInbox, setVaultInbox] = useState<GitHubVaultSnapshotSummary[]>([]);
@@ -142,6 +150,16 @@ export default function DevicesSyncView({
   const [showLANAdvanced, setShowLANAdvanced] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<DeviceTrustRecord | null>(null);
+  const [syncAccountModalOpen, setSyncAccountModalOpen] = useState(false);
+  const [pendingSyncIntent, setPendingSyncIntent] = useState<
+    | null
+    | { type: 'enable'; method: Exclude<SyncRoutingPolicy, 'paused'> }
+    | { type: 'check' }
+    | { type: 'switch' }
+  >(null);
+  const [selectedSyncAccountCandidate, setSelectedSyncAccountCandidate] = useState('');
+  const [disconnectModalOpen, setDisconnectModalOpen] = useState(false);
+  const [removeSelfOnDisconnect, setRemoveSelfOnDisconnect] = useState(false);
   const [deleteFromVaultChecked, setDeleteFromVaultChecked] = useState(true);
   const [oneOffConfirmOpen, setOneOffConfirmOpen] = useState(false);
   const [discoveredPeers, setDiscoveredPeers] = useState<LANPeerBeacon[]>([]);
@@ -163,26 +181,32 @@ export default function DevicesSyncView({
 
   const loadAll = useCallback(async () => {
     try {
-      const [cfg, devs, snaps] = await Promise.all([
+      const [cfg, devs, snaps, acctList] = await Promise.all([
         getSyncConfig(),
         listDeviceTrustRecords().catch(() => []),
         listSyncFolderSnapshots().catch(() => []),
+        getAccounts().catch(() => []),
       ]);
       setSyncCfg(cfg);
+      setAccounts(acctList);
       if (cfg.policy !== 'paused') {
         setPreferredMethod(cfg.policy);
       }
       setDevices(devs);
       setInbox(snaps);
-      void listGitHubVaultSnapshots()
-        .then(async (ghSnaps) => {
-          setVaultInbox(ghSnaps);
-          const refreshedDevs = await listDeviceTrustRecords().catch(() => null);
-          if (refreshedDevs) {
-            setDevices(refreshedDevs);
-          }
-        })
-        .catch(() => {});
+      if (cfg.policy === 'auto' || cfg.policy === 'github-vault') {
+        void listGitHubVaultSnapshots()
+          .then(async (ghSnaps) => {
+            setVaultInbox(ghSnaps);
+            const refreshedDevs = await listDeviceTrustRecords().catch(() => null);
+            if (refreshedDevs) {
+              setDevices(refreshedDevs);
+            }
+          })
+          .catch(() => {});
+      } else {
+        setVaultInbox([]);
+      }
     } catch {
       // Keep page resilient when offline
     }
@@ -194,6 +218,19 @@ export default function DevicesSyncView({
 
   const approvedRepos = syncCfg.syncScope === 'selected' ? syncCfg.watchedRepos || [] : [];
   const syncEnabled = syncCfg.policy !== 'paused';
+  const githubSyncAccounts = useMemo(
+    () => accounts.filter((a) => a.provider.toLowerCase() === 'github' && a.has_token),
+    [accounts]
+  );
+  const connectedSyncAccountName = (syncCfg.githubAccount || '').trim();
+  const connectedSyncAccount = useMemo(
+    () =>
+      accounts.find((a) => a.name.toLowerCase() === connectedSyncAccountName.toLowerCase()) || null,
+    [accounts, connectedSyncAccountName]
+  );
+  const connectedSyncHandle = connectedSyncAccount?.username || connectedSyncAccountName;
+  const activeRouteUsesCloud = (syncEnabled ? syncCfg.policy : preferredMethod) === 'auto' ||
+    (syncEnabled ? syncCfg.policy : preferredMethod) === 'github-vault';
   const activeRepoIsApproved =
     Boolean(activeRepoPath) &&
     approvedRepos.some((p) => normalizeRepoPathKey(p) === normalizeRepoPathKey(activeRepoPath));
@@ -322,25 +359,111 @@ export default function DevicesSyncView({
     }
   };
 
+  const openConnectSyncModal = (
+    intent:
+      | { type: 'enable'; method: Exclude<SyncRoutingPolicy, 'paused'> }
+      | { type: 'check' }
+      | { type: 'switch' }
+  ) => {
+    const existing = connectedSyncAccountName;
+    const defaultTokenAcct =
+      githubSyncAccounts.find((a) => a.name.toLowerCase() === existing.toLowerCase()) ||
+      githubSyncAccounts.find((a) => a.is_default) ||
+      githubSyncAccounts[0] ||
+      null;
+    setSelectedSyncAccountCandidate(defaultTokenAcct?.name || existing || '');
+    setPendingSyncIntent(intent);
+    setSyncAccountModalOpen(true);
+  };
+
+  const confirmConnectSyncAccount = async () => {
+    const chosen = selectedSyncAccountCandidate.trim();
+    if (!chosen) return;
+    const intent = pendingSyncIntent;
+    const chosenAcct = githubSyncAccounts.find((a) => a.name.toLowerCase() === chosen.toLowerCase());
+    const chosenLabel = chosenAcct?.username ? `@${chosenAcct.username}` : chosen;
+
+    if (intent?.type === 'enable') {
+      if (approvedRepos.length === 0) {
+        const ok = await persistConfig(
+          { ...syncCfg, githubAccount: chosen },
+          `Connected sync account ${chosenLabel} — now select at least 1 project to enable sync`
+        );
+        if (ok) {
+          setSyncAccountModalOpen(false);
+          setPendingSyncIntent(null);
+          setSubTab('scope');
+          setEditingProjects(true);
+          await loadAll();
+        }
+        return;
+      }
+      const ok = await persistConfig(
+        {
+          ...syncCfg,
+          githubAccount: chosen,
+          policy: intent.method,
+          syncScope: 'selected',
+          watchedRepos: approvedRepos,
+        },
+        `Connected ${chosenLabel} & enabled sync for ${approvedRepos.length} project(s)`
+      );
+      if (ok) {
+        setSyncAccountModalOpen(false);
+        setPendingSyncIntent(null);
+        setBusy('refresh');
+        try {
+          await syncGitHubDeviceRing().catch(() => 0);
+          await loadAll();
+        } finally {
+          setBusy('');
+        }
+      }
+      return;
+    }
+
+    const ok = await persistConfig(
+      { ...syncCfg, githubAccount: chosen },
+      intent?.type === 'check'
+        ? `Connected ${chosenLabel} — checking your Private Sync Vault...`
+        : `Switched cloud sync account to ${chosenLabel}`
+    );
+    if (ok) {
+      setSyncAccountModalOpen(false);
+      setPendingSyncIntent(null);
+      setBusy('refresh');
+      try {
+        await syncGitHubDeviceRing().catch(() => 0);
+        await loadAll();
+      } finally {
+        setBusy('');
+      }
+    }
+  };
+
   const handleToggleSyncEnabled = async () => {
     if (syncEnabled) {
       await persistConfig({ ...syncCfg, policy: 'paused' }, 'Sync paused — nothing will upload automatically');
+      return;
+    }
+    const targetMethod = preferredMethod;
+    if (targetMethod === 'lan-only' && !syncCfg.experimentalLanEnabled) {
+      toast('Enable Direct Wi-Fi LAN pairing under Devices before selecting Local Network Only', 'warning');
+      return;
+    }
+    if (targetMethod === 'folder' && !syncCfg.syncFolder?.trim()) {
+      setSubTab('scope');
+      toast('Choose a Sync Folder destination before enabling Sync Folder mode', 'warning');
+      return;
+    }
+    if ((targetMethod === 'auto' || targetMethod === 'github-vault') && !connectedSyncAccountName) {
+      openConnectSyncModal({ type: 'enable', method: targetMethod });
       return;
     }
     if (approvedRepos.length === 0) {
       setSubTab('scope');
       setEditingProjects(true);
       toast('Select at least one approved project before enabling sync', 'info');
-      return;
-    }
-    const targetMethod = preferredMethod;
-    if (targetMethod === 'folder' && !syncCfg.syncFolder?.trim()) {
-      setSubTab('scope');
-      toast('Choose a Sync Folder destination before enabling Sync Folder mode', 'warning');
-      return;
-    }
-    if (targetMethod === 'lan-only' && !syncCfg.experimentalLanEnabled) {
-      toast('Local Network Only requires GITM_EXPERIMENTAL_LAN=1', 'warning');
       return;
     }
     await persistConfig(
@@ -398,9 +521,16 @@ export default function DevicesSyncView({
   };
 
   const refreshRing = async () => {
+    const effectiveRoute = syncEnabled ? syncCfg.policy : preferredMethod;
+    if ((effectiveRoute === 'auto' || effectiveRoute === 'github-vault') && !connectedSyncAccountName) {
+      openConnectSyncModal({ type: 'check' });
+      return;
+    }
     setBusy('refresh');
     try {
-      await syncGitHubDeviceRing().catch(() => 0);
+      if (effectiveRoute === 'auto' || effectiveRoute === 'github-vault') {
+        await syncGitHubDeviceRing().catch(() => 0);
+      }
       await loadAll();
     } finally {
       setBusy('');
@@ -476,11 +606,18 @@ export default function DevicesSyncView({
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
-                  <strong>{pendingDevices.length - tamperDevices.length} peer device{pendingDevices.length - tamperDevices.length > 1 ? 's' : ''}</strong> waiting for your fingerprint approval before receiving encrypted snapshots.
+                  <strong>
+                    {pendingDevices.length - tamperDevices.length}{' '}
+                    {pendingDevices.length - tamperDevices.length === 1 ? 'computer' : 'computers'}
+                  </strong>{' '}
+                  using your connected Sync Vault (
+                  <code className="font-mono">{connectedSyncHandle ? `@${connectedSyncHandle}` : 'private vault'}</code>
+                  ){' '}
+                  {pendingDevices.length - tamperDevices.length === 1 ? 'wants' : 'want'} to sync.
                 </span>
               </div>
               <button type="button" onClick={() => setSubTab('devices')} className="btn-secondary py-1 text-xs">
-                Review Devices →
+                Review {pendingDevices.length - tamperDevices.length === 1 ? 'Computer' : 'Computers'} →
               </button>
             </div>
           )}
@@ -525,7 +662,11 @@ export default function DevicesSyncView({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-bold text-app-text">Your devices</h2>
-                  <p className="text-[11px] text-app-muted">Authorized machines in your encrypted trust ring.</p>
+                  <p className="text-[11px] text-app-muted">
+                    {connectedSyncAccountName
+                      ? `Synced via private vault @${connectedSyncHandle}.`
+                      : 'Local Git accounts stay isolated until you connect a Sync Account.'}
+                  </p>
                 </div>
                 <button type="button" onClick={() => setSubTab('devices')} className="text-xs font-semibold text-app-accent-soft hover:underline">
                   Manage all →
@@ -580,23 +721,68 @@ export default function DevicesSyncView({
                   Edit scope →
                 </button>
               </div>
-              <div className="p-4 rounded-[9px] bg-app-input border border-app-border flex items-center justify-between gap-3">
-                <div className="space-y-0.5 text-xs">
-                  <div className="font-semibold text-app-text">
-                    {syncEnabled ? `Active via ${syncCfg.policy}` : 'Sync is paused on this device'}
+              <div className="p-4 rounded-[9px] bg-app-input border border-app-border space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-semibold text-app-text">
+                      {syncEnabled ? `Active via ${syncCfg.policy}` : 'Sync is paused on this device'}
+                    </div>
+                    <div className="text-app-muted">
+                      {approvedRepos.length} {approvedRepos.length === 1 ? 'approved repository' : 'approved repositories'}
+                    </div>
                   </div>
-                  <div className="text-app-muted">
-                    {approvedRepos.length} {approvedRepos.length === 1 ? 'approved repository' : 'approved repositories'}
-                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleToggleSyncEnabled()}
+                    className={syncEnabled ? 'btn-secondary' : 'btn-primary'}
+                  >
+                    {syncEnabled ? 'Pause Sync' : 'Enable Sync'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={Boolean(busy)}
-                  onClick={() => void handleToggleSyncEnabled()}
-                  className={syncEnabled ? 'btn-secondary' : 'btn-primary'}
-                >
-                  {syncEnabled ? 'Pause Sync' : 'Enable Sync'}
-                </button>
+                {connectedSyncAccountName ? (
+                  <div className="pt-2 border-t border-app-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 text-app-muted min-w-0">
+                      <Cloud className="w-3.5 h-3.5 text-app-accent shrink-0" />
+                      <span className="truncate">
+                        Private Sync Vault:{' '}
+                        <strong className="text-app-text">@{connectedSyncHandle}</strong>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openConnectSyncModal({ type: 'switch' })}
+                        className="text-app-accent-soft hover:underline font-medium"
+                      >
+                        Switch
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRemoveSelfOnDisconnect(false);
+                          setDisconnectModalOpen(true);
+                        }}
+                        className="text-app-err hover:underline font-medium"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2 border-t border-app-border flex items-center justify-between gap-2 text-[11px] text-app-muted">
+                    <span>Local-only mode: zero GitHub Vault contact until you choose one Sync Account.</span>
+                    {activeRouteUsesCloud && (
+                      <button
+                        type="button"
+                        onClick={() => openConnectSyncModal({ type: 'switch' })}
+                        className="text-app-accent-soft hover:underline font-medium shrink-0"
+                      >
+                        Choose Account
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
 
@@ -666,13 +852,71 @@ export default function DevicesSyncView({
             <div className="flex items-center gap-2 shrink-0">
               <button type="button" onClick={refreshRing} disabled={Boolean(busy)} className="btn-secondary">
                 <RefreshCw className={`w-3.5 h-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
-                Sync Device Ring
+                {connectedSyncAccountName ? 'Sync Device Ring' : 'Connect Sync Account'}
               </button>
               <button type="button" onClick={() => setShowLANAdvanced((v) => !v)} className="btn-primary">
                 <Wifi className="w-3.5 h-3.5" /> LAN Pairing
               </button>
             </div>
           </div>
+
+          {connectedSyncAccountName ? (
+            <div className="surface p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs border-app-accent/35">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-[8px] well-indigo flex items-center justify-center shrink-0">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-semibold text-app-text truncate">
+                    Private Sync Vault: <code className="font-mono">@{connectedSyncHandle}/gitmultiverse-sync-vault</code>
+                  </div>
+                  <div className="text-[11px] text-app-muted truncate">
+                    Only computers explicitly signed into @{connectedSyncHandle} appear here. Other local Git accounts remain separate.
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openConnectSyncModal({ type: 'switch' })}
+                  className="btn-secondary py-1 text-xs"
+                >
+                  Switch Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRemoveSelfOnDisconnect(false);
+                    setDisconnectModalOpen(true);
+                  }}
+                  className="btn-ghost py-1 text-xs text-app-err"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Disconnect
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="surface p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-[8px] bg-app-input border border-app-border flex items-center justify-center shrink-0 text-app-muted">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-semibold text-app-text">Cloud Sync Disconnected (Local-Only)</div>
+                  <div className="text-[11px] text-app-muted">
+                    GitMultiverse keeps your local Git push/commit accounts strictly isolated until you connect one Sync Account.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openConnectSyncModal({ type: 'switch' })}
+                className="btn-secondary py-1 text-xs shrink-0"
+              >
+                <UserCheck className="w-3.5 h-3.5" /> Connect Sync Account
+              </button>
+            </div>
+          )}
 
           {selfDevice && (
             <div className="surface p-4 flex flex-wrap items-center justify-between gap-3">
@@ -703,7 +947,7 @@ export default function DevicesSyncView({
                   <span>
                     {tamperDevices.length > 0
                       ? `Security Quarantine & Pending Approval (${pendingDevices.length})`
-                      : `Devices Waiting for Your Approval (${pendingDevices.length})`}
+                      : `Allow ${pendingDevices.length === 1 ? (pendingDevices[0].deviceName || 'Computer') : `${pendingDevices.length} Computers`} to Sync?`}
                   </span>
                 </div>
               </div>
@@ -716,11 +960,12 @@ export default function DevicesSyncView({
                           {d.tamperAlert ? (
                             <StatusPill tone="critical" label="Key Changed — Quarantined" />
                           ) : (
-                            <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
+                            <StatusPill tone="warn" withIcon={false} label="Waiting for Approval" />
                           )}
                         </div>
-                        <div className="font-mono text-[11px] text-app-dim">
-                          Fingerprint: {d.fingerprint} · ID: {d.deviceId.slice(0, 8)}...
+                        <div className="text-[11px] text-app-muted">
+                          Requested via <code className="font-mono">@{connectedSyncHandle || 'private-vault'}</code>{' '}
+                          · Fingerprint: <code className="font-mono text-app-dim">{d.fingerprint}</code>
                         </div>
                         {d.tamperAlert && (
                           <div className="p-2 rounded bg-app-err/10 border border-app-err/40 text-app-err text-[11px] font-medium">
@@ -746,7 +991,7 @@ export default function DevicesSyncView({
                           }}
                           className="btn-primary py-1"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> {d.tamperAlert ? 'Re-Approve Key' : 'Approve'}
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {d.tamperAlert ? 'Re-Approve Key' : 'Allow Computer'}
                         </button>
                         <button type="button" onClick={() => openRemoveDeviceModal(d)} className="btn-danger py-1">
                           Remove
@@ -899,12 +1144,12 @@ export default function DevicesSyncView({
                         type="button"
                         onClick={async () => {
                           await approveTrustedDevice(selectedDevice.deviceId);
-                          toast(`Approved ${selectedDevice.deviceName}`, 'success');
+                          toast(`Allowed ${selectedDevice.deviceName} to sync`, 'success');
                           await loadAll();
                         }}
                         className="btn-primary py-1 text-[11px]"
                       >
-                        Approve Device
+                        Allow Computer
                       </button>
                     )}
                     {!selectedDevice.isSelf && (
@@ -1260,6 +1505,10 @@ export default function DevicesSyncView({
                               toast('Choose a Sync Folder below first', 'warning');
                               return;
                             }
+                            if ((opt.id === 'auto' || opt.id === 'github-vault') && !connectedSyncAccountName) {
+                              openConnectSyncModal({ type: 'enable', method: opt.id });
+                              return;
+                            }
                             await persistConfig({ ...syncCfg, policy: opt.id }, `Sync method set to ${opt.title}`);
                           }
                         }}
@@ -1276,6 +1525,43 @@ export default function DevicesSyncView({
                     );
                   })}
                 </div>
+                {(preferredMethod === 'auto' || preferredMethod === 'github-vault') && (
+                  <div className="p-3 rounded-[9px] bg-app-input border border-app-border flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-app-text">
+                        {connectedSyncAccountName
+                          ? `Connected Cloud Sync Account: @${connectedSyncHandle}`
+                          : 'Cloud Sync Account: Not connected'}
+                      </div>
+                      <div className="text-[11px] text-app-muted">
+                        {connectedSyncAccountName
+                          ? `${connectedSyncHandle}/gitmultiverse-sync-vault · Private to your selected account`
+                          : 'Select one GitHub account when ready; other PC Git accounts stay untouched.'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openConnectSyncModal({ type: 'switch' })}
+                        className="btn-secondary py-1 text-[11px]"
+                      >
+                        {connectedSyncAccountName ? 'Switch Account' : 'Choose Sync Account'}
+                      </button>
+                      {connectedSyncAccountName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemoveSelfOnDisconnect(false);
+                            setDisconnectModalOpen(true);
+                          }}
+                          className="btn-ghost py-1 text-[11px] text-app-err"
+                        >
+                          Disconnect
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <input
                     readOnly
@@ -1862,6 +2148,145 @@ export default function DevicesSyncView({
           }
         }}
       />
+
+      {/* Explicit Single-Account Cloud Sync Picker Modal */}
+      <Modal
+        open={syncAccountModalOpen}
+        onClose={() => {
+          setSyncAccountModalOpen(false);
+          setPendingSyncIntent(null);
+        }}
+        title="Choose One GitHub Sync Account"
+        width="max-w-xl"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-app-muted leading-relaxed">
+            Your imported Git accounts stay strictly separate for commits and pushes. Choose{' '}
+            <strong className="text-app-text">one</strong> personal GitHub account below to host your private{' '}
+            <code className="font-mono whitespace-nowrap">gitmultiverse-sync-vault</code> across your own computers.
+          </p>
+
+          {githubSyncAccounts.length === 0 ? (
+            <div className="p-4 rounded-[9px] bg-app-input border border-app-border space-y-3">
+              <div className="font-semibold text-app-text">No token-authorized GitHub account found</div>
+              <p className="text-app-muted leading-relaxed">
+                Add or connect a GitHub personal token under <strong className="text-app-text">Accounts &amp; Rules</strong>{' '}
+                first, or keep everything local with <strong className="text-app-text">Sync Folder</strong> (OneDrive,
+                Google Drive, Dropbox) or <strong className="text-app-text">LAN Pairing</strong>.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreferredMethod('folder');
+                    setSyncAccountModalOpen(false);
+                    setPendingSyncIntent(null);
+                    setSubTab('scope');
+                  }}
+                  className="btn-secondary py-1 text-xs"
+                >
+                  Use Sync Folder Instead
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+              {githubSyncAccounts.map((acc) => {
+                const isSelected = selectedSyncAccountCandidate.toLowerCase() === acc.name.toLowerCase();
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => setSelectedSyncAccountCandidate(acc.name)}
+                    className={`w-full p-3 rounded-[9px] border text-left flex items-center justify-between gap-3 transition-colors ${
+                      isSelected
+                        ? 'bg-app-selected/45 border-app-accent'
+                        : 'bg-app-input border-app-border hover:bg-app-hover'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-semibold text-app-text flex items-center gap-2 flex-wrap">
+                        <span>@{acc.username || acc.name}</span>
+                        <span className="text-[11px] font-normal text-app-muted">({acc.name})</span>
+                        {acc.is_default && <StatusPill tone="info" withIcon={false} label="Default" />}
+                      </div>
+                      <div className="text-[11px] text-app-muted break-words">
+                        {acc.email || acc.display_name} · Private repo{' '}
+                        <code className="font-mono whitespace-nowrap">{acc.username || acc.name}/gitmultiverse-sync-vault</code>
+                      </div>
+                    </div>
+                    <span
+                      className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                        isSelected ? 'border-app-accent bg-app-accent text-white' : 'border-app-border'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-2.5 h-2.5" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-app-border">
+            <button
+              type="button"
+              onClick={() => {
+                setSyncAccountModalOpen(false);
+                setPendingSyncIntent(null);
+              }}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!selectedSyncAccountCandidate.trim() || Boolean(busy)}
+              onClick={() => void confirmConnectSyncAccount()}
+              className="btn-primary"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              {pendingSyncIntent?.type === 'enable' ? 'Connect & Continue' : 'Connect Sync Account'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Disconnect Cloud Sync Account Confirmation */}
+      <ConfirmModal
+        open={disconnectModalOpen}
+        onClose={() => setDisconnectModalOpen(false)}
+        busy={busy === 'disconnect'}
+        title="Disconnect Cloud Sync Account?"
+        description={`Stops multi-device cloud sync with @${connectedSyncHandle || 'your account'} and pauses cloud uploads on this computer. Your local Git push/commit accounts stay intact.`}
+        confirmLabel="Disconnect Sync"
+        onConfirm={async () => {
+          setBusy('disconnect');
+          try {
+            await disconnectGitHubSyncAccount(removeSelfOnDisconnect);
+            toast('Disconnected cloud sync cleanly — back to local-only mode', 'success');
+            setDisconnectModalOpen(false);
+            await loadAll();
+            if (onRefreshShell) await onRefreshShell();
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusy('');
+          }
+        }}
+      >
+        <label className="flex items-start gap-2 text-xs text-app-text cursor-pointer select-none p-2.5 rounded bg-app-input border border-app-border">
+          <input
+            type="checkbox"
+            checked={removeSelfOnDisconnect}
+            onChange={(e) => setRemoveSelfOnDisconnect(e.target.checked)}
+            className="mt-0.5 rounded border-app-border"
+          />
+          <span>
+            Also remove this computer from <code className="font-mono text-[11px]">gitmultiverse-sync-vault</code> on GitHub.
+          </span>
+        </label>
+      </ConfirmModal>
     </div>
   );
 }

@@ -513,7 +513,7 @@ func deleteDeviceFromGitHubVaults(ctx context.Context, db *gorm.DB, userID uuid.
 	if db == nil || len(deviceIDs) == 0 {
 		return 0, nil
 	}
-	creds := resolveAllGitHubSyncCredentials(ctx, db, userID, "")
+	creds := resolveAllGitHubTokensForVaultCleanup(ctx, db, userID)
 	if len(creds) == 0 {
 		return 0, nil
 	}
@@ -577,6 +577,58 @@ func PurgeTrustedDevice(ctx context.Context, db *gorm.DB, userID uuid.UUID, devi
 
 	_ = markLANPeerRevoked(id)
 	return saveErr
+}
+
+// DisconnectGitHubSyncState removes locally cached GitHub Vault peer entries and recipient cache
+// when a user disconnects GitHub sync, while leaving local self identity and LAN pairings intact.
+func DisconnectGitHubSyncState() error {
+	deviceTrustMu.Lock()
+	reg := loadDeviceTrustRegistryLocked()
+	changed := false
+	for id, rec := range reg {
+		if strings.EqualFold(strings.TrimSpace(rec.Source), "github-vault") {
+			delete(reg, id)
+			changed = true
+		}
+	}
+	var saveErr error
+	if changed {
+		saveErr = saveDeviceTrustRegistryLocked(reg)
+	}
+	CacheGitHubVaultPeerRecipients(collectTrustedVaultKeysLocked(reg))
+	deviceTrustMu.Unlock()
+	return saveErr
+}
+
+// RemoveSelfDeviceFromConfiguredVault best-effort removes the current computer's public key record
+// from the configured GitHub Private Vault repository on explicit disconnect.
+func RemoveSelfDeviceFromConfiguredVault(ctx context.Context, db *gorm.DB, userID uuid.UUID, accountName string) error {
+	if db == nil {
+		return nil
+	}
+	selfDev, err := EnsureDeviceIdentity()
+	if err != nil || selfDev == nil || strings.TrimSpace(selfDev.DeviceID) == "" {
+		return nil
+	}
+	var creds []githubSyncAccountCreds
+	if strings.TrimSpace(accountName) != "" {
+		creds = resolveAllGitHubSyncCredentials(ctx, db, userID, accountName)
+	} else {
+		creds = resolveAllGitHubTokensForVaultCleanup(ctx, db, userID)
+	}
+	if len(creds) == 0 {
+		return nil
+	}
+	rel := fmt.Sprintf("devices/%s.json", sanitizeGitHubVaultSegment(selfDev.DeviceID))
+	client := newGitHubVaultClient()
+	for _, cr := range creds {
+		exists, login, cErr := client.CheckPrivateVaultRepo(ctx, cr.Username, cr.Token)
+		if cErr != nil || !exists {
+			continue
+		}
+		_ = client.deleteFileContents(ctx, login, rel, cr.Token, fmt.Sprintf("chore(device): disconnect %s from sync vault", selfDev.DeviceName), "")
+	}
+	return nil
 }
 
 // PruneStaleVaultDevices removes duplicate/superseded pending or revoked device entries
