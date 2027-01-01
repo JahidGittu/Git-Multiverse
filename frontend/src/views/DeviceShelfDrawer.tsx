@@ -167,7 +167,7 @@ export default function DeviceShelfDrawer({
           <p className="text-[11px] text-app-dim">
             Zero-server E2E sync uses your private{' '}
             <code className="font-mono text-app-text">gitmultiverse-sync-vault</code> GitHub repository or a local Sync Folder encrypted with hybrid &amp; device-approved keys (private keys never leave devices).{' '}
-            {!syncCfg.experimentalLanEnabled && 'Direct LAN P2P requires GITM_EXPERIMENTAL_LAN=1.'}
+            {!syncCfg.experimentalLanEnabled && 'Enable Same-Network Wi-Fi LAN in Devices if you want direct P2P.'}
           </p>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
             {(
@@ -195,7 +195,7 @@ export default function DeviceShelfDrawer({
                 }}
                 title={
                   val === 'lan-only' && !syncCfg.experimentalLanEnabled
-                    ? 'Requires GITM_EXPERIMENTAL_LAN=1'
+                    ? 'Enable Same-Network LAN under Devices or set GITM_EXPERIMENTAL_LAN=1'
                     : undefined
                 }
                 className={`px-2 py-1.5 rounded border text-[11px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
@@ -535,7 +535,7 @@ export default function DeviceShelfDrawer({
 
           {!syncCfg.experimentalLanEnabled && (
             <div className="p-2 rounded bg-app-input/70 border border-app-border text-[11px] text-app-muted">
-              Disabled by default in OSS releases (<code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code> required to enable LAN listener &amp; peer pairing). Private GitHub Vault and Sync Folder work out of the box.
+              Disabled by default (turn on <strong className="text-app-text">Same-Network Wi-Fi LAN</strong> inside Devices or set <code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code>). Private GitHub Vault and Sync Folder work out of the box.
             </div>
           )}
 

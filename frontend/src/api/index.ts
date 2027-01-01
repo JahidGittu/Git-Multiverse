@@ -63,6 +63,8 @@ import type {
   SyncConfig,
   PairedDevice,
   DeviceTrustRecord,
+  DevicePruneResult,
+  LANPeerBeacon,
   ShelfExportResult,
   ShelfImportResult,
   FolderSnapshotSummary,
@@ -1034,7 +1036,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.10',
+        appVersion: '3.0.11',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1159,9 +1161,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.10 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.11 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.10',
+        appVersion: '3.0.11',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1172,8 +1174,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '3.0.10',
-        latestVersion: '3.0.10',
+        currentVersion: '3.0.11',
+        latestVersion: '3.0.11',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1181,11 +1183,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '3.0.10',
-        newVersion: '3.0.10',
+        oldVersion: '3.0.11',
+        newVersion: '3.0.11',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (3.0.10).',
+        message: 'Already on latest version (3.0.11).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1311,7 +1313,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return {
         event_id: 'sample-event-uuid',
         install_id: 'preview-install',
-        app_version: '3.0.10',
+        app_version: '3.0.11',
         os: 'windows',
         arch: 'amd64',
         surface: 'desktop',
@@ -1806,13 +1808,35 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         syncScope: 'selected',
         watchedRepos: [defaultPath],
         autoWatchNewRepos: false,
+        lanEnabled: false,
         experimentalLanEnabled: false,
       } satisfies SyncConfig as T;
+    case 'SetLANEnabled':
+      return {
+        policy: 'paused',
+        syncFolder: '',
+        autoIncludeEnv: true,
+        autoOnCommit: false,
+        syncScope: 'selected',
+        watchedRepos: [defaultPath],
+        autoWatchNewRepos: false,
+        lanEnabled: Boolean(args[0]),
+        experimentalLanEnabled: Boolean(args[0]),
+      } satisfies SyncConfig as T;
+    case 'DiscoverLANPeers':
+      return [] satisfies LANPeerBeacon[] as T;
     case 'SaveSyncConfig':
     case 'ApproveTrustedDevice':
     case 'RevokeTrustedDevice':
+    case 'PurgeTrustedDevice':
     case 'StopLANReceiveSession':
       return undefined as T;
+    case 'PruneStaleVaultDevices':
+      return {
+        removedCount: 0,
+        vaultDeletedCount: 0,
+        remainingCount: 1,
+      } satisfies DevicePruneResult as T;
     case 'ListDeviceTrustRecords':
       return [
         {
@@ -1962,6 +1986,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         active: true,
         address: '192.168.1.24:54321',
         pairingPin: '482913',
+        pairCode: 'gitm-lan://192.168.1.24:54321#482913',
         expiresAt: new Date(Date.now() + 120000).toISOString(),
         received: [],
       } satisfies LANReceiveStatus as T;
@@ -2486,6 +2511,10 @@ export const sendOneOffTransfer = (
 export const startLANReceiveSession = (destRootDir = '', passphrase = '') =>
   callGo<LANReceiveStatus>('StartLANReceiveSession', destRootDir, passphrase);
 export const stopLANReceiveSession = () => callGo<void>('StopLANReceiveSession');
+export const setLANEnabled = (enabled: boolean) =>
+  callGo<SyncConfig>('SetLANEnabled', enabled);
+export const discoverLANPeers = () =>
+  asList(callGo<LANPeerBeacon[]>('DiscoverLANPeers'));
 export const pairLANDevice = (peerAddr: string, pin: string) =>
   callGo<PairedDevice>('PairLANDevice', peerAddr, pin);
 export const isAutoShadowEnvEnabled = (repoPath: string) =>
@@ -2500,6 +2529,10 @@ export const approveTrustedDevice = (deviceID: string) =>
   callGo<void>('ApproveTrustedDevice', deviceID);
 export const revokeTrustedDevice = (deviceID: string) =>
   callGo<void>('RevokeTrustedDevice', deviceID);
+export const purgeTrustedDevice = (deviceID: string, deleteFromVault = true) =>
+  callGo<void>('PurgeTrustedDevice', deviceID, deleteFromVault);
+export const pruneStaleVaultDevices = () =>
+  callGo<DevicePruneResult>('PruneStaleVaultDevices');
 export const listGitHubVaultSnapshots = () =>
   asList(callGo<GitHubVaultSnapshotSummary[]>('ListGitHubVaultSnapshots'));
 export const pullGitHubVaultSnapshot = (

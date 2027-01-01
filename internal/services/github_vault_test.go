@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"filippo.io/age"
 	"github.com/JahidGittu/Git-Multiverse/internal/config"
 	"github.com/JahidGittu/Git-Multiverse/internal/models"
 	"github.com/JahidGittu/Git-Multiverse/internal/repository"
@@ -155,6 +158,17 @@ func newFakeGitHubVaultHTTPServer(t *testing.T, owner, token string) (*httptest.
 			st.shas[rel] = "sha-" + rel + "-" + string(rune('a'+st.putCount%26))
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"content": map[string]any{"sha": st.shas[rel]}})
+			return
+		}
+
+		if r.Method == http.MethodDelete {
+			if _, ok := st.files[rel]; !ok {
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			delete(st.files, rel)
+			delete(st.shas, rel)
+			_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"sha": "deleted"}})
 			return
 		}
 
@@ -390,6 +404,161 @@ func TestGitHubVault_TwoLaptopZeroCommandSyncAndSecurity(t *testing.T) {
 	for _, bad := range []string{"../secrets", "snapshots/../../id_rsa", ".git/hooks/pre-commit", "snapshots/sub/a.gmshelf", ""} {
 		if _, vErr := ValidateSafeGitHubVaultSubpath(bad); vErr == nil {
 			t.Fatalf("expected ValidateSafeGitHubVaultSubpath to reject %q", bad)
+		}
+	}
+}
+
+func TestDeviceVaultSelfPruneAndStaleCleanup(t *testing.T) {
+	srv, fake := newFakeGitHubVaultHTTPServer(t, "alice", "gho_prune_token_123456")
+	defer srv.Close()
+	prevClient := githubVaultTesting
+	githubVaultTesting = &GitHubVaultClient{apiBase: srv.URL, httpClient: srv.Client()}
+	defer func() { githubVaultTesting = prevClient }()
+
+	homeA := t.TempDir()
+	setIsolatedDeviceHome(t, homeA)
+	dbA, userA := openIsolatedVaultDB(t, homeA)
+	seedGitHubAccountForVaultTest(t, dbA, userA, "personal", "alice", "alice@dev.local", "gho_prune_token_123456")
+
+	ctx := context.Background()
+	if _, err := SyncGitHubDeviceRing(ctx, dbA, userA, "personal"); err != nil {
+		t.Fatalf("initial SyncGitHubDeviceRing: %v", err)
+	}
+	dev1, _ := EnsureDeviceIdentity()
+	if dev1.HostSlotHash == "" {
+		t.Fatalf("expected HostSlotHash populated on DeviceIdentity")
+	}
+
+	// Simulate fresh uninstall + reinstall on the SAME PC profile directory (new UUID, same HostSlotHash)
+	_ = os.Remove(filepath.Join(config.Dir(), "device_identity.json"))
+	if _, err := SyncGitHubDeviceRing(ctx, dbA, userA, "personal"); err != nil {
+		t.Fatalf("reinstall SyncGitHubDeviceRing: %v", err)
+	}
+	dev2, _ := EnsureDeviceIdentity()
+	if dev2.DeviceID == dev1.DeviceID || dev2.HostSlotHash != dev1.HostSlotHash {
+		t.Fatalf("expected new DeviceID (%s -> %s) with matching HostSlotHash (%s vs %s)", dev1.DeviceID, dev2.DeviceID, dev1.HostSlotHash, dev2.HostSlotHash)
+	}
+
+	// Verify dead prior device1 JSON was automatically pruned from GitHub Vault!
+	fake.mu.Lock()
+	_, oldStillExists := fake.files["devices/"+dev1.DeviceID+".json"]
+	_, newExists := fake.files["devices/"+dev2.DeviceID+".json"]
+	fake.mu.Unlock()
+	if oldStillExists || !newExists {
+		t.Fatalf("expected old key auto-deleted (%v) and new key retained (%v)", oldStillExists, newExists)
+	}
+
+	// Seed legacy v3.0.10 duplicate entries (no HostSlotHash): 1 matching self DeviceName + 3 for PEER-PC
+	ageID, _ := age.GenerateHybridIdentity()
+	sampleID := ageID.Recipient().String()
+	legacyPut := func(id, name string, updated time.Time) {
+		b, _ := json.Marshal(GitHubVaultDeviceRecord{
+			DeviceID:     id,
+			DeviceName:   name,
+			AgeRecipient: sampleID,
+			UpdatedAt:    updated,
+		})
+		fake.mu.Lock()
+		fake.files["devices/"+id+".json"] = b
+		fake.shas["devices/"+id+".json"] = "sha-" + id
+		fake.mu.Unlock()
+	}
+	now := time.Now().UTC()
+	legacyPut("legacy-self-old", dev2.DeviceName, now.Add(-3*time.Hour))
+	legacyPut("peer-oldest", "DESKTOP-PEER", now.Add(-48*time.Hour))
+	legacyPut("peer-middle", "DESKTOP-PEER", now.Add(-24*time.Hour))
+	legacyPut("peer-newest", "DESKTOP-PEER", now.Add(-1*time.Hour))
+
+	if _, err := SyncGitHubDeviceRing(ctx, dbA, userA, "personal"); err != nil {
+		t.Fatalf("sync legacy duplicates: %v", err)
+	}
+	pruneRes, err := PruneStaleVaultDevices(ctx, dbA, userA)
+	if err != nil {
+		t.Fatalf("PruneStaleVaultDevices failed: %v", err)
+	}
+	if pruneRes.RemovedCount != 3 || pruneRes.VaultDeletedCount != 3 {
+		t.Fatalf("expected 3 stale duplicates removed from vault, got %+v", pruneRes)
+	}
+
+	recs, _ := ListDeviceTrustRecords()
+	var remainingIDs []string
+	for _, r := range recs {
+		remainingIDs = append(remainingIDs, r.DeviceID)
+	}
+	if len(recs) != 2 || !strings.Contains(strings.Join(remainingIDs, ","), "peer-newest") {
+		t.Fatalf("expected only self + peer-newest remaining, got %+v", remainingIDs)
+	}
+
+	// Purge peer-newest explicitly from GitHub Vault & registry
+	if err := PurgeTrustedDevice(ctx, dbA, userA, "peer-newest", true); err != nil {
+		t.Fatalf("PurgeTrustedDevice failed: %v", err)
+	}
+	fake.mu.Lock()
+	_, peerStillInVault := fake.files["devices/peer-newest.json"]
+	fake.mu.Unlock()
+	if peerStillInVault {
+		t.Fatalf("expected PurgeTrustedDevice to delete devices/peer-newest.json from vault")
+	}
+	afterPurge, _ := ListDeviceTrustRecords()
+	if len(afterPurge) != 1 || !afterPurge[0].IsSelf {
+		t.Fatalf("expected only self remaining after purge, got %+v", afterPurge)
+	}
+}
+
+func TestLANDiscoveryBeaconAndPairCodeParsing(t *testing.T) {
+	code := BuildLANPairCode("192.168.1.44:55123", "918273")
+	if code != "gitm-lan://192.168.1.44:55123#918273" {
+		t.Fatalf("unexpected pair code: %q", code)
+	}
+	addr, pin := ParseLANPairInput(code, "")
+	if addr != "192.168.1.44:55123" || pin != "918273" {
+		t.Fatalf("ParseLANPairInput failed: addr=%q pin=%q", addr, pin)
+	}
+
+	// Verify beacon serialization & receiver parsing rejects expired/self and never carries PIN
+	pkt := LANPeerBeacon{
+		Proto:      lanBeaconProto,
+		DeviceID:   "peer-dev-1",
+		DeviceName: "Laptop-2\r\n",
+		Address:    "192.168.1.44:55123",
+		SPKIShort:  "0123456789abcdef",
+		ExpiresAt:  time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
+	}
+	raw, _ := json.Marshal(pkt)
+	if strings.Contains(string(raw), "918273") {
+		t.Fatalf("SECURITY VIOLATION: PIN appeared in LAN beacon")
+	}
+	parsed, ok := parseValidLANBeacon(raw, "self-dev")
+	if !ok || parsed.DeviceName != "Laptop-2" || parsed.Address != "192.168.1.44:55123" {
+		t.Fatalf("expected valid beacon parsed, got ok=%v parsed=%+v", ok, parsed)
+	}
+	if _, selfOk := parseValidLANBeacon(raw, "peer-dev-1"); selfOk {
+		t.Fatalf("expected own device beacon ignored")
+	}
+
+	// Smoke-test UDP loopback send/recv helper cleanly
+	udpAddr, _ := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	ln, err := net.ListenUDP("udp4", udpAddr)
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	senderConn, sErr := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if sErr == nil {
+		defer func() { _ = senderConn.Close() }()
+		go func() {
+			for i := 0; i < 4; i++ {
+				_, _ = senderConn.WriteToUDP(raw, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
+				time.Sleep(60 * time.Millisecond)
+			}
+		}()
+		list, dErr := discoverLANPeersOnPort(context.Background(), port, 350*time.Millisecond, "self-dev")
+		if dErr != nil || len(list) != 1 || list[0].DeviceID != "peer-dev-1" {
+			t.Fatalf("expected discovered beacon over UDP, got list=%+v err=%v", list, dErr)
 		}
 	}
 }

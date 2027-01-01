@@ -3016,6 +3016,7 @@ type LANReceiveStatus struct {
 	Active     bool                     `json:"active"`
 	Address    string                   `json:"address,omitempty"`
 	PairingPIN string                   `json:"pairingPin,omitempty"`
+	PairCode   string                   `json:"pairCode,omitempty"`
 	ExpiresAt  string                   `json:"expiresAt,omitempty"`
 	Received   []services.ShelfManifest `json:"received,omitempty"`
 }
@@ -3145,9 +3146,20 @@ func (a *App) StartLANReceiveSession(destRootDir, passphrase string) (*LANReceiv
 		Active:     true,
 		Address:    sess.Address,
 		PairingPIN: sess.PairingPIN,
+		PairCode:   sess.PairCode,
 		ExpiresAt:  sess.ExpiresAt.Format(time.RFC3339),
 		Received:   sess.Received(),
 	}, nil
+}
+
+func (a *App) SetLANEnabled(enabled bool) (services.SyncConfig, error) {
+	return services.SetLANEnabled(enabled)
+}
+
+func (a *App) DiscoverLANPeers() ([]services.LANPeerBeacon, error) {
+	ctx, cancel := context.WithTimeout(a.safeCtx(), 2500*time.Millisecond)
+	defer cancel()
+	return services.DiscoverLANPeers(ctx, 2200*time.Millisecond)
 }
 
 func (a *App) StopLANReceiveSession() error {
@@ -3206,6 +3218,26 @@ func (a *App) ApproveTrustedDevice(deviceID string) error {
 
 func (a *App) RevokeTrustedDevice(deviceID string) error {
 	return services.RevokeTrustedDevice(deviceID)
+}
+
+func (a *App) PurgeTrustedDevice(deviceID string, deleteFromVault bool) error {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	var userID uuid.UUID
+	if err == nil && user != nil {
+		userID = user.ID
+	}
+	return services.PurgeTrustedDevice(ctx, a.db, userID, deviceID, deleteFromVault)
+}
+
+func (a *App) PruneStaleVaultDevices() (*services.DevicePruneResult, error) {
+	ctx := a.safeCtx()
+	user, err := a.getGuestUser()
+	var userID uuid.UUID
+	if err == nil && user != nil {
+		userID = user.ID
+	}
+	return services.PruneStaleVaultDevices(ctx, a.db, userID)
 }
 
 func (a *App) ListScanDrives() []string {

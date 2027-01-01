@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 const (
@@ -34,12 +38,22 @@ type DeviceTrustRecord struct {
 	EnvAgeRecipient string     `json:"envAgeRecipient,omitempty"`
 	Fingerprint     string     `json:"fingerprint,omitempty"`
 	KeyHash         string     `json:"keyHash"`
+	HostSlotHash    string     `json:"hostSlotHash,omitempty"`
 	TrustStatus     string     `json:"trustStatus"` // pending | trusted | revoked
 	IsSelf          bool       `json:"isSelf,omitempty"`
 	TamperAlert     string     `json:"tamperAlert,omitempty"`
 	FirstSeenAt     time.Time  `json:"firstSeenAt"`
+	UpdatedAt       *time.Time `json:"updatedAt,omitempty"`
 	ApprovedAt      *time.Time `json:"approvedAt,omitempty"`
 	RevokedAt       *time.Time `json:"revokedAt,omitempty"`
+}
+
+// DevicePruneResult summarizes stale/duplicate GitHub Vault device cleanup.
+type DevicePruneResult struct {
+	RemovedCount      int      `json:"removedCount"`
+	VaultDeletedCount int      `json:"vaultDeletedCount"`
+	RemovedDeviceIDs  []string `json:"removedDeviceIds,omitempty"`
+	RemainingCount    int      `json:"remainingCount"`
 }
 
 func computeDeviceKeyDigest(ageRecip, envRecip string) (keyHash, fingerprint string) {
@@ -123,6 +137,7 @@ func ListDeviceTrustRecords() ([]DeviceTrustRecord, error) {
 			EnvAgeRecipient: envRecip,
 			Fingerprint:     fp,
 			KeyHash:         kh,
+			HostSlotHash:    selfDev.HostSlotHash,
 			TrustStatus:     DeviceTrustStatusTrusted,
 			IsSelf:          true,
 			FirstSeenAt:     now,
@@ -189,8 +204,10 @@ func ListDeviceTrustRecords() ([]DeviceTrustRecord, error) {
 func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, error) {
 	selfDev, _ := EnsureDeviceIdentity()
 	selfID := ""
+	selfSlot := ""
 	if selfDev != nil {
 		selfID = selfDev.DeviceID
+		selfSlot = selfDev.HostSlotHash
 	}
 
 	deviceTrustMu.Lock()
@@ -200,10 +217,22 @@ func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, e
 	changed := false
 	now := time.Now().UTC()
 
+	for id, rec := range reg {
+		if (selfID != "" && id == selfID) || (selfSlot != "" && rec.HostSlotHash == selfSlot) {
+			delete(reg, id)
+			changed = true
+		}
+	}
+
 	for _, r := range records {
 		id := strings.TrimSpace(r.DeviceID)
-		if id == "" || (selfID != "" && id == selfID) {
+		if id == "" || (selfID != "" && id == selfID) || (selfSlot != "" && r.HostSlotHash == selfSlot) {
 			continue
+		}
+		var updatedAtPtr *time.Time
+		if !r.UpdatedAt.IsZero() {
+			u := r.UpdatedAt.UTC()
+			updatedAtPtr = &u
 		}
 		ageR := strings.TrimSpace(r.AgeRecipient)
 		envR := strings.TrimSpace(r.EnvAgeRecipient)
@@ -237,8 +266,10 @@ func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, e
 				EnvAgeRecipient: envR,
 				Fingerprint:     fp,
 				KeyHash:         kh,
+				HostSlotHash:    strings.TrimSpace(r.HostSlotHash),
 				TrustStatus:     DeviceTrustStatusPending,
 				FirstSeenAt:     now,
+				UpdatedAt:       updatedAtPtr,
 			}
 			changed = true
 			continue
@@ -254,18 +285,22 @@ func ReconcileGitHubVaultDevices(records []GitHubVaultDeviceRecord) ([]string, e
 			existing.EnvAgeRecipient = envR
 			existing.Fingerprint = fp
 			existing.KeyHash = kh
+			existing.HostSlotHash = strings.TrimSpace(r.HostSlotHash)
 			existing.TamperAlert = "Public key changed on remote vault — verify fingerprint and re-approve manually before trusting."
 			existing.ApprovedAt = nil
+			existing.UpdatedAt = updatedAtPtr
 			reg[id] = existing
 			changed = true
 			continue
 		}
-		if existing.DeviceName != strings.TrimSpace(r.DeviceName) || existing.KeyHash != kh {
+		if existing.DeviceName != strings.TrimSpace(r.DeviceName) || existing.KeyHash != kh || existing.HostSlotHash != strings.TrimSpace(r.HostSlotHash) {
 			existing.DeviceName = strings.TrimSpace(r.DeviceName)
 			existing.AgeRecipient = ageR
 			existing.EnvAgeRecipient = envR
 			existing.Fingerprint = fp
 			existing.KeyHash = kh
+			existing.HostSlotHash = strings.TrimSpace(r.HostSlotHash)
+			existing.UpdatedAt = updatedAtPtr
 			reg[id] = existing
 			changed = true
 		}
@@ -407,4 +442,204 @@ func markLANPeerRevoked(deviceID string) error {
 	}
 	b, _ := json.MarshalIndent(filtered, "", "  ")
 	return writePrivateFileAtomic(filepath.Join(dir, "devices.json"), b)
+}
+
+func removeLocalTrustEntry(deviceID string) {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		return
+	}
+	deviceTrustMu.Lock()
+	defer deviceTrustMu.Unlock()
+	reg := loadDeviceTrustRegistryLocked()
+	if _, ok := reg[id]; ok {
+		delete(reg, id)
+		_ = saveDeviceTrustRegistryLocked(reg)
+		CacheGitHubVaultPeerRecipients(collectTrustedVaultKeysLocked(reg))
+	}
+}
+
+func deleteDeviceFromGitHubVaults(ctx context.Context, db *gorm.DB, userID uuid.UUID, deviceIDs []string, commitMsg string) (int, error) {
+	if db == nil || len(deviceIDs) == 0 {
+		return 0, nil
+	}
+	creds := resolveAllGitHubSyncCredentials(ctx, db, userID, "")
+	if len(creds) == 0 {
+		return 0, nil
+	}
+	client := newGitHubVaultClient()
+	deleted := 0
+	var firstErr error
+	for _, devID := range deviceIDs {
+		seg := sanitizeGitHubVaultSegment(devID)
+		if seg == "" || seg == "default" {
+			continue
+		}
+		rel := fmt.Sprintf("devices/%s.json", seg)
+		devDeleted := false
+		for _, cr := range creds {
+			exists, login, cErr := client.CheckPrivateVaultRepo(ctx, cr.Username, cr.Token)
+			if cErr != nil || !exists {
+				if cErr != nil && firstErr == nil {
+					firstErr = cErr
+				}
+				continue
+			}
+			if dErr := client.deleteFileContents(ctx, login, rel, cr.Token, commitMsg, ""); dErr != nil {
+				if firstErr == nil {
+					firstErr = dErr
+				}
+				continue
+			}
+			devDeleted = true
+		}
+		if devDeleted {
+			deleted++
+		}
+	}
+	return deleted, firstErr
+}
+
+// PurgeTrustedDevice permanently forgets a device from local trust state and (when deleteFromVault is true)
+// removes its devices/<id>.json key record from all signed-in GitHub Private Vault repos so future installs do not re-fetch it.
+func PurgeTrustedDevice(ctx context.Context, db *gorm.DB, userID uuid.UUID, deviceID string, deleteFromVault bool) error {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		return errors.New("device ID is required")
+	}
+	selfDev, _ := EnsureDeviceIdentity()
+	if selfDev != nil && selfDev.DeviceID == id {
+		return errors.New("cannot remove the current active device")
+	}
+
+	if deleteFromVault {
+		if _, err := deleteDeviceFromGitHubVaults(ctx, db, userID, []string{id}, fmt.Sprintf("chore(device): remove stale device %s from vault ring", id)); err != nil {
+			return err
+		}
+	}
+
+	deviceTrustMu.Lock()
+	reg := loadDeviceTrustRegistryLocked()
+	delete(reg, id)
+	saveErr := saveDeviceTrustRegistryLocked(reg)
+	CacheGitHubVaultPeerRecipients(collectTrustedVaultKeysLocked(reg))
+	deviceTrustMu.Unlock()
+
+	_ = markLANPeerRevoked(id)
+	return saveErr
+}
+
+// PruneStaleVaultDevices removes duplicate/superseded pending or revoked device entries
+// (never touching the current active device or explicitly trusted peer devices).
+func PruneStaleVaultDevices(ctx context.Context, db *gorm.DB, userID uuid.UUID) (*DevicePruneResult, error) {
+	selfDev, _ := EnsureDeviceIdentity()
+	selfID := ""
+	selfName := ""
+	selfSlot := ""
+	if selfDev != nil {
+		selfID = strings.TrimSpace(selfDev.DeviceID)
+		selfName = strings.TrimSpace(selfDev.DeviceName)
+		selfSlot = strings.TrimSpace(selfDev.HostSlotHash)
+	}
+
+	deviceTrustMu.Lock()
+	reg := loadDeviceTrustRegistryLocked()
+	snapshot := make([]DeviceTrustRecord, 0, len(reg))
+	for _, rec := range reg {
+		snapshot = append(snapshot, rec)
+	}
+	deviceTrustMu.Unlock()
+
+	trustedNames := make(map[string]bool)
+	nonTrustedByHost := make(map[string][]DeviceTrustRecord)
+	for _, rec := range snapshot {
+		nameKey := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+		if rec.TrustStatus == DeviceTrustStatusTrusted && nameKey != "" {
+			trustedNames[nameKey] = true
+		} else if rec.TrustStatus != DeviceTrustStatusTrusted {
+			nonTrustedByHost[nameKey] = append(nonTrustedByHost[nameKey], rec)
+		}
+	}
+
+	recordTime := func(r DeviceTrustRecord) time.Time {
+		if r.UpdatedAt != nil && !r.UpdatedAt.IsZero() {
+			return *r.UpdatedAt
+		}
+		return r.FirstSeenAt
+	}
+
+	pruneSet := make(map[string]bool)
+	for _, rec := range snapshot {
+		if rec.DeviceID == "" || rec.DeviceID == selfID || rec.TrustStatus == DeviceTrustStatusTrusted {
+			continue
+		}
+		nameKey := strings.ToLower(strings.TrimSpace(rec.DeviceName))
+		if selfSlot != "" && rec.HostSlotHash == selfSlot {
+			pruneSet[rec.DeviceID] = true
+			continue
+		}
+		if selfName != "" && strings.EqualFold(strings.TrimSpace(rec.DeviceName), selfName) {
+			pruneSet[rec.DeviceID] = true
+			continue
+		}
+		if nameKey != "" && trustedNames[nameKey] {
+			pruneSet[rec.DeviceID] = true
+			continue
+		}
+	}
+
+	// For any other hostname with multiple pending/revoked duplicates, retain only the single newest pending entry.
+	for _, group := range nonTrustedByHost {
+		if len(group) < 2 {
+			continue
+		}
+		sort.Slice(group, func(i, j int) bool {
+			// Prefer pending over revoked, then most recent timestamp
+			if (group[i].TrustStatus == DeviceTrustStatusPending) != (group[j].TrustStatus == DeviceTrustStatusPending) {
+				return group[i].TrustStatus == DeviceTrustStatusPending
+			}
+			return recordTime(group[i]).After(recordTime(group[j]))
+		})
+		for i := 1; i < len(group); i++ {
+			pruneSet[group[i].DeviceID] = true
+		}
+	}
+
+	if len(pruneSet) == 0 {
+		return &DevicePruneResult{RemainingCount: len(snapshot)}, nil
+	}
+
+	ids := make([]string, 0, len(pruneSet))
+	for id := range pruneSet {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	vaultDeleted, dErr := deleteDeviceFromGitHubVaults(ctx, db, userID, ids, "chore(device): prune stale duplicate device records from vault ring")
+	if dErr != nil {
+		return nil, dErr
+	}
+
+	deviceTrustMu.Lock()
+	reg = loadDeviceTrustRegistryLocked()
+	for _, id := range ids {
+		delete(reg, id)
+	}
+	saveErr := saveDeviceTrustRegistryLocked(reg)
+	remaining := len(reg)
+	CacheGitHubVaultPeerRecipients(collectTrustedVaultKeysLocked(reg))
+	deviceTrustMu.Unlock()
+	if saveErr != nil {
+		return nil, saveErr
+	}
+	for _, id := range ids {
+		_ = markLANPeerRevoked(id)
+	}
+
+	return &DevicePruneResult{
+		RemovedCount:      len(ids),
+		VaultDeletedCount: vaultDeleted,
+		RemovedDeviceIDs:  ids,
+		RemainingCount:    remaining,
+	}, nil
 }

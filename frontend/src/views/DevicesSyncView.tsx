@@ -32,6 +32,7 @@ import { ProjectSelectionPanel, normalizeRepoPathKey } from '../components/SyncS
 import {
   approveTrustedDevice,
   autoSyncAllDevices,
+  discoverLANPeers,
   exportRepoShelfBundle,
   getSyncConfig,
   importRepoShelfBundle,
@@ -40,8 +41,10 @@ import {
   listGitHubVaultSnapshots,
   listSyncFolderSnapshots,
   pairLANDevice,
+  pruneStaleVaultDevices,
   pullGitHubVaultSnapshot,
   pullGitHubVaultSnapshotWithStrategy,
+  purgeTrustedDevice,
   revokeTrustedDevice,
   saveFileDialog,
   saveSyncConfig,
@@ -49,6 +52,7 @@ import {
   selectFile,
   sendOneOffTransfer,
   sendSmartSync,
+  setLANEnabled,
   startLANReceiveSession,
   stopLANReceiveSession,
   syncGitHubDeviceRing,
@@ -57,6 +61,7 @@ import type {
   DeviceTrustRecord,
   FolderSnapshotSummary,
   GitHubVaultSnapshotSummary,
+  LANPeerBeacon,
   LANReceiveStatus,
   RepoScanResult,
   ShelfImportResult,
@@ -137,7 +142,11 @@ export default function DevicesSyncView({
   const [showLANAdvanced, setShowLANAdvanced] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<DeviceTrustRecord | null>(null);
+  const [deleteFromVaultChecked, setDeleteFromVaultChecked] = useState(true);
+  const [pruneConfirmOpen, setPruneConfirmOpen] = useState(false);
   const [oneOffConfirmOpen, setOneOffConfirmOpen] = useState(false);
+  const [discoveredPeers, setDiscoveredPeers] = useState<LANPeerBeacon[]>([]);
+  const [deviceFilter, setDeviceFilter] = useState<'trusted' | 'all' | 'pending' | 'revoked'>('trusted');
   const [pendingPreview, setPendingPreview] = useState<{
     file?: string;
     githubItem?: GitHubVaultSnapshotSummary;
@@ -203,20 +212,79 @@ export default function DevicesSyncView({
     () => devices.find((d) => d.isSelf) || devices[0] || null,
     [devices]
   );
+  const nameCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const d of devices) {
+      if (d.trustStatus === 'revoked') continue;
+      const key = (d.deviceName || '').trim().toLowerCase();
+      if (key) counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+  }, [devices]);
+  const staleDuplicateDevices = useMemo(() => {
+    const selfName = (selfDevice?.deviceName || '').trim().toLowerCase();
+    const seenByName: Record<string, DeviceTrustRecord[]> = {};
+    for (const d of devices) {
+      if (d.isSelf || d.trustStatus === 'trusted') continue;
+      const key = (d.deviceName || '').trim().toLowerCase();
+      if (!seenByName[key]) seenByName[key] = [];
+      seenByName[key].push(d);
+    }
+    const stale = new Set<string>();
+    for (const d of devices) {
+      if (d.isSelf || d.trustStatus === 'trusted') continue;
+      const key = (d.deviceName || '').trim().toLowerCase();
+      if (selfName && key === selfName) {
+        stale.add(d.deviceId);
+        continue;
+      }
+      if (trustedDevices.some((td) => (td.deviceName || '').trim().toLowerCase() === key)) {
+        stale.add(d.deviceId);
+      }
+    }
+    for (const grp of Object.values(seenByName)) {
+      if (grp.length > 1) {
+        const sorted = [...grp].sort((a, b) => {
+          const ta = Date.parse(a.updatedAt || a.firstSeenAt || '') || 0;
+          const tb = Date.parse(b.updatedAt || b.firstSeenAt || '') || 0;
+          return tb - ta;
+        });
+        for (let i = 1; i < sorted.length; i++) {
+          stale.add(sorted[i].deviceId);
+        }
+      }
+    }
+    return devices.filter((d) => stale.has(d.deviceId));
+  }, [devices, selfDevice, trustedDevices]);
   const selectedDevice = useMemo(
     () => devices.find((d) => d.deviceId === selectedDeviceId) || trustedDevices[0] || devices[0] || null,
     [devices, selectedDeviceId, trustedDevices]
   );
   const filteredDevices = useMemo(() => {
+    let base: DeviceTrustRecord[];
+    switch (deviceFilter) {
+      case 'trusted':
+        base = trustedDevices;
+        break;
+      case 'pending':
+        base = pendingDevices;
+        break;
+      case 'revoked':
+        base = revokedDevices;
+        break;
+      default:
+        base = [...trustedDevices, ...pendingDevices, ...revokedDevices];
+        break;
+    }
     const q = deviceSearch.trim().toLowerCase();
-    if (!q) return [...pendingDevices, ...trustedDevices];
-    return [...pendingDevices, ...trustedDevices].filter(
+    if (!q) return base;
+    return base.filter(
       (d) =>
         (d.deviceName || '').toLowerCase().includes(q) ||
         d.deviceId.toLowerCase().includes(q) ||
         d.source.toLowerCase().includes(q)
     );
-  }, [deviceSearch, pendingDevices, trustedDevices]);
+  }, [deviceFilter, deviceSearch, pendingDevices, revokedDevices, trustedDevices]);
 
   const combinedShelfPackages = useMemo(() => {
     const list: {
@@ -322,6 +390,49 @@ export default function DevicesSyncView({
       },
       `Sync enabled (${approvedRepos.length} project(s) · ${targetMethod})`
     );
+  };
+
+  const openRemoveDeviceModal = (d: DeviceTrustRecord) => {
+    setDeleteFromVaultChecked(d.source === 'github-vault');
+    setRevokeTarget(d);
+  };
+
+  const handleToggleLAN = async () => {
+    setBusy('toggle-lan');
+    try {
+      const next = await setLANEnabled(!syncCfg.experimentalLanEnabled);
+      setSyncCfg(next);
+      if (!next.experimentalLanEnabled && lanStatus?.active) {
+        await stopLANReceiveSession().catch(() => {});
+        setLanStatus(null);
+      }
+      if (next.experimentalLanEnabled) {
+        toast('Same-Network Wi-Fi LAN enabled on this PC', 'success');
+      } else {
+        toast('Same-Network Wi-Fi LAN disabled', 'info');
+      }
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleScanLAN = async () => {
+    setBusy('scan-lan');
+    try {
+      const peers = await discoverLANPeers();
+      setDiscoveredPeers(peers);
+      if (peers.length === 0) {
+        toast('No active GitMultiverse LAN receivers detected on this Wi-Fi right now.', 'info');
+      } else {
+        toast(`Found ${peers.length} active receiver(s) on your Wi-Fi`, 'success');
+      }
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setBusy('');
+    }
   };
 
   const refreshRing = async () => {
@@ -620,82 +731,144 @@ export default function DevicesSyncView({
 
           {pendingDevices.length > 0 && (
             <div className={`surface p-4 space-y-3 ${tamperDevices.length > 0 ? 'border-app-err/60 bg-app-err/5' : 'border-app-warn/50'}`}>
-              <div className={`flex items-center gap-2 text-xs font-semibold ${tamperDevices.length > 0 ? 'text-app-err' : 'text-app-warn'}`}>
-                {tamperDevices.length > 0 ? (
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`flex items-center gap-2 text-xs font-semibold ${tamperDevices.length > 0 ? 'text-app-err' : 'text-app-warn'}`}>
+                  {tamperDevices.length > 0 ? (
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {tamperDevices.length > 0
+                      ? `Security Quarantine & Pending Approval (${pendingDevices.length})`
+                      : `Devices Waiting for Your Approval (${pendingDevices.length})`}
+                  </span>
+                </div>
+                {staleDuplicateDevices.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => setPruneConfirmOpen(true)}
+                    className="btn-secondary py-1 text-[11px]"
+                  >
+                    Clean {staleDuplicateDevices.length} Stale Duplicate{staleDuplicateDevices.length === 1 ? '' : 's'}
+                  </button>
                 )}
-                <span>
-                  {tamperDevices.length > 0
-                    ? `Security Quarantine & Pending Approval (${pendingDevices.length})`
-                    : `Devices Waiting for Your Approval (${pendingDevices.length})`}
-                </span>
               </div>
+              {staleDuplicateDevices.length > 0 && (
+                <div className="text-[11px] text-app-muted bg-app-input/70 border border-app-border rounded px-3 py-2">
+                  Multiple old keys match existing computer names (usually from previous installs/resets). Clean stale duplicates to keep only the latest active key per computer.
+                </div>
+              )}
               <div className="divide-y divide-app-border border border-app-border rounded-md bg-app-input/40">
-                {pendingDevices.map((d) => (
-                  <div key={d.deviceId} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <div className="font-semibold text-app-text flex items-center gap-2 flex-wrap">
-                        <span>{d.deviceName || d.deviceId}</span>
-                        {d.tamperAlert ? (
-                          <StatusPill tone="critical" label="Key Changed — Quarantined" />
-                        ) : (
-                          <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
+                {pendingDevices.map((d) => {
+                  const nameLower = (d.deviceName || '').trim().toLowerCase();
+                  const sameAsSelf = Boolean(selfDevice?.deviceName && nameLower === selfDevice.deviceName.trim().toLowerCase());
+                  const isDupName = Boolean(nameLower && (nameCounts[nameLower] || 0) > 1);
+                  return (
+                    <div key={d.deviceId} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="font-semibold text-app-text flex items-center gap-2 flex-wrap">
+                          <span>{d.deviceName || d.deviceId}</span>
+                          {d.tamperAlert ? (
+                            <StatusPill tone="critical" label="Key Changed — Quarantined" />
+                          ) : (
+                            <StatusPill tone="warn" withIcon={false} label="Pending Approval" />
+                          )}
+                          {sameAsSelf ? (
+                            <StatusPill tone="muted" withIcon={false} label="Same PC name · likely reinstall" />
+                          ) : isDupName ? (
+                            <StatusPill tone="muted" withIcon={false} label="Duplicate PC name" />
+                          ) : null}
+                        </div>
+                        <div className="font-mono text-[11px] text-app-dim">
+                          Fingerprint: {d.fingerprint} · ID: {d.deviceId.slice(0, 8)}...
+                        </div>
+                        {d.tamperAlert && (
+                          <div className="p-2 rounded bg-app-err/10 border border-app-err/40 text-app-err text-[11px] font-medium">
+                            {d.tamperAlert}
+                          </div>
                         )}
                       </div>
-                      <div className="font-mono text-[11px] text-app-dim">Fingerprint: {d.fingerprint}</div>
-                      {d.tamperAlert && (
-                        <div className="p-2 rounded bg-app-err/10 border border-app-err/40 text-app-err text-[11px] font-medium">
-                          {d.tamperAlert}
-                        </div>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={async () => {
+                            setBusy(`approve:${d.deviceId}`);
+                            try {
+                              await approveTrustedDevice(d.deviceId);
+                              toast(`Approved ${d.deviceName} cleanly`, 'success');
+                              await loadAll();
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setBusy('');
+                            }
+                          }}
+                          className="btn-primary py-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {d.tamperAlert ? 'Re-Approve Key' : 'Approve'}
+                        </button>
+                        <button type="button" onClick={() => openRemoveDeviceModal(d)} className="btn-danger py-1">
+                          Remove
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={async () => {
-                          setBusy(`approve:${d.deviceId}`);
-                          try {
-                            await approveTrustedDevice(d.deviceId);
-                            toast(`Approved ${d.deviceName} cleanly`, 'success');
-                            await loadAll();
-                          } catch (err) {
-                            toast(String(err), 'error');
-                          } finally {
-                            setBusy('');
-                          }
-                        }}
-                        className="btn-primary py-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> {d.tamperAlert ? 'Re-Approve Key' : 'Approve'}
-                      </button>
-                      <button type="button" onClick={() => setRevokeTarget(d)} className="btn-danger py-1">
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {/* Registered Devices Table + Selected Inspector (download (15).svg) */}
+          {/* Registered Devices Table + Selected Inspector (Design Spec) */}
           <div className="surface overflow-hidden">
-            <div className="px-5 py-4 border-b border-app-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-app-border flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-bold text-app-text">Registered devices ({trustedDevices.length})</h2>
-                <p className="text-[11px] text-app-muted">Device identity and trust are reviewed separately.</p>
+                <h2 className="text-sm font-bold text-app-text">
+                  {deviceFilter === 'trusted'
+                    ? `Trusted devices (${filteredDevices.length})`
+                    : deviceFilter === 'pending'
+                      ? `Pending devices (${filteredDevices.length})`
+                      : deviceFilter === 'revoked'
+                        ? `Revoked devices (${filteredDevices.length})`
+                        : `All registered devices (${filteredDevices.length})`}
+                </h2>
+                <p className="text-[11px] text-app-muted">Device identity and cryptographic trust are managed per machine key.</p>
               </div>
-              <div className="relative min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  value={deviceSearch}
-                  onChange={(e) => setDeviceSearch(e.target.value)}
-                  placeholder="Search devices..."
-                  className="input pl-8 py-1 text-xs min-h-[32px]"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-md border border-app-border bg-app-input p-0.5 text-[11px]">
+                  {(
+                    [
+                      ['trusted', `Trusted (${trustedDevices.length})`],
+                      ['pending', `Pending (${pendingDevices.length})`],
+                      ['all', `All (${trustedDevices.length + pendingDevices.length + revokedDevices.length})`],
+                      ...(revokedDevices.length > 0 ? [['revoked', `Revoked (${revokedDevices.length})`] as const] : []),
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setDeviceFilter(val)}
+                      className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                        deviceFilter === val
+                          ? 'bg-app-accent text-white'
+                          : 'text-app-muted hover:text-app-text'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative min-w-[190px]">
+                  <Search className="w-3.5 h-3.5 text-app-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={deviceSearch}
+                    onChange={(e) => setDeviceSearch(e.target.value)}
+                    placeholder="Search devices..."
+                    className="input pl-8 py-1 text-xs min-h-[32px]"
+                  />
+                </div>
               </div>
             </div>
 
@@ -751,8 +924,8 @@ export default function DevicesSyncView({
                         </td>
                         <td className="py-3.5 px-5 text-right" onClick={(e) => e.stopPropagation()}>
                           {!d.isSelf && (
-                            <button type="button" onClick={() => setRevokeTarget(d)} className="btn-danger py-1 px-2.5 min-h-[28px] text-[11px]">
-                              Revoke
+                            <button type="button" onClick={() => openRemoveDeviceModal(d)} className="btn-danger py-1 px-2.5 min-h-[28px] text-[11px]">
+                              {d.trustStatus === 'trusted' ? 'Revoke' : 'Remove'}
                             </button>
                           )}
                         </td>
@@ -798,8 +971,8 @@ export default function DevicesSyncView({
                       </button>
                     )}
                     {!selectedDevice.isSelf && (
-                      <button type="button" onClick={() => setRevokeTarget(selectedDevice)} className="btn-danger py-1 text-[11px]">
-                        Revoke device
+                      <button type="button" onClick={() => openRemoveDeviceModal(selectedDevice)} className="btn-danger py-1 text-[11px]">
+                        {selectedDevice.trustStatus === 'trusted' ? 'Revoke device' : 'Remove from Vault'}
                       </button>
                     )}
                   </div>
@@ -836,7 +1009,7 @@ export default function DevicesSyncView({
             </div>
           )}
 
-          {/* Direct LAN Pairing Disclosure */}
+          {/* Direct LAN Pairing Disclosure (Same Wi-Fi Opt-In + Zero-Config Discovery) */}
           <div className="surface overflow-hidden">
             <button
               type="button"
@@ -846,95 +1019,180 @@ export default function DevicesSyncView({
               <div className="flex items-center gap-2">
                 {showLANAdvanced ? <ChevronDown className="w-4 h-4 text-app-muted" /> : <ChevronRight className="w-4 h-4 text-app-muted" />}
                 <Wifi className="w-4 h-4 text-app-accent-soft" />
-                <span className="text-xs font-semibold text-app-text">Direct Local Network Connection</span>
-                <StatusPill tone="warn" withIcon={false} label="Experimental" />
+                <span className="text-xs font-semibold text-app-text">Direct Local Network Connection (Same Wi-Fi)</span>
+                <StatusPill
+                  tone={syncCfg.experimentalLanEnabled ? 'ok' : 'info'}
+                  withIcon={false}
+                  label={syncCfg.experimentalLanEnabled ? 'Wi-Fi LAN On' : 'Optional · Local Only'}
+                />
               </div>
               <span className="text-xs text-app-dim">
-                {syncCfg.experimentalLanEnabled ? 'Enabled in this session' : 'Requires GITM_EXPERIMENTAL_LAN=1'}
+                {syncCfg.experimentalLanEnabled ? 'Zero-cloud direct transfer ready' : 'Using GitHub Private Vault across internet'}
               </span>
             </button>
             {showLANAdvanced && (
               <div className="px-5 py-4 border-t border-app-border space-y-3 text-xs">
-                {!syncCfg.experimentalLanEnabled && (
-                  <div className="p-3 rounded bg-app-input border border-app-border text-app-muted">
-                    Launch with <code className="font-mono text-app-text">GITM_EXPERIMENTAL_LAN=1</code> to enable direct same-Wi-Fi transfers without cloud/folder storage.
+                <div className="p-3 rounded bg-app-input border border-app-border flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-app-muted space-y-0.5 flex-1 min-w-[220px]">
+                    <div className="font-semibold text-app-text">
+                      {syncCfg.experimentalLanEnabled
+                        ? 'Same-Network Wi-Fi LAN is enabled'
+                        : 'GitHub Private Vault already syncs over any internet connection'}
+                    </div>
+                    <div>
+                      Turn on Direct Wi-Fi LAN only when both PCs are on the same Wi-Fi and you want fast zero-cloud transfers.
+                    </div>
                   </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  {lanStatus?.active ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await stopLANReceiveSession();
-                        setLanStatus(null);
-                      }}
-                      className="btn-secondary text-app-warn"
-                    >
-                      <WifiOff className="w-3.5 h-3.5" /> Stop Receiver
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={Boolean(busy) || !syncCfg.experimentalLanEnabled}
-                      onClick={async () => {
-                        setBusy('lan-listen');
-                        try {
-                          setLanStatus(await startLANReceiveSession('', passphrase));
-                        } catch (err) {
-                          toast(String(err), 'error');
-                        } finally {
-                          setBusy('');
-                        }
-                      }}
-                      className="btn-secondary"
-                    >
-                      <Radio className="w-3.5 h-3.5" /> Receive on Local Network
-                    </button>
-                  )}
-                </div>
-                {lanStatus?.active && (
-                  <div className="p-3 rounded bg-app-input border border-app-accent/40 flex flex-wrap items-center justify-between gap-2 font-mono">
-                    <span>Address: <strong>{lanStatus.address}</strong></span>
-                    <span>One-Time PIN: <strong className="text-app-accent-soft">{lanStatus.pairingPin}</strong></span>
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={pairAddr}
-                    onChange={(e) => setPairAddr(e.target.value)}
-                    placeholder="Peer LAN address (e.g., 192.168.1.24:51234)"
-                    className="input flex-1 min-w-[200px] font-mono"
-                  />
-                  <input
-                    type="text"
-                    value={pairPin}
-                    onChange={(e) => setPairPin(e.target.value)}
-                    placeholder="6-digit PIN"
-                    maxLength={6}
-                    className="input w-32 font-mono"
-                  />
                   <button
                     type="button"
-                    disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy) || !syncCfg.experimentalLanEnabled}
-                    onClick={async () => {
-                      setBusy('pair');
-                      try {
-                        const peer = await pairLANDevice(pairAddr.trim(), pairPin.trim());
-                        toast(`Paired cleanly with ${peer.deviceName}`, 'success');
-                        setPairPin('');
-                        await loadAll();
-                      } catch (err) {
-                        toast(String(err), 'error');
-                      } finally {
-                        setBusy('');
-                      }
-                    }}
-                    className="btn-primary"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleToggleLAN()}
+                    className={syncCfg.experimentalLanEnabled ? 'btn-secondary' : 'btn-primary'}
                   >
-                    Pair New Device
+                    {syncCfg.experimentalLanEnabled ? 'Disable Wi-Fi LAN' : 'Enable Wi-Fi LAN'}
                   </button>
                 </div>
+
+                {syncCfg.experimentalLanEnabled && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {lanStatus?.active ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await stopLANReceiveSession();
+                            setLanStatus(null);
+                          }}
+                          className="btn-secondary text-app-warn"
+                        >
+                          <WifiOff className="w-3.5 h-3.5" /> Stop Receiver
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={async () => {
+                            setBusy('lan-listen');
+                            try {
+                              setLanStatus(await startLANReceiveSession('', passphrase));
+                            } catch (err) {
+                              toast(String(err), 'error');
+                            } finally {
+                              setBusy('');
+                            }
+                          }}
+                          className="btn-secondary"
+                        >
+                          <Radio className="w-3.5 h-3.5" /> Receive on Local Network
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={() => void handleScanLAN()}
+                        className="btn-secondary"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busy === 'scan-lan' ? 'animate-spin' : ''}`} />
+                        Scan Same Wi-Fi
+                      </button>
+                    </div>
+
+                    {lanStatus?.active && (
+                      <div className="p-3 rounded bg-app-input border border-app-accent/40 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                          <span>Address: <strong>{lanStatus.address}</strong></span>
+                          <span>One-Time PIN: <strong className="text-app-accent-soft">{lanStatus.pairingPin}</strong></span>
+                        </div>
+                        {lanStatus.pairCode && (
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-app-border">
+                            <span className="font-mono text-[11px] text-app-muted truncate">Quick Pair Code: {lanStatus.pairCode}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(lanStatus.pairCode || '');
+                                toast('Copied quick pair code', 'success');
+                              }}
+                              className="btn-secondary py-1 text-[11px] shrink-0"
+                            >
+                              <Copy className="w-3 h-3" /> Copy Code
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {discoveredPeers.length > 0 && (
+                      <div className="p-2.5 rounded bg-app-input border border-app-border space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-app-dim">
+                          Nearby GitMultiverse Receivers ({discoveredPeers.length})
+                        </div>
+                        {discoveredPeers.map((p) => (
+                          <div key={p.deviceId} className="flex items-center justify-between gap-2 py-1">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-app-text truncate">{p.deviceName}</div>
+                              <div className="font-mono text-[11px] text-app-dim truncate">{p.address} · SPKI:{p.spkiShort}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setPairAddr(p.address)}
+                              className="btn-secondary py-1 text-[11px] shrink-0"
+                            >
+                              Select Peer
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={pairAddr}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v.trim().toLowerCase().startsWith('gitm-lan://')) {
+                            const noScheme = v.trim().slice('gitm-lan://'.length);
+                            const [h, frag] = noScheme.split('#');
+                            setPairAddr(h || '');
+                            if (frag) setPairPin(frag);
+                            return;
+                          }
+                          setPairAddr(v);
+                        }}
+                        placeholder="Address (e.g. 192.168.1.24:51234) or paste gitm-lan://... code"
+                        className="input flex-1 min-w-[220px] font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={pairPin}
+                        onChange={(e) => setPairPin(e.target.value)}
+                        placeholder="6-digit PIN"
+                        maxLength={6}
+                        className="input w-32 font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy)}
+                        onClick={async () => {
+                          setBusy('pair');
+                          try {
+                            const peer = await pairLANDevice(pairAddr.trim(), pairPin.trim());
+                            toast(`Paired cleanly with ${peer.deviceName}`, 'success');
+                            setPairPin('');
+                            await loadAll();
+                          } catch (err) {
+                            toast(String(err), 'error');
+                          } finally {
+                            setBusy('');
+                          }
+                        }}
+                        className="btn-primary"
+                      >
+                        Pair New Device
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1598,22 +1856,68 @@ export default function DevicesSyncView({
         </div>
       )}
 
-      {/* Revoke Device Access Confirmation */}
+      {/* Revoke / Remove Device Confirmation */}
       <ConfirmModal
         open={Boolean(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
         danger
-        busy={busy === `revoke:${revokeTarget?.deviceId}`}
-        title={`Remove Access for ${revokeTarget?.deviceName || 'Device'}?`}
-        description="Removes this device from your trusted recipient registry so future snapshots and .env vaults are no longer encrypted for it."
-        confirmLabel="Remove Device Access"
+        busy={Boolean(revokeTarget && busy === `revoke:${revokeTarget.deviceId}`)}
+        title={`Remove ${revokeTarget?.deviceName || 'Device'}?`}
+        description="Removes this device key so future snapshots and .env vaults are not encrypted for it."
+        confirmLabel={deleteFromVaultChecked ? 'Delete from Vault & Registry' : 'Revoke Locally Only'}
         onConfirm={async () => {
           if (!revokeTarget) return;
           setBusy(`revoke:${revokeTarget.deviceId}`);
           try {
-            await revokeTrustedDevice(revokeTarget.deviceId);
-            toast(`Revoked trust for ${revokeTarget.deviceName}`, 'success');
+            if (deleteFromVaultChecked) {
+              await purgeTrustedDevice(revokeTarget.deviceId, true);
+              toast(`Removed ${revokeTarget.deviceName} from Vault & Registry`, 'success');
+            } else {
+              await revokeTrustedDevice(revokeTarget.deviceId);
+              toast(`Revoked local trust for ${revokeTarget.deviceName}`, 'success');
+            }
             setRevokeTarget(null);
+            await loadAll();
+          } catch (err) {
+            toast(String(err), 'error');
+          } finally {
+            setBusy('');
+          }
+        }}
+      >
+        {revokeTarget?.source === 'github-vault' && (
+          <label className="flex items-start gap-2 text-xs text-app-text cursor-pointer select-none p-2.5 rounded bg-app-input border border-app-border">
+            <input
+              type="checkbox"
+              checked={deleteFromVaultChecked}
+              onChange={(e) => setDeleteFromVaultChecked(e.target.checked)}
+              className="mt-0.5 rounded border-app-border"
+            />
+            <span>
+              Also delete <code className="font-mono text-[11px]">devices/{revokeTarget.deviceId.slice(0, 8)}...json</code> from my private GitHub Vault (stops old reinstalls reappearing on new PCs).
+            </span>
+          </label>
+        )}
+      </ConfirmModal>
+
+      {/* Clean Stale Duplicate Devices Confirmation */}
+      <ConfirmModal
+        open={pruneConfirmOpen}
+        onClose={() => setPruneConfirmOpen(false)}
+        danger
+        busy={busy === 'prune'}
+        title={`Clean ${staleDuplicateDevices.length} Stale Duplicate Key${staleDuplicateDevices.length === 1 ? '' : 's'}?`}
+        description="Deletes older pending/revoked keys matching your current PC name or older duplicates from your private GitHub Vault and local registry, keeping the latest active key per computer intact."
+        confirmLabel="Clean Duplicates"
+        onConfirm={async () => {
+          setBusy('prune');
+          try {
+            const res = await pruneStaleVaultDevices();
+            toast(
+              `Cleaned ${res.removedCount} duplicate device key(s) (${res.vaultDeletedCount} removed from GitHub Vault)`,
+              'success'
+            );
+            setPruneConfirmOpen(false);
             await loadAll();
           } catch (err) {
             toast(String(err), 'error');

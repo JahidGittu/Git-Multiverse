@@ -52,6 +52,9 @@ var (
 	shelfSyncQuiet        bool
 	shelfWatchList        bool
 	shelfWatchRemove      bool
+	shelfDevicesPrune     bool
+	shelfDevicesPurgeID   string
+	shelfPolicyLan        bool
 	shelfConflictStrategy string
 )
 
@@ -256,6 +259,9 @@ var shelfReceiveCmd = &cobra.Command{
 		fmt.Println("\n  GitMultiverse LAN Receiver Listening (TLS 1.3):")
 		fmt.Printf("  Address:     %s\n", sess.Address)
 		fmt.Printf("  Pairing PIN: %s  (single-use · locks after 3 bad attempts · expires %s)\n", sess.PairingPIN, sess.ExpiresAt.Format("15:04:05"))
+		if sess.PairCode != "" {
+			fmt.Printf("  Quick Code:  %s\n", sess.PairCode)
+		}
 		fmt.Printf("  Dest Root:   %s\n", destRoot)
 		fmt.Printf("  Run on peer: gitm shelf pair %s --pin %s\n", sess.Address, sess.PairingPIN)
 		fmt.Println("  Press Ctrl+C to stop...")
@@ -266,22 +272,49 @@ var shelfReceiveCmd = &cobra.Command{
 }
 
 var shelfPairCmd = &cobra.Command{
-	Use:   "pair <ip:port>",
-	Short: "[experimental] Pair with a listening LAN peer device (requires GITM_EXPERIMENTAL_LAN=1)",
+	Use:   "pair <ip:port | gitm-lan://...>",
+	Short: "Pair with a listening LAN peer device (accepts ip:port --pin N or gitm-lan:// code)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !services.IsExperimentalLANEnabled() {
-			return fmt.Errorf("LAN pairing is currently [experimental] and disabled by default. Set GITM_EXPERIMENTAL_LAN=1 to opt in")
+			return fmt.Errorf("direct Wi-Fi LAN pairing is disabled by default. Enable it in Devices or via 'gitm shelf policy --lan' / GITM_EXPERIMENTAL_LAN=1")
 		}
-		if strings.TrimSpace(shelfPin) == "" {
-			return fmt.Errorf("--pin is required (read 6-digit PIN shown on peer)")
+		addr, pin := services.ParseLANPairInput(args[0], shelfPin)
+		if strings.TrimSpace(pin) == "" {
+			return fmt.Errorf("--pin is required (or pass a full gitm-lan://...#PIN quick code)")
 		}
-		peer, err := services.PairWithLANPeer(cmd.Context(), args[0], strings.TrimSpace(shelfPin))
+		peer, err := services.PairWithLANPeer(cmd.Context(), addr, pin)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("\n  Paired cleanly with %s (%s)\n", peer.DeviceName, peer.LastAddr)
 		fmt.Printf("  SPKI Pin: %s...\n", peer.TLSSPKIHash[:16])
+		return nil
+	},
+}
+
+var shelfDiscoverCmd = &cobra.Command{
+	Use:   "discover",
+	Short: "Scan same Wi-Fi/LAN briefly for active GitMultiverse receivers",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if !services.IsExperimentalLANEnabled() {
+			return fmt.Errorf("direct Wi-Fi LAN discovery is disabled. Enable via 'gitm shelf policy --lan' or GITM_EXPERIMENTAL_LAN=1")
+		}
+		fmt.Println("Scanning local network for active GitMultiverse receivers (~2s)...")
+		peers, err := services.DiscoverLANPeers(cmd.Context(), 0)
+		if err != nil {
+			return err
+		}
+		if len(peers) == 0 {
+			fmt.Println("  No active LAN receivers detected right now. Start 'gitm shelf receive' on the other laptop.")
+			return nil
+		}
+		fmt.Printf("\n  Discovered %d listening peer(s):\n\n", len(peers))
+		for _, p := range peers {
+			fmt.Printf("  • %-22s  %-22s  SPKI:%s\n", p.DeviceName, p.Address, p.SPKIShort)
+		}
+		fmt.Println()
 		return nil
 	},
 }
@@ -292,7 +325,7 @@ var shelfPolicyCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := services.LoadSyncConfig()
-		if len(args) == 0 && !cmd.Flags().Changed("folder") && !cmd.Flags().Changed("github-account") && !cmd.Flags().Changed("include-env") && !cmd.Flags().Changed("auto-commit") {
+		if len(args) == 0 && !cmd.Flags().Changed("folder") && !cmd.Flags().Changed("github-account") && !cmd.Flags().Changed("include-env") && !cmd.Flags().Changed("auto-commit") && !cmd.Flags().Changed("lan") {
 			fmt.Printf("\n  Routing policy:    %s\n", cfg.Policy)
 			if cfg.SyncScope != "" {
 				fmt.Printf("  Sync scope:        %s (%d repo(s))\n", cfg.SyncScope, len(cfg.WatchedRepos))
@@ -306,7 +339,7 @@ var shelfPolicyCmd = &cobra.Command{
 			fmt.Printf("  Encrypted .env:    %t\n", cfg.AutoIncludeEnv)
 			fmt.Printf("  Auto on commit:    %t\n", cfg.AutoOnCommit)
 			fmt.Printf("  Auto-watch init:   %t\n", cfg.AutoWatchNewRepos)
-			fmt.Printf("  LAN experimental:  %t (GITM_EXPERIMENTAL_LAN=1)\n\n", cfg.ExperimentalLANEnabled)
+			fmt.Printf("  Direct Wi-Fi LAN:  %t\n\n", cfg.ExperimentalLANEnabled)
 			return nil
 		}
 		if len(args) > 0 {
@@ -323,6 +356,9 @@ var shelfPolicyCmd = &cobra.Command{
 		}
 		if cmd.Flags().Changed("auto-commit") {
 			cfg.AutoOnCommit = shelfSyncAutoOnCommit
+		}
+		if cmd.Flags().Changed("lan") {
+			cfg.LanEnabled = shelfPolicyLan
 		}
 		if err := services.SaveSyncConfig(cfg); err != nil {
 			return err
@@ -545,8 +581,38 @@ var shelfInboxCmd = &cobra.Command{
 
 var shelfDevicesCmd = &cobra.Command{
 	Use:   "devices",
-	Short: "List paired peer devices",
+	Short: "List registered devices or prune stale/duplicate keys from GitHub Vault",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if shelfDevicesPrune {
+			db, dbErr := initDB()
+			var userID uuid.UUID
+			if dbErr == nil && db != nil {
+				if u, uErr := repository.NewUserRepository(db).FindOrCreateGuest(cmd.Context(), "GitMultiverse User"); uErr == nil && u != nil {
+					userID = u.ID
+				}
+			}
+			res, err := services.PruneStaleVaultDevices(cmd.Context(), db, userID)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("\n  ✓ Removed %d stale/duplicate device record(s) (%d deleted from GitHub Vault); %d peer record(s) remaining.\n\n",
+				res.RemovedCount, res.VaultDeletedCount, res.RemainingCount)
+			return nil
+		}
+		if strings.TrimSpace(shelfDevicesPurgeID) != "" {
+			db, dbErr := initDB()
+			var userID uuid.UUID
+			if dbErr == nil && db != nil {
+				if u, uErr := repository.NewUserRepository(db).FindOrCreateGuest(cmd.Context(), "GitMultiverse User"); uErr == nil && u != nil {
+					userID = u.ID
+				}
+			}
+			if err := services.PurgeTrustedDevice(cmd.Context(), db, userID, strings.TrimSpace(shelfDevicesPurgeID), true); err != nil {
+				return err
+			}
+			fmt.Printf("\n  ✓ Purged device %s cleanly from GitHub Vault and local registry.\n\n", strings.TrimSpace(shelfDevicesPurgeID))
+			return nil
+		}
 		return listPairedDevicesCLI()
 	},
 }
@@ -638,17 +704,17 @@ var shelfUnwatchCmd = &cobra.Command{
 }
 
 func listPairedDevicesCLI() error {
-	devs, err := services.ListPairedDevices()
+	recs, err := services.ListDeviceTrustRecords()
 	if err != nil {
 		return err
 	}
-	if len(devs) == 0 {
-		fmt.Println("\n  No paired peer devices yet. Run 'gitm shelf receive' on target and 'gitm shelf pair <addr> --pin <PIN>' here.")
+	if len(recs) == 0 {
+		fmt.Println("\n  No registered devices yet.")
 		return nil
 	}
-	fmt.Printf("\n  Paired Devices (%d):\n\n", len(devs))
-	for _, d := range devs {
-		fmt.Printf("  %-20s %-22s paired %s\n", d.DeviceName, d.LastAddr, d.PairedAt.Local().Format("2006-01-02 15:04"))
+	fmt.Printf("\n  Registered Devices (%d):\n\n", len(recs))
+	for _, r := range recs {
+		fmt.Printf("  %-20s %-14s %-10s %-24s %s\n", r.DeviceName, r.Source, r.TrustStatus, r.Fingerprint, r.DeviceID)
 	}
 	fmt.Println()
 	return nil
@@ -676,6 +742,9 @@ func init() {
 	shelfPolicyCmd.Flags().StringVar(&shelfGitHubAccount, "github-account", "", "Preferred GitHub account name for private vault sync")
 	shelfPolicyCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", false, "Include encrypted .env pocket during multi-device sync")
 	shelfPolicyCmd.Flags().BoolVar(&shelfSyncAutoOnCommit, "auto-commit", false, "Enable automatic multi-device sync sweeps on commits")
+	shelfPolicyCmd.Flags().BoolVar(&shelfPolicyLan, "lan", false, "Enable or disable Same-Network Direct Wi-Fi LAN discovery & pairing")
+	shelfDevicesCmd.Flags().BoolVar(&shelfDevicesPrune, "prune", false, "Remove stale/duplicate pending & revoked device entries from GitHub Vault and local registry")
+	shelfDevicesCmd.Flags().StringVar(&shelfDevicesPurgeID, "purge", "", "Permanently remove a specific device ID from GitHub Vault and local registry")
 	shelfInboxCmd.Flags().StringVar(&shelfFolderPath, "folder", "", "Sync folder path override")
 
 	shelfSyncCmd.Flags().BoolVar(&shelfIncludeEnv, "include-env", true, "Include encrypted .env pocket inside snapshot")
@@ -692,6 +761,6 @@ func init() {
 	shelfWatchCmd.Flags().BoolVar(&shelfWatchList, "list", false, "List approved repositories in sync scope")
 	shelfWatchCmd.Flags().BoolVar(&shelfWatchRemove, "remove", false, "Remove repository from approved sync list")
 
-	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfWatchCmd, shelfUnwatchCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
+	shelfCmd.AddCommand(shelfSyncCmd, shelfPullCmd, shelfWatchCmd, shelfUnwatchCmd, shelfExportCmd, shelfImportCmd, shelfReceiveCmd, shelfPairCmd, shelfDiscoverCmd, shelfPolicyCmd, shelfInboxCmd, shelfDevicesCmd)
 	RootCmd.AddCommand(shelfCmd)
 }

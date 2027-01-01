@@ -82,6 +82,7 @@ type DeviceIdentity struct {
 	DeviceName    string `json:"deviceName"`
 	AgeRecipient  string `json:"ageRecipient"`
 	AgePrivateKey string `json:"agePrivateKey"`
+	HostSlotHash  string `json:"hostSlotHash,omitempty"`
 }
 
 // PairedDevice describes an authenticated peer laptop/desktop.
@@ -105,7 +106,8 @@ type SyncConfig struct {
 	SyncScope              string   `json:"syncScope,omitempty"`              // "" | "selected" | "workspace"
 	WatchedRepos           []string `json:"watchedRepos,omitempty"`           // canonical repo paths approved for sync
 	AutoWatchNewRepos      bool     `json:"autoWatchNewRepos,omitempty"`      // automatically add newly gitm init/clone repos
-	ExperimentalLANEnabled bool     `json:"experimentalLanEnabled,omitempty"` // computed runtime status of GITM_EXPERIMENTAL_LAN=1
+	LanEnabled             bool     `json:"lanEnabled,omitempty"`             // explicit user opt-in for direct Wi-Fi LAN discovery & pairing
+	ExperimentalLANEnabled bool     `json:"experimentalLanEnabled,omitempty"` // computed runtime status of GITM_EXPERIMENTAL_LAN=1 or LanEnabled
 }
 
 func normalizeWatchedRepoKey(repoDir string) string {
@@ -277,6 +279,7 @@ func EnsureDeviceIdentity() (*DeviceIdentity, error) {
 	if err != nil {
 		return nil, err
 	}
+	slotHash := ComputeLocalMachineSlotHash(dir)
 	p := filepath.Join(dir, "device_identity.json")
 	mk, err := GetOrCreateDeviceMasterKey()
 	if err != nil {
@@ -300,6 +303,16 @@ func EnsureDeviceIdentity() (*DeviceIdentity, error) {
 				}
 				dev.AgePrivateKey = plainKey
 			}
+			if dev.HostSlotHash == "" && slotHash != "" {
+				dev.HostSlotHash = slotHash
+				if sealedKey, sErr := encSvc.Encrypt(dev.AgePrivateKey); sErr == nil {
+					stored := dev
+					stored.AgePrivateKey = "ENC:" + sealedKey
+					if b, mErr := json.MarshalIndent(stored, "", "  "); mErr == nil {
+						_ = writePrivateFileAtomic(p, b)
+					}
+				}
+			}
 			return &dev, nil
 		}
 	}
@@ -320,6 +333,7 @@ func EnsureDeviceIdentity() (*DeviceIdentity, error) {
 		DeviceName:    host,
 		AgeRecipient:  id.Recipient().String(),
 		AgePrivateKey: id.String(),
+		HostSlotHash:  slotHash,
 	}
 	stored := plain
 	stored.AgePrivateKey = "ENC:" + sealedKey
@@ -376,7 +390,7 @@ func LoadSyncConfig() SyncConfig {
 		return cfg
 	}
 	_ = json.Unmarshal(b, &cfg)
-	cfg.ExperimentalLANEnabled = IsExperimentalLANEnabled()
+	cfg.ExperimentalLANEnabled = IsExperimentalLANEnabled() || cfg.LanEnabled
 	switch cfg.Policy {
 	case RoutingPolicyPaused, RoutingPolicyAuto, RoutingPolicyLANOnly, RoutingPolicyGitHub, RoutingPolicyFolder:
 	default:
@@ -665,11 +679,32 @@ func ListSyncFolderSnapshots(syncFolder string) ([]FolderSnapshotSummary, error)
 	return out, nil
 }
 
-// IsExperimentalLANEnabled reports whether the user explicitly opted into [experimental]
-// direct LAN pairing/push via GITM_EXPERIMENTAL_LAN=1.
+// IsExperimentalLANEnabled reports whether the user explicitly opted into
+// direct LAN discovery/pairing via GITM_EXPERIMENTAL_LAN=1 or SyncConfig.LanEnabled.
 func IsExperimentalLANEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("GITM_EXPERIMENTAL_LAN"))
-	return v == "1" || strings.EqualFold(v, "true")
+	if v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	raw, err := os.ReadFile(filepath.Join(config.Dir(), "sync_config.json"))
+	if err != nil {
+		return false
+	}
+	var partial struct {
+		LanEnabled bool `json:"lanEnabled"`
+	}
+	return json.Unmarshal(raw, &partial) == nil && partial.LanEnabled
+}
+
+// SetLANEnabled persists the user's opt-in setting for same-Wi-Fi direct LAN discovery & pairing.
+func SetLANEnabled(enabled bool) (SyncConfig, error) {
+	cfg := LoadSyncConfig()
+	cfg.LanEnabled = enabled
+	cfg.ExperimentalLANEnabled = IsExperimentalLANEnabled() || enabled
+	if err := SaveSyncConfig(cfg); err != nil {
+		return cfg, err
+	}
+	return LoadSyncConfig(), nil
 }
 
 // RouteSmartSync executes opportunistic priority routing strictly obeying RoutingPolicy:
@@ -891,6 +926,7 @@ func RouteSmartSync(ctx context.Context, opts ShelfExportOptions, cfg SyncConfig
 type LANReceiverSession struct {
 	Address    string
 	PairingPIN string
+	PairCode   string
 	SPKIHash   string
 	Device     DeviceIdentity
 	ExpiresAt  time.Time
@@ -1090,9 +1126,13 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 		}
 	}()
 
+	if !loopbackOnly {
+		startLANBeaconBroadcaster(doneCh, dev, listenAddr, spkiHash, expiresAt)
+	}
 	return &LANReceiverSession{
 		Address:    listenAddr,
 		PairingPIN: pin,
+		PairCode:   BuildLANPairCode(listenAddr, pin),
 		SPKIHash:   spkiHash,
 		Device:     *dev,
 		ExpiresAt:  expiresAt,
@@ -1110,8 +1150,9 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 // Gated behind GITM_EXPERIMENTAL_LAN=1 until PAKE/mTLS hardening completes.
 func PairWithLANPeer(ctx context.Context, peerAddr, pin string) (*PairedDevice, error) {
 	if !IsExperimentalLANEnabled() {
-		return nil, errors.New("LAN pairing is [experimental] and disabled by default (set GITM_EXPERIMENTAL_LAN=1 to opt in)")
+		return nil, errors.New("LAN pairing is disabled by default (toggle Same-Network LAN on in Devices or set GITM_EXPERIMENTAL_LAN=1)")
 	}
+	peerAddr, pin = ParseLANPairInput(peerAddr, pin)
 	dev, err := EnsureDeviceIdentity()
 	if err != nil {
 		return nil, err

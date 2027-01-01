@@ -47,6 +47,7 @@ type GitHubVaultDeviceRecord struct {
 	DeviceName      string    `json:"deviceName"`
 	AgeRecipient    string    `json:"ageRecipient"`
 	EnvAgeRecipient string    `json:"envAgeRecipient,omitempty"`
+	HostSlotHash    string    `json:"hostSlotHash,omitempty"`
 	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
@@ -422,6 +423,40 @@ func (c *GitHubVaultClient) putFileContents(ctx context.Context, owner, relPath,
 	return nil
 }
 
+func (c *GitHubVaultClient) deleteFileContents(ctx context.Context, owner, relPath, token, message, knownSHA string) error {
+	safeRel, err := ValidateSafeGitHubVaultSubpath(relPath)
+	if err != nil {
+		return err
+	}
+	sha := knownSHA
+	if sha == "" {
+		existingSHA, _, found, gErr := c.getFileContents(ctx, owner, safeRel, token)
+		if gErr != nil {
+			return gErr
+		}
+		if !found {
+			return nil
+		}
+		sha = existingSHA
+	}
+	payload := map[string]any{
+		"message": message,
+		"sha":     sha,
+	}
+	apiPath := fmt.Sprintf("/repos/%s/%s/contents/%s", url.PathEscape(owner), GitHubVaultRepoName, escapeVaultContentPath(safeRel))
+	status, body, err := c.doAPI(ctx, http.MethodDelete, apiPath, token, payload, "")
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return nil
+	}
+	if status != http.StatusOK && status != http.StatusNoContent {
+		return fmt.Errorf("delete %s from GitHub vault failed: %s", safeRel, formatGitHubAPIError(status, body))
+	}
+	return nil
+}
+
 func (c *GitHubVaultClient) listFolderContents(ctx context.Context, owner, folder, token string) ([]githubContentsItem, error) {
 	switch folder {
 	case "devices", "manifests", "snapshots":
@@ -470,7 +505,8 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 		if json.Unmarshal(existingRaw, &prev) != nil ||
 			prev.AgeRecipient != dev.AgeRecipient ||
 			prev.EnvAgeRecipient != envRecip ||
-			prev.DeviceName != dev.DeviceName {
+			prev.DeviceName != dev.DeviceName ||
+			(dev.HostSlotHash != "" && prev.HostSlotHash != dev.HostSlotHash) {
 			needUpload = true
 		}
 	}
@@ -480,6 +516,7 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 			DeviceName:      dev.DeviceName,
 			AgeRecipient:    dev.AgeRecipient,
 			EnvAgeRecipient: envRecip,
+			HostSlotHash:    dev.HostSlotHash,
 			UpdatedAt:       time.Now().UTC(),
 		}
 		rawRec, _ := json.MarshalIndent(rec, "", "  ")
@@ -500,13 +537,20 @@ func (c *GitHubVaultClient) SyncDevicePublicKeyRing(ctx context.Context, owner, 
 		if !strings.HasSuffix(strings.ToLower(it.Name), ".json") {
 			continue
 		}
-		_, raw, ok, gErr := c.getFileContents(ctx, login, "devices/"+it.Name, token)
+		fileSHA, raw, ok, gErr := c.getFileContents(ctx, login, "devices/"+it.Name, token)
 		if gErr != nil || !ok {
 			continue
 		}
 		var rec GitHubVaultDeviceRecord
 		if json.Unmarshal(raw, &rec) != nil || strings.TrimSpace(rec.DeviceID) == "" {
 			continue
+		}
+		// Automatically prune superseded keys previously uploaded by THIS exact machine slot (reinstalls).
+		if dev.HostSlotHash != "" && rec.HostSlotHash == dev.HostSlotHash && rec.DeviceID != dev.DeviceID {
+			if dErr := c.deleteFileContents(ctx, login, "devices/"+it.Name, token, fmt.Sprintf("chore(device): replace superseded key %s from %s", rec.DeviceID, dev.DeviceName), fileSHA); dErr == nil {
+				removeLocalTrustEntry(rec.DeviceID)
+				continue
+			}
 		}
 		discoveredRecords = append(discoveredRecords, rec)
 	}

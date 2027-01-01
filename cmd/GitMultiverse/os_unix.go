@@ -217,7 +217,7 @@ func platformApplyWindowIcon(_ string) {}
 func platformFinalizeInstall(targetDir, _, _, version string) {
 	if targetDir != "" {
 		if version == "" {
-			version = "3.0.10"
+			version = "3.0.11"
 		}
 		_ = os.WriteFile(filepath.Join(targetDir, ".gitmultiverse-installed"), []byte("version="+version+"\n"), 0644)
 	}

@@ -552,13 +552,29 @@ func TestT4_SafeGitSubprocessAndCloneAllowlist(t *testing.T) {
 	}
 }
 
-// R3 Step 1: LAN sync fails closed by default unless GITM_EXPERIMENTAL_LAN=1 is set.
+// R3 Step 1: LAN sync fails closed by default unless GITM_EXPERIMENTAL_LAN=1 or persisted LanEnabled opt-in is set.
 func TestR3_LANExperimentalGateDefaultOff(t *testing.T) {
 	t.Setenv("GITM_EXPERIMENTAL_LAN", "")
+	t.Setenv("GITM_CONFIG_DIR", t.TempDir())
 	if _, err := StartLANReceiver(context.Background(), nil, uuid.Nil, t.TempDir(), "", true); err == nil {
 		t.Fatalf("expected StartLANReceiver blocked when GITM_EXPERIMENTAL_LAN is unset")
 	}
 	if _, err := PairWithLANPeer(context.Background(), "127.0.0.1:1", "123456"); err == nil {
 		t.Fatalf("expected PairWithLANPeer blocked when GITM_EXPERIMENTAL_LAN is unset")
+	}
+	if _, err := DiscoverLANPeers(context.Background(), 0); err == nil {
+		t.Fatalf("expected DiscoverLANPeers blocked when LAN is disabled")
+	}
+	if _, err := SetLANEnabled(true); err != nil {
+		t.Fatalf("SetLANEnabled(true): %v", err)
+	}
+	if !IsExperimentalLANEnabled() {
+		t.Fatalf("expected IsExperimentalLANEnabled() true after explicit SetLANEnabled(true)")
+	}
+	if _, err := SetLANEnabled(false); err != nil {
+		t.Fatalf("SetLANEnabled(false): %v", err)
+	}
+	if IsExperimentalLANEnabled() {
+		t.Fatalf("expected IsExperimentalLANEnabled() false after SetLANEnabled(false)")
 	}
 }

@@ -2,6 +2,17 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.11] - 2027-01-01
+
+### Improved
+- **Smart Multi-Device Vault Hygiene & Auto-Replacement (`sync_router.go`, `github_vault_sync.go`, `device_trust.go`, `machine_slot_*.go`):**
+  - Added privacy-preserving `HostSlotHash` (one-way digest of OS MachineGuid/HostID + profile path) so reinstalling on the same workstation automatically supersedes & deletes old `devices/<id>.json` files in `gitmultiverse-sync-vault`.
+  - Added `PurgeTrustedDevice` & `PruneStaleVaultDevices` (`gitm shelf devices --prune` / `--purge <id>`) plus GitHub Vault `DELETE` support so old duplicate keys can be removed permanently instead of returning on newly installed PCs.
+- **Zero-Config Same-Wi-Fi LAN Discovery & Quick Pair Codes (`lan_discovery.go`, `DevicesSyncView.tsx`, `cmd/shelf.go`):**
+  - Added 1-click **Enable Wi-Fi LAN** opt-in (`SyncConfig.LanEnabled`) inside Desktop Devices & CLI (`gitm shelf policy --lan`) alongside the default-off security gate.
+  - Added non-secret UDP same-subnet/multicast receiver discovery (`gitm shelf discover` / **Scan Same Wi-Fi**) and copyable `gitm-lan://<ip>:<port>#<pin>` Quick Pair Codes.
+  - Fixed `DevicesSyncView.tsx` registered-device count/table mismatch and added duplicate-host indicators + 1-click **Clean Stale Duplicates** confirmation modal.
+
 ## [3.0.10] - 2027-01-01
 
 ### Security & Hardening

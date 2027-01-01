@@ -777,6 +777,7 @@ export interface SyncConfig {
   syncScope?: 'selected' | 'workspace' | '';
   watchedRepos?: string[];
   autoWatchNewRepos?: boolean;
+  lanEnabled?: boolean;
   experimentalLanEnabled?: boolean;
 }
 
@@ -828,12 +829,30 @@ export interface DeviceTrustRecord {
   envAgeRecipient?: string;
   fingerprint?: string;
   keyHash: string;
+  hostSlotHash?: string;
   trustStatus: 'pending' | 'trusted' | 'revoked';
   isSelf?: boolean;
   tamperAlert?: string;
   firstSeenAt: string;
+  updatedAt?: string;
   approvedAt?: string;
   revokedAt?: string;
+}
+
+export interface DevicePruneResult {
+  removedCount: number;
+  vaultDeletedCount: number;
+  removedDeviceIds?: string[];
+  remainingCount: number;
+}
+
+export interface LANPeerBeacon {
+  proto: string;
+  deviceId: string;
+  deviceName: string;
+  address: string;
+  spkiShort: string;
+  expiresAt: string;
 }
 
 export interface ShelfManifest {
@@ -895,6 +914,7 @@ export interface LANReceiveStatus {
   active: boolean;
   address?: string;
   pairingPin?: string;
+  pairCode?: string;
   expiresAt?: string;
   received?: ShelfManifest[];
 }

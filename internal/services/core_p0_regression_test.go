@@ -663,6 +663,7 @@ func TestR12_EnvShareSecureContextUnfurlersConcurrencyAndCLIFetch(t *testing.T) 
 
 	// 1. Over LAN without GITM_EXPERIMENTAL_LAN=1 must fail closed
 	t.Setenv("GITM_EXPERIMENTAL_LAN", "")
+	t.Setenv("GITM_CONFIG_DIR", t.TempDir())
 	if _, err := StartBotProofShareServerWithOptions(ctx, []byte("A=1\n"), EnvShareOptions{
 		MaxViews: 1, TTL: time.Minute, LoopbackOnly: false, UseTLS: true,
 	}); err == nil {
