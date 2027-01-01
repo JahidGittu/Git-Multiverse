@@ -1,5 +1,5 @@
 # Created for GitMultiverse v3.0.2
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: JahidGittu.GitMultiverse
 PackageVersion: 3.0.2
@@ -17,4 +17,4 @@ Installers:
   InstallerUrl: https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.2/GitMultiverse-Windows-arm64-3.0.2.zip
   InstallerSha256: 94AD01F1A086423D593790BCC62439FB8BE75E3C3A073D2D68E96832B3BE0393
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0

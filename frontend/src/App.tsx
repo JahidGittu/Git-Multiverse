@@ -177,6 +177,16 @@ function BootShell() {
         return;
       }
       if (mode === 'auth-picker') {
+        const savedPickerState = await getWorkbenchState().catch(() => null);
+        if (!alive) return;
+        const t = normalizeTheme(savedPickerState?.theme || localStorage.getItem('gitm_theme') || 'dark');
+        const resolvedPickerTheme =
+          t === 'system'
+            ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : t;
+        document.documentElement.setAttribute('data-theme', resolvedPickerTheme);
         setBootMode('auth-picker');
         return;
       }

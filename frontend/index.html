@@ -11,8 +11,8 @@
       padding: 0;
       height: 100%;
       overflow: hidden;
-      background: #21252D;
-      color: #E2E8F0;
+      background: #1E283B;
+      color: #F3F6FC;
       font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
     }
     html[data-theme='light'],
@@ -68,10 +68,10 @@
   <script>
     try {
       var savedTheme = localStorage.getItem('gitm_theme');
-      if (savedTheme === 'light' || (window.innerWidth <= 700 && window.innerHeight <= 520)) {
-        document.documentElement.setAttribute('data-theme', 'light');
-      } else {
+      if (savedTheme === 'dark') {
         document.documentElement.setAttribute('data-theme', 'dark');
+      } else {
+        document.documentElement.setAttribute('data-theme', 'light');
       }
     } catch (e) {}
   </script>

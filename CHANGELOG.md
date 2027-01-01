@@ -2,6 +2,15 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.8] - 2026-12-27
+
+### Improved
+- **Modern Layered Slate-Indigo Dark Theme (`index.css`, `Modal.tsx`, `CommandPalette.tsx`, `SystemView.tsx`, `main.go`):**
+  - Replaced near-black `#0B1020`/`#111827`/`#0F1624` dark surfaces with a balanced layered Slate-Indigo palette (`#161E2E` sidebar, `#192234` header/status chrome, `#1E283B` main canvas with subtle top radial glow, `#28344C` elevated cards with top highlight shadows, and `#32415F` tactile secondary controls & hovers).
+  - Defined missing `.pill-info` styling (`index.css`) and fixed `index.html` + `App.tsx` `BootShell` so compact windows like `AuthPickerView` (`520x460`) respect the user's saved Dark/Light theme instead of forcing Light mode.
+- **WinGet Schema `1.28.0` Compliance (`packaging/winget/`, `submit-winget-pr.ps1`):**
+  - Upgraded all WinGet manifests (`2.5.7` through `3.0.3` and PR `#512444` for `3.0.0`) from deprecated schema `1.6.0` to Microsoft's current `1.28.0` schema and validated locally with `winget validate`.
+
 ## [3.0.7] - 2026-12-27
 
 ### Fixed & Improved

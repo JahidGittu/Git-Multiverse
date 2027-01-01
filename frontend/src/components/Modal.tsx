@@ -159,7 +159,7 @@ export default function Modal({ open, onClose, title, children, width = 'max-w-l
     <div
       ref={overlayRef}
       style={{ zIndex: 80 + Math.max(parentDepth, stackIndex) * 10 }}
-      className="!m-0 fixed inset-0 flex items-center justify-center bg-black/70 backdrop-blur-[2px] wails-no-drag"
+      className="!m-0 fixed inset-0 flex items-center justify-center bg-[#0F172A]/60 backdrop-blur-[2px] wails-no-drag"
       onMouseDown={(e) => {
         mouseDownOnBackdropRef.current = e.target === overlayRef.current;
       }}

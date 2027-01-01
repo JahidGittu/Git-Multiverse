@@ -1,11 +1,11 @@
-﻿# GitMultiverse — One-Command Microsoft WinGet Submission Script
+# GitMultiverse — One-Command Microsoft WinGet Submission Script
 # Prerequisites:
 #   1. GitHub CLI authenticated as JahidGittu:
 #        gh auth login   (choose GitHub.com -> HTTPS -> Login with web browser -> JahidGittu)
 #   2. Run from repository root:
 #        .\scripts\submit-winget-pr.ps1
 param(
-    [string]$Version = "3.0.3"
+    [string]$Version = "3.0.8"
 )
 
 $ErrorActionPreference = "Stop"
@@ -95,7 +95,7 @@ Adds **GitMultiverse** (``gitm`` CLI) **v$Version** (portable x64 & arm64 archiv
 - [x] Checked that there aren't other open [pull requests](https://github.com/microsoft/winget-pkgs/pulls) for the same manifest update/change
 - [x] This PR only modifies one (1) manifest
 - [x] Validated manifest locally with ``winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\$Version``
-- [x] Manifest conforms to schema ``1.6.0`` (x64 & arm64 portable zip installers verified against ``checksums.txt``)
+- [x] Manifest conforms to schema ``1.28.0`` (x64 & arm64 portable zip installers verified against ``checksums.txt``)
 "@
     gh pr create `
         --repo microsoft/winget-pkgs `

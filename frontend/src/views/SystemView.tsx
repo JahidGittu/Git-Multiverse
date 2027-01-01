@@ -295,7 +295,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.7'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.8'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -568,7 +568,7 @@ export default function SystemView({
               </div>
               <p className="text-xs text-app-muted">
                 Checks GitHub Releases with SHA-256 checksum verification. Current version:{' '}
-                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.7'}</code>
+                <code className="font-mono text-app-text">v{sysInfo?.appVersion || '3.0.8'}</code>
               </p>
               {updateInfo && !updateInfo.updateAvailable && (
                 <div className="text-xs text-app-ok flex items-center gap-1.5">
@@ -640,7 +640,7 @@ export default function SystemView({
               {(
                 [
                   ['light', 'Light (Signature Hybrid)', 'Dark navy sidebar + clean canvas', Sun],
-                  ['dark', 'Dark (Midnight Indigo)', 'Full midnight developer workspace', Moon],
+                  ['dark', 'Dark (Slate Indigo)', 'Layered cool-slate & indigo workspace', Moon],
                   ['system', 'System', 'Follow OS preference', Monitor],
                 ] as const
               ).map(([mode, title, sub, Icon]) => {

@@ -33,7 +33,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.7"
+var appVersion = "3.0.8"
 
 var (
 	db  *gorm.DB
@@ -161,7 +161,7 @@ func runGUIWithOptions(bootMode string, showSetupBanner bool, initialRepo, authR
 	maxWidth, maxHeight := 0, 0
 	boundsMargin := 24
 	windowState := options.Normal
-	bgColor := &options.RGBA{R: 22, G: 25, B: 32, A: 1}
+	bgColor := &options.RGBA{R: 25, G: 34, B: 52, A: 1}
 	winTheme := windows.Dark
 	switch bootMode {
 	case "installer":

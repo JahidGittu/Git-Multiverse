@@ -129,7 +129,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
   return createPortal(
     <div
       ref={overlayRef}
-      className="!m-0 fixed inset-0 z-[80] flex items-start justify-center pt-16 bg-black/60 backdrop-blur-[2px] wails-no-drag"
+      className="!m-0 fixed inset-0 z-[80] flex items-start justify-center pt-16 bg-[#0F172A]/55 backdrop-blur-[2px] wails-no-drag"
       onMouseDown={(e) => {
         mouseDownOnBackdropRef.current = e.target === overlayRef.current;
       }}
