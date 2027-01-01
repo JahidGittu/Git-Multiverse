@@ -579,7 +579,7 @@ func ApplyEncryptedShelfBytesWithOptions(ctx context.Context, db *gorm.DB, userI
 		if err := os.MkdirAll(safeTarget, 0755); err != nil {
 			return nil, err
 		}
-		if out, iErr := pkgGit.Safe("", "init", safeTarget).CombinedOutput(); iErr != nil {
+		if out, iErr := pkgGit.Safe("", "init", "--", safeTarget).CombinedOutput(); iErr != nil {
 			return nil, fmt.Errorf("git init target: %s (%w)", strings.TrimSpace(string(out)), iErr)
 		}
 	}

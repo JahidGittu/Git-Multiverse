@@ -274,10 +274,17 @@ func TestSignedManifest_ChainThresholdTamperRollbackAndFreeze(t *testing.T) {
 		t.Fatalf("CreateWorkspaceSignerKey recovery: %v", err)
 	}
 
-	// Verify SealRecoverySignerWithPassphrase produces encrypted material (never raw key)
+	// Verify SealRecoverySignerWithPassphrase produces Argon2id GMA2 encrypted material (never raw key)
 	sealedRec, err := SealRecoverySignerWithPassphrase(wsID, recKey.KeyID, "correct-horse-battery-staple")
-	if err != nil || sealedRec == "" || strings.Contains(sealedRec, "AGE-SECRET") {
+	if err != nil || !strings.HasPrefix(sealedRec, passphraseArgon2Prefix) || strings.Contains(sealedRec, "AGE-SECRET") {
 		t.Fatalf("SealRecoverySignerWithPassphrase failed: sealedLen=%d err=%v", len(sealedRec), err)
+	}
+	if _, err := UnsealRecoverySignerWithPassphrase(sealedRec, "wrong-passphrase"); err == nil {
+		t.Fatalf("expected UnsealRecoverySignerWithPassphrase with wrong passphrase to fail")
+	}
+	unsealedRec, err := UnsealRecoverySignerWithPassphrase(sealedRec, "correct-horse-battery-staple")
+	if err != nil || len(unsealedRec) == 0 {
+		t.Fatalf("expected UnsealRecoverySignerWithPassphrase roundtrip success, got err=%v", err)
 	}
 
 	repoDir := home + "/org-manifest-repo"

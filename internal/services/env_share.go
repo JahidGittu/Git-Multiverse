@@ -209,7 +209,7 @@ func StartBotProofShareServerWithOptions(ctx context.Context, envBytes []byte, o
 		}
 		spkiPin = pin
 		tlsCfg = &tls.Config{
-			MinVersion:   tls.VersionTLS12,
+			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{cert},
 		}
 	}
@@ -413,7 +413,7 @@ func FetchBotProofShareURL(ctx context.Context, rawShareURL, expectedSPKIPin str
 			return nil, errors.New("HTTPS ephemeral share requires --pin <sha256/...> printed by the sender to prevent MITM")
 		}
 		transport.TLSClientConfig = &tls.Config{
-			MinVersion:         tls.VersionTLS12,
+			MinVersion:         tls.VersionTLS13,
 			InsecureSkipVerify: true, // Verified strictly via VerifyPeerCertificate SPKI pin check below!
 			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 				if len(rawCerts) == 0 {
@@ -422,6 +422,10 @@ func FetchBotProofShareURL(ctx context.Context, rawShareURL, expectedSPKIPin str
 				cert, pErr := x509.ParseCertificate(rawCerts[0])
 				if pErr != nil {
 					return pErr
+				}
+				now := time.Now()
+				if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+					return errors.New("ephemeral share TLS certificate expired or not yet valid")
 				}
 				spki, mErr := x509.MarshalPKIXPublicKey(cert.PublicKey)
 				if mErr != nil {

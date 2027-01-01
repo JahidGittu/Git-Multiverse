@@ -279,15 +279,7 @@ func LoadBackup(inputPath, password string) (*BackupData, error) {
 		}
 		defer zeroByteSlice(data)
 	} else if password != "" {
-		// Fail closed when password is provided: never allow plaintext JSON to bypass passphrase verification!
-		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
-			return nil, fmt.Errorf("backup file is not encrypted (expected encrypted backup for this password; leave password blank only for unencrypted metadata JSON)")
-		}
-		data, err = decrypt(data, password)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decrypt backup (wrong password?): %w", err)
-		}
-		defer zeroByteSlice(data)
+		return nil, fmt.Errorf("unsupported or unencrypted backup file format (expected encrypted GMV4/GMV3/GMV2 header when password is provided)")
 	}
 
 	var backup BackupData
@@ -654,25 +646,5 @@ func decrypt(ciphertext []byte, password string) ([]byte, error) {
 		return decryptPBKDF2(backupMagicV2, nil)
 	}
 
-	// Legacy v1 unsalted SHA-256 format fallback (read-only deprecation path)
-	_, _ = fmt.Fprintln(os.Stderr, "[GitMultiverse] Warning: restoring deprecated v1 backup format; re-export with 'gitm backup' to upgrade to Argon2id (GMV4).")
-	key := sha256.Sum256([]byte(password))
-	defer zeroByteSlice(key[:])
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	nonceSize := gcm.NonceSize()
-	if len(ciphertext) < nonceSize {
-		return nil, fmt.Errorf("ciphertext too short")
-	}
-
-	nonce, ciphertext := ciphertext[:nonceSize], ciphertext[nonceSize:]
-	return gcm.Open(nil, nonce, ciphertext, nil)
+	return nil, fmt.Errorf("unsupported backup format (expected encrypted GMV4/GMV3/GMV2 envelope)")
 }

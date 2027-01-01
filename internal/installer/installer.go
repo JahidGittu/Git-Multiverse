@@ -71,7 +71,7 @@ func centerFormOnScreen(form walk.Form) {
 	if y < 0 {
 		y = 0
 	}
-	form.SetBoundsPixels(walk.Rectangle{X: x, Y: y, Width: bounds.Width, Height: bounds.Height})
+	_ = form.SetBoundsPixels(walk.Rectangle{X: x, Y: y, Width: bounds.Width, Height: bounds.Height})
 }
 
 // DefaultInstallDir chooses Program Files when running with write access,
@@ -273,7 +273,7 @@ func RegisterAddRemovePrograms(installDir, exePath, version string) {
 	if err != nil {
 		return
 	}
-	defer k.Close()
+	defer func() { _ = k.Close() }()
 	_ = k.SetStringValue("DisplayName", "GitMultiverse")
 	_ = k.SetStringValue("UninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
 	_ = k.SetStringValue("QuietUninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
@@ -562,10 +562,10 @@ func showImportDialog(db *gorm.DB) int {
 					return
 				}
 				if len(accounts) == 0 {
-					statusLabel.SetText("No active Git identities detected.")
+					_ = statusLabel.SetText("No active Git identities detected.")
 					_ = accountsBox.SetText("No existing Git accounts found.\r\nYou can add accounts manually inside GitMultiverse after installation.")
 				} else {
-					statusLabel.SetText(fmt.Sprintf("Success! Detected %d active identity account(s):", len(accounts)))
+					_ = statusLabel.SetText(fmt.Sprintf("Success! Detected %d active identity account(s):", len(accounts)))
 					var lines []string
 					for i, acc := range accounts {
 						defTag := ""
@@ -639,14 +639,14 @@ func showInstallingDialog(targetDir string, embeddedBinaries embed.FS, version s
 	go func() {
 		update := func(msg string, pct int) {
 			dlg.Synchronize(func() {
-				status.SetText(msg)
+				_ = status.SetText(msg)
 				progress.SetValue(pct)
 			})
 		}
 		update("Creating directories...", 10)
-		os.MkdirAll(targetDir, 0755)
+		_ = os.MkdirAll(targetDir, 0755)
 		binDir := filepath.Join(targetDir, "bin")
-		os.MkdirAll(binDir, 0755)
+		_ = os.MkdirAll(binDir, 0755)
 		time.Sleep(800 * time.Millisecond)
 
 		update("Installing CLI and tools...", 30)
@@ -758,12 +758,12 @@ func showCompleteDialog() int {
 
 // readRawRegistryString reads a Windows registry string/EXPAND_SZ without expanding %VAR% placeholders.
 func readRawRegistryString(k registry.Key, name string) (string, uint32, error) {
-	n, valType, err := k.GetValue(name, nil)
+	n, _, err := k.GetValue(name, nil)
 	if err != nil {
 		return "", registry.EXPAND_SZ, err
 	}
 	buf := make([]byte, n)
-	_, valType, err = k.GetValue(name, buf)
+	_, valType, err := k.GetValue(name, buf)
 	if err != nil {
 		return "", valType, err
 	}
@@ -784,7 +784,7 @@ func AddDirToRegistryPATH(dir string) bool {
 	if err != nil {
 		return false
 	}
-	defer k.Close()
+	defer func() { _ = k.Close() }()
 
 	pathVal, valType, err := readRawRegistryString(k, "Path")
 	if err != nil {
@@ -820,16 +820,6 @@ func AddDirToRegistryPATH(dir string) bool {
 	return true
 }
 
-func addToSystemPATH(dir string) {
-	if AddDirToRegistryPATH(dir) {
-		broadcastEnvironmentUpdate()
-	}
-}
-
-func removeFromSystemPATH(dir string) {
-	removeDirsFromRegistryPATH([]string{dir})
-}
-
 func removeDirsFromRegistryPATH(dirs []string) {
 	targets := make(map[string]bool)
 	for _, d := range dirs {
@@ -848,7 +838,7 @@ func removeDirsFromRegistryPATH(dirs []string) {
 		if err != nil {
 			return
 		}
-		defer k.Close()
+		defer func() { _ = k.Close() }()
 
 		pathVal, valType, err := readRawRegistryString(k, "Path")
 		if err != nil {
@@ -1241,16 +1231,6 @@ func removeShortcuts() {
 	}
 }
 
-func removePowerShellPromptIntegration(_ string) {
-	_ = services.CleanShellProfileIntegrations()
-}
-
-func removeDatabase() {
-	for _, dir := range services.AppConfigCandidateDirs() {
-		_ = os.RemoveAll(dir)
-	}
-}
-
 func removeInstallDir(installDir string) error {
 	if !isSafeInstallDirToRemove(installDir) {
 		return fmt.Errorf("refusing to remove non-GitMultiverse directory %q", installDir)
@@ -1353,7 +1333,7 @@ func showUninstallingDialog(candidateDirs []string) ([]string, []string) {
 	go func() {
 		step := func(msg string, pct int) {
 			dlg.Synchronize(func() {
-				status.SetText(msg)
+				_ = status.SetText(msg)
 				progress.SetValue(pct)
 			})
 			time.Sleep(250 * time.Millisecond)
@@ -1399,7 +1379,7 @@ func showUninstallingDialog(candidateDirs []string) ([]string, []string) {
 		}
 
 		dlg.Synchronize(func() {
-			status.SetText("Uninstall complete!")
+			_ = status.SetText("Uninstall complete!")
 			progress.SetValue(100)
 		})
 		time.Sleep(400 * time.Millisecond)

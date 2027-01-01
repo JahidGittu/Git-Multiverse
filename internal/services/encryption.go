@@ -18,11 +18,20 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/ssh"
 )
 
-const pbkdf2Iterations = 100000
+const (
+	pbkdf2Iterations          = 100000
+	passphraseArgon2Prefix    = "GMA2:"
+	passphraseArgon2SaltBytes = 16
+	passphraseArgon2Time      = 3
+	passphraseArgon2MemKiB    = 64 * 1024
+	passphraseArgon2Threads   = 4
+	passphraseArgon2KeyLen    = 32
+)
 
 // EncryptionService handles encryption/decryption of sensitive data
 type EncryptionService struct {
@@ -64,6 +73,79 @@ func GenerateRandomSalt() ([]byte, error) {
 		return nil, err
 	}
 	return salt, nil
+}
+
+// SealWithPassphraseArgon2id encrypts arbitrary plaintext under a human passphrase using
+// Argon2id (t=3, m=64 MiB, p=4), a fresh 16-byte CSPRNG salt, and AES-256-GCM bound to AAD.
+func SealWithPassphraseArgon2id(passphrase string, plaintext []byte) (string, error) {
+	if strings.TrimSpace(passphrase) == "" {
+		return "", errors.New("passphrase is required")
+	}
+	salt := make([]byte, passphraseArgon2SaltBytes)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return "", fmt.Errorf("generate Argon2id salt: %w", err)
+	}
+	key := argon2.IDKey([]byte(passphrase), salt, passphraseArgon2Time, passphraseArgon2MemKiB, passphraseArgon2Threads, passphraseArgon2KeyLen)
+	defer zeroByteSlice(key)
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", fmt.Errorf("create cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("create GCM: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", fmt.Errorf("generate nonce: %w", err)
+	}
+	aad := make([]byte, 0, len(passphraseArgon2Prefix)+len(salt))
+	aad = append(aad, passphraseArgon2Prefix...)
+	aad = append(aad, salt...)
+	sealed := gcm.Seal(nonce, nonce, plaintext, aad)
+	return passphraseArgon2Prefix + base64.StdEncoding.EncodeToString(salt) + ":" + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// OpenWithPassphraseArgon2id decrypts a GMA2-encoded Argon2id+AES-256-GCM envelope.
+func OpenWithPassphraseArgon2id(passphrase, sealed string) ([]byte, error) {
+	if strings.TrimSpace(passphrase) == "" {
+		return nil, errors.New("passphrase is required")
+	}
+	if !strings.HasPrefix(sealed, passphraseArgon2Prefix) {
+		return nil, errors.New("unsupported sealed envelope format (expected Argon2id GMA2 prefix)")
+	}
+	parts := strings.SplitN(strings.TrimPrefix(sealed, passphraseArgon2Prefix), ":", 2)
+	if len(parts) != 2 {
+		return nil, errors.New("malformed GMA2 sealed envelope")
+	}
+	salt, err := base64.StdEncoding.DecodeString(parts[0])
+	if err != nil || len(salt) != passphraseArgon2SaltBytes {
+		return nil, errors.New("invalid GMA2 salt")
+	}
+	payload, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("decode GMA2 ciphertext: %w", err)
+	}
+	key := argon2.IDKey([]byte(passphrase), salt, passphraseArgon2Time, passphraseArgon2MemKiB, passphraseArgon2Threads, passphraseArgon2KeyLen)
+	defer zeroByteSlice(key)
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("create cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("create GCM: %w", err)
+	}
+	nonceSize := gcm.NonceSize()
+	if len(payload) < nonceSize+gcm.Overhead() {
+		return nil, errors.New("GMA2 ciphertext too short")
+	}
+	aad := make([]byte, 0, len(passphraseArgon2Prefix)+len(salt))
+	aad = append(aad, passphraseArgon2Prefix...)
+	aad = append(aad, salt...)
+	return gcm.Open(nil, payload[:nonceSize], payload[nonceSize:], aad)
 }
 
 var validSSHKeyNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

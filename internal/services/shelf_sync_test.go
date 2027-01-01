@@ -193,4 +193,14 @@ func TestSmartSyncRouter_NDALANOnlyAndPinBruteForceLockout(t *testing.T) {
 	if err != nil || len(snaps) != maxFolderSnapshotsPerRepo {
 		t.Fatalf("expected 5 retained folder snapshots after 7 pushes, got %d err=%v", len(snaps), err)
 	}
+
+	// Verify resolveSafeLANTargetDir strips traversal/flag/control bytes using strict alphabet allowlist
+	badTarget, bErr := resolveSafeLANTargetDir(recvRoot, "../../--upload-pack=evil/repo\x00\n")
+	if bErr != nil {
+		t.Fatalf("resolveSafeLANTargetDir unexpected error: %v", bErr)
+	}
+	rel, relErr := filepath.Rel(recvRoot, badTarget)
+	if relErr != nil || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, "/\\ \x00\n") {
+		t.Fatalf("expected sanitized target strictly inside recvRoot, got target=%q rel=%q err=%v", badTarget, rel, relErr)
+	}
 }

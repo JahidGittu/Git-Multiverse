@@ -265,7 +265,7 @@ func CreateWorkspaceSignerKey(ctx context.Context, db *gorm.DB, userID uuid.UUID
 }
 
 // SealRecoverySignerWithPassphrase exports an offline passphrase-encrypted backup of a local workspace signer key
-// so single-device loss never locks out a recovery signer quorum.
+// using salted Argon2id + AES-256-GCM so single-device loss never locks out a recovery signer quorum.
 func SealRecoverySignerWithPassphrase(wsID uuid.UUID, keyID, passphrase string) (string, error) {
 	if strings.TrimSpace(passphrase) == "" {
 		return "", errors.New("passphrase is required to seal offline recovery signer")
@@ -274,11 +274,24 @@ func SealRecoverySignerWithPassphrase(wsID uuid.UUID, keyID, passphrase string) 
 	if err != nil {
 		return "", err
 	}
-	enc, err := NewEncryptionService(passphrase)
+	hexBytes := []byte(hex.EncodeToString(priv))
+	defer zeroByteSlice(hexBytes)
+	defer zeroByteSlice(priv)
+	return SealWithPassphraseArgon2id(passphrase, hexBytes)
+}
+
+// UnsealRecoverySignerWithPassphrase decrypts an offline recovery signer key sealed with SealRecoverySignerWithPassphrase.
+func UnsealRecoverySignerWithPassphrase(sealed, passphrase string) (ed25519.PrivateKey, error) {
+	hexBytes, err := OpenWithPassphraseArgon2id(passphrase, strings.TrimSpace(sealed))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return enc.Encrypt(hex.EncodeToString(priv))
+	defer zeroByteSlice(hexBytes)
+	privBytes, err := hex.DecodeString(strings.TrimSpace(string(hexBytes)))
+	if err != nil || len(privBytes) != ed25519.PrivateKeySize {
+		return nil, errors.New("corrupt unsealed Ed25519 recovery key")
+	}
+	return ed25519.PrivateKey(privBytes), nil
 }
 
 // RevokeWorkspaceSignerKey marks a signer key revoked so future manifests exclude it and list its KeyID under RevokedKeyIDs.

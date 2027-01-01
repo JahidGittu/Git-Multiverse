@@ -1063,14 +1063,8 @@ func StartLANReceiver(ctx context.Context, db *gorm.DB, userID uuid.UUID, destRo
 			http.Error(w, rErr.Error(), http.StatusBadRequest)
 			return
 		}
-		repoName := safeProfileFilenameSlug(r.Header.Get("X-GitM-Repo-Name"))
-		if repoName == "" || repoName == "." || repoName == ".." {
-			repoName = "incoming-repo"
-		}
-		cleanRoot := filepath.Clean(destRootDir)
-		targetRepo := filepath.Join(cleanRoot, repoName)
-		relCheck, relErr := filepath.Rel(cleanRoot, targetRepo)
-		if relErr != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		targetRepo, targetErr := resolveSafeLANTargetDir(destRootDir, r.Header.Get("X-GitM-Repo-Name"))
+		if targetErr != nil {
 			http.Error(w, "invalid target repository name", http.StatusBadRequest)
 			return
 		}
@@ -1185,6 +1179,46 @@ func PairWithLANPeer(ctx context.Context, peerAddr, pin string) (*PairedDevice, 
 	return &peer, nil
 }
 
+const strictLANSlugAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+// sanitizeLANRepoSlug constructs an untainted folder slug exclusively from compile-time allowed characters.
+func sanitizeLANRepoSlug(raw string) string {
+	cleaned := safeProfileFilenameSlug(raw)
+	var b strings.Builder
+	for i := 0; i < len(cleaned) && b.Len() < 64; i++ {
+		if idx := strings.IndexByte(strictLANSlugAlphabet, cleaned[i]); idx >= 0 {
+			b.WriteByte(strictLANSlugAlphabet[idx])
+		}
+	}
+	res := strings.Trim(b.String(), "_-")
+	if res == "" || res == "." || res == ".." {
+		return "incoming-repo"
+	}
+	return res
+}
+
+func resolveSafeLANTargetDir(destRootDir, requestedRepoHeader string) (string, error) {
+	cleanRoot := filepath.Clean(destRootDir)
+	repoName := sanitizeLANRepoSlug(requestedRepoHeader)
+	if entries, err := os.ReadDir(cleanRoot); err == nil {
+		for _, ent := range entries {
+			if ent.IsDir() && strings.EqualFold(ent.Name(), repoName) {
+				target := filepath.Join(cleanRoot, ent.Name())
+				relCheck, relErr := filepath.Rel(cleanRoot, target)
+				if relErr == nil && relCheck != "." && relCheck != ".." && !strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) && !filepath.IsAbs(relCheck) {
+					return target, nil
+				}
+			}
+		}
+	}
+	target := filepath.Join(cleanRoot, repoName)
+	relCheck, relErr := filepath.Rel(cleanRoot, target)
+	if relErr != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		return "", errors.New("invalid target repository name")
+	}
+	return target, nil
+}
+
 func sendShelfOverLAN(ctx context.Context, peerAddr string, peers []PairedDevice, manifest ShelfManifest, cipherBytes []byte) error {
 	dev, err := EnsureDeviceIdentity()
 	if err != nil {
@@ -1219,6 +1253,10 @@ func sendShelfOverLAN(ctx context.Context, peerAddr string, peers []PairedDevice
 			cert, pErr := x509.ParseCertificate(rawCerts[0])
 			if pErr != nil {
 				return fmt.Errorf("parse LAN peer certificate: %w", pErr)
+			}
+			now := time.Now()
+			if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+				return errors.New("LAN peer TLS certificate expired or not yet valid")
 			}
 			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 			peerSPKI := hex.EncodeToString(sum[:])

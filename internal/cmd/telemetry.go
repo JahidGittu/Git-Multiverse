@@ -30,7 +30,7 @@ var telemetryStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show current telemetry opt-in state, collector endpoint, and queued events",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		v := services.GetTelemetrySettingsView()
+		v := services.GetTelemetryPublicStatus()
 		if telemetryJSONFlag {
 			b, _ := json.MarshalIndent(v, "", "  ")
 			fmt.Println(string(b))

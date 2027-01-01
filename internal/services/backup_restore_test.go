@@ -42,6 +42,11 @@ func TestDecryptWrongPassword(t *testing.T) {
 	if err == nil {
 		t.Error("decrypt() with wrong password should fail")
 	}
+
+	// Unrecognized / unheadered ciphertext blobs must fail closed without falling back to unsalted SHA-256
+	if _, err := decrypt([]byte("0123456789abcdef0123456789abcdef"), "any-password"); err == nil {
+		t.Error("expected decrypt() on unrecognized headerless blob to fail closed")
+	}
 }
 
 func TestSaveAndLoadBackup_Plaintext(t *testing.T) {

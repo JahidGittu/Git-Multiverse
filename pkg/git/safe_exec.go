@@ -97,11 +97,18 @@ func buildSafeArgs(dir string, readOnly bool, args []string) []string {
 		)
 	}
 	if dir != "" {
-		cleanDir := filepath.Clean(dir)
+		cleanDir := strings.Map(func(r rune) rune {
+			if r == 0 || r == '\r' || r == '\n' {
+				return -1
+			}
+			return r
+		}, filepath.Clean(dir))
 		if strings.HasPrefix(cleanDir, "-") {
 			cleanDir = "." + string(filepath.Separator) + cleanDir
 		}
-		full = append(full, "-C", cleanDir)
+		if cleanDir != "" {
+			full = append(full, "-C", cleanDir)
+		}
 	}
 	full = append(full, args...)
 	return full

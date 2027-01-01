@@ -146,4 +146,10 @@ func TestTelemetry_DisabledByDefaultZeroDiskWriteAndOptInRedaction(t *testing.T)
 			t.Fatalf("breadcrumb leaked sensitive string: %+v", b)
 		}
 	}
+
+	// Verify public CLI status output never leaks stored API keys
+	pubJSON, _ := json.Marshal(GetTelemetryPublicStatus())
+	if strings.Contains(string(pubJSON), "collect-key-123") || strings.Contains(strings.ToLower(string(pubJSON)), "apikey") {
+		t.Fatalf("GetTelemetryPublicStatus must never expose API keys or key fields: %s", string(pubJSON))
+	}
 }

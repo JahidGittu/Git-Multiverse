@@ -63,6 +63,23 @@ type TelemetryConfig struct {
 	UpdatedAt          time.Time  `json:"updatedAt,omitempty"`
 }
 
+// TelemetryPublicStatus summarizes non-sensitive CLI-safe telemetry state without touching stored secrets.
+type TelemetryPublicStatus struct {
+	Enabled            bool       `json:"enabled"`
+	Endpoint           string     `json:"endpoint"`
+	InstallID          string     `json:"installId"`
+	Environment        string     `json:"environment"`
+	CaptureCLI         bool       `json:"captureCli"`
+	CaptureDesktop     bool       `json:"captureDesktop"`
+	CapturePanics      bool       `json:"capturePanics"`
+	CaptureBreadcrumbs bool       `json:"captureBreadcrumbs"`
+	QueuedCount        int        `json:"queuedCount"`
+	RecentCount        int        `json:"recentCount"`
+	LastUploadAt       *time.Time `json:"lastUploadAt,omitempty"`
+	LastUploadError    string     `json:"lastUploadError,omitempty"`
+	PrivacyNotice      string     `json:"privacyNotice"`
+}
+
 // TelemetrySettingsView is returned to UI callers with secrets masked and live queue stats attached.
 type TelemetrySettingsView struct {
 	Enabled            bool       `json:"enabled"`
@@ -246,6 +263,30 @@ func SaveTelemetryConfig(input TelemetryConfig) (TelemetryConfig, error) {
 		return existing, err
 	}
 	return input, nil
+}
+
+// GetTelemetryPublicStatus returns non-secret telemetry status safe for CLI stdout/JSON output.
+func GetTelemetryPublicStatus() TelemetryPublicStatus {
+	cfg := LoadTelemetryConfig()
+	queue := ListTelemetryQueue()
+	recentTelemetryRingMu.Lock()
+	recLen := len(recentTelemetryRing)
+	recentTelemetryRingMu.Unlock()
+	return TelemetryPublicStatus{
+		Enabled:            cfg.Enabled,
+		Endpoint:           cfg.Endpoint,
+		InstallID:          cfg.InstallID,
+		Environment:        cfg.Environment,
+		CaptureCLI:         cfg.CaptureCLI,
+		CaptureDesktop:     cfg.CaptureDesktop,
+		CapturePanics:      cfg.CapturePanics,
+		CaptureBreadcrumbs: cfg.CaptureBreadcrumbs,
+		QueuedCount:        len(queue),
+		RecentCount:        recLen,
+		LastUploadAt:       cfg.LastUploadAt,
+		LastUploadError:    cfg.LastUploadError,
+		PrivacyNotice:      "Strictly opt-in. Tokens, .env secrets, emails, usernames, input values, and home folder paths are scrubbed before spooling or sending.",
+	}
 }
 
 // GetTelemetrySettingsView returns safe UI-ready settings without exposing the raw API key.

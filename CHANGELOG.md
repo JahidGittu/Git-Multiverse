@@ -2,6 +2,18 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.9] - 2027-01-01
+
+### Security & Hardening
+- **Argon2id Recovery Signer Sealing & V1 Hash Removal (`encryption.go`, `workspace_manifest.go`, `backup_restore.go`):**
+  - Upgraded `SealRecoverySignerWithPassphrase` from unsalted SHA-256 to salted Argon2id (`t=3`, `m=64 MiB`, `p=4`) + AES-256-GCM (`GMA2:` envelope with AAD binding) and added `UnsealRecoverySignerWithPassphrase`.
+  - Removed the deprecated unsalted SHA-256 v1 passphrase fallback from backup decryption so unrecognized headerless blobs fail closed immediately.
+- **CLI Telemetry Output Isolation & Strict LAN Repo Sanitization (`telemetry.go`, `cmd/telemetry.go`, `sync_router.go`, `shelf_bundle.go`, `pkg/git/safe_exec.go`):**
+  - Split CLI status reporting (`GetTelemetryPublicStatus` -> `TelemetryPublicStatus`) away from internal API-key metadata (`HasAPIKey`) so CLI logs/JSON output never reference key fields.
+  - Added compile-time constant-alphabet allowlist resolution (`sanitizeLANRepoSlug` / `resolveSafeLANTargetDir`), `git init --` option-separator enforcement, NUL/CR/LF stripping in `pkg/git.Safe*`, and TLS 1.3 + certificate validity window enforcement alongside constant-time SPKI pinning in `sendShelfOverLAN` and `FetchEphemeralEnvShare`.
+- **Windows Installer Lint Hygiene (`installer.go`, `os_windows.go`):**
+  - Resolved all 17 Windows `golangci-lint` findings (`errcheck`, `ineffassign`, and unused dead helpers).
+
 ## [3.0.8] - 2026-12-27
 
 ### Improved
