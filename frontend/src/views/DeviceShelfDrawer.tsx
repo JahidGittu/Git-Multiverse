@@ -31,6 +31,7 @@ import {
   selectDirectory,
   selectFile,
   sendSmartSync,
+  splitQuickLanPairCode,
   startLANReceiveSession,
   stopLANReceiveSession,
 } from '../api';
@@ -550,8 +551,17 @@ export default function DeviceShelfDrawer({
             <input
               type="text"
               value={pairAddr}
-              onChange={(e) => setPairAddr(e.target.value)}
-              placeholder="Peer LAN address (e.g., 192.168.1.24:51234)"
+              onChange={(e) => {
+                const v = e.target.value;
+                const parsed = splitQuickLanPairCode(v);
+                if (parsed && parsed.pin.length >= 6) {
+                  setPairAddr(parsed.address);
+                  setPairPin(parsed.pin);
+                  return;
+                }
+                setPairAddr(v);
+              }}
+              placeholder="Peer LAN address or gitm-lan://... code"
               className="input flex-1 min-w-[180px] py-1 font-mono text-xs"
             />
             <input
@@ -564,11 +574,14 @@ export default function DeviceShelfDrawer({
             />
             <button
               type="button"
-              disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy) || !syncCfg.experimentalLanEnabled}
+              disabled={(!pairAddr.trim() || (!pairPin.trim() && !splitQuickLanPairCode(pairAddr))) || Boolean(busy) || !syncCfg.experimentalLanEnabled}
               onClick={async () => {
                 setBusy('pair');
                 try {
-                  const peer = await pairLANDevice(pairAddr.trim(), pairPin.trim());
+                  const parsed = splitQuickLanPairCode(pairAddr);
+                  const resolvedAddr = parsed ? parsed.address : pairAddr.trim();
+                  const resolvedPin = parsed && !pairPin.trim() ? parsed.pin : pairPin.trim();
+                  const peer = await pairLANDevice(resolvedAddr, resolvedPin);
                   toast(`Paired cleanly with ${peer.deviceName}`, 'success');
                   setPairPin('');
                   await loadAll();

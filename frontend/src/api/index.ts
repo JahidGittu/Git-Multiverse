@@ -1036,7 +1036,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
         arch: 'amd64',
         goVersion: 'go1.26.0',
         gitVersion: 'git version 2.47.1',
-        appVersion: '3.0.11',
+        appVersion: '3.0.12',
         cliPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\bin\\gitm.exe',
         installPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse',
         configPath: 'C:\\Users\\dev\\.config\\gitmultiverse',
@@ -1161,9 +1161,9 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ExportSupportBundle': {
       return {
         summaryText:
-          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.11 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
+          '# GitMultiverse Support Diagnostic Bundle (Redacted)\nVersion: 3.0.12 (windows/amd64)\nGit: git version 2.47.1\n\n## Environment Health Checks\n- [PASS] git-installed: Git 2.47.1 installed\n- [PASS] cli-in-path: gitm CLI available',
         createdAt: new Date().toISOString(),
-        appVersion: '3.0.11',
+        appVersion: '3.0.12',
         os: 'windows',
         arch: 'amd64',
         gitVersion: 'git version 2.47.1',
@@ -1174,8 +1174,8 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     }
     case 'CheckForUpdates': {
       return {
-        currentVersion: '3.0.11',
-        latestVersion: '3.0.11',
+        currentVersion: '3.0.12',
+        latestVersion: '3.0.12',
         updateAvailable: false,
         releaseUrl: 'https://github.com/JahidGittu/Git-Multiverse/releases',
       } satisfies UpdateCheckResult as T;
@@ -1183,11 +1183,11 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
     case 'ApplySelfUpdate': {
       return {
         updated: false,
-        oldVersion: '3.0.11',
-        newVersion: '3.0.11',
+        oldVersion: '3.0.12',
+        newVersion: '3.0.12',
         installedPath: 'C:\\Users\\dev\\AppData\\Local\\GitMultiverse\\GitMultiverse.exe',
         checksumVerified: true,
-        message: 'Already on latest version (3.0.11).',
+        message: 'Already on latest version (3.0.12).',
       } satisfies UpdateApplyResult as T;
     }
     case 'GetSettings':
@@ -1313,7 +1313,7 @@ async function previewDispatch<T>(method: string, args: unknown[]): Promise<T> {
       return {
         event_id: 'sample-event-uuid',
         install_id: 'preview-install',
-        app_version: '3.0.11',
+        app_version: '3.0.12',
         os: 'windows',
         arch: 'amd64',
         surface: 'desktop',
@@ -2515,6 +2515,18 @@ export const setLANEnabled = (enabled: boolean) =>
   callGo<SyncConfig>('SetLANEnabled', enabled);
 export const discoverLANPeers = () =>
   asList(callGo<LANPeerBeacon[]>('DiscoverLANPeers'));
+export function splitQuickLanPairCode(raw: string): { address: string; pin: string } | null {
+  const trimmed = raw.trim();
+  const body = trimmed.toLowerCase().startsWith('gitm-lan://')
+    ? trimmed.slice('gitm-lan://'.length)
+    : trimmed;
+  const hashIdx = body.indexOf('#');
+  if (hashIdx <= 0) return null;
+  const address = body.slice(0, hashIdx).trim();
+  const pin = body.slice(hashIdx + 1).trim();
+  if (!address || !pin) return null;
+  return { address, pin };
+}
 export const pairLANDevice = (peerAddr: string, pin: string) =>
   callGo<PairedDevice>('PairLANDevice', peerAddr, pin);
 export const isAutoShadowEnvEnabled = (repoPath: string) =>

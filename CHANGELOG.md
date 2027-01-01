@@ -2,6 +2,12 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.12] - 2027-01-01
+
+### Improved
+- **Quick Pair Code Input Polish (`api/index.ts`, `DevicesSyncView.tsx`, `DeviceShelfDrawer.tsx`):**
+  - Replaced eager prefix-stripping on `gitm-lan://` inputs with shared `splitQuickLanPairCode` helper so both clipboard paste AND character-by-character typing work cleanly without losing scheme context before the 6-digit PIN is entered.
+
 ## [3.0.11] - 2027-01-01
 
 ### Improved

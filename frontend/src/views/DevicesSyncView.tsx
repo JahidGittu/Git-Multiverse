@@ -53,6 +53,7 @@ import {
   sendOneOffTransfer,
   sendSmartSync,
   setLANEnabled,
+  splitQuickLanPairCode,
   startLANReceiveSession,
   stopLANReceiveSession,
   syncGitHubDeviceRing,
@@ -1150,11 +1151,10 @@ export default function DevicesSyncView({
                         value={pairAddr}
                         onChange={(e) => {
                           const v = e.target.value;
-                          if (v.trim().toLowerCase().startsWith('gitm-lan://')) {
-                            const noScheme = v.trim().slice('gitm-lan://'.length);
-                            const [h, frag] = noScheme.split('#');
-                            setPairAddr(h || '');
-                            if (frag) setPairPin(frag);
+                          const parsed = splitQuickLanPairCode(v);
+                          if (parsed && parsed.pin.length >= 6) {
+                            setPairAddr(parsed.address);
+                            setPairPin(parsed.pin);
                             return;
                           }
                           setPairAddr(v);
@@ -1172,11 +1172,14 @@ export default function DevicesSyncView({
                       />
                       <button
                         type="button"
-                        disabled={!pairAddr.trim() || !pairPin.trim() || Boolean(busy)}
+                        disabled={(!pairAddr.trim() || (!pairPin.trim() && !splitQuickLanPairCode(pairAddr))) || Boolean(busy)}
                         onClick={async () => {
                           setBusy('pair');
                           try {
-                            const peer = await pairLANDevice(pairAddr.trim(), pairPin.trim());
+                            const parsed = splitQuickLanPairCode(pairAddr);
+                            const resolvedAddr = parsed ? parsed.address : pairAddr.trim();
+                            const resolvedPin = parsed && !pairPin.trim() ? parsed.pin : pairPin.trim();
+                            const peer = await pairLANDevice(resolvedAddr, resolvedPin);
                             toast(`Paired cleanly with ${peer.deviceName}`, 'success');
                             setPairPin('');
                             await loadAll();

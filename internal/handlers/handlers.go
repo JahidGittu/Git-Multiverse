@@ -17,7 +17,7 @@ import (
 )
 
 // AppVersion can be injected at build time via -ldflags.
-var AppVersion = "3.0.11"
+var AppVersion = "3.0.12"
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
