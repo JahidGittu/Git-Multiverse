@@ -309,7 +309,7 @@ export default function SystemView({
                   This device · GitMultiverse Desktop
                 </div>
                 <div className="text-xs text-app-muted truncate">
-                  v{sysInfo?.appVersion || '3.0.15'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
+                  v{sysInfo?.appVersion || '3.0.16'} · {sysInfo ? `${sysInfo.os}/${sysInfo.arch}` : 'Local workspace'}
                 </div>
               </div>
             </div>
@@ -591,7 +591,7 @@ export default function SystemView({
                 </div>
                 <p className="text-xs text-app-muted">
                   Downloads verified GitHub Releases in the background and restarts automatically to apply. Current version:{' '}
-                  <code className="font-mono text-app-text">v{sysInfo?.appVersion || activeUpdateState?.currentVersion || '3.0.15'}</code>
+                  <code className="font-mono text-app-text">v{sysInfo?.appVersion || activeUpdateState?.currentVersion || '3.0.16'}</code>
                 </p>
                 {activeUpdateState?.state === 'ready' ? (
                   <div className="text-xs text-app-ok flex items-center gap-1.5">

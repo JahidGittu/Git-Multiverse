@@ -36,7 +36,7 @@ The CLI and Desktop app share the same local SQLite database and encrypted key s
 
 https://github.com/user-attachments/assets/7f428b77-8ad2-44b0-8a5a-caebbba92751
 
-> **Full HD (1080p):** [Download `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) — Walkthrough in Bangla covering everyday multi-account workflows. See [What's Implemented vs. Planned](#whats-implemented-vs-whats-planned-v3015) and [Security Limits](#security-limits--honest-expectations) below for exact current behavior.
+> **Full HD (1080p):** [Download `GitMultiverse-Intro-BN-1080p.mp4`](https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.0/GitMultiverse-Intro-BN-1080p.mp4) — Walkthrough in Bangla covering everyday multi-account workflows. See [What's Implemented vs. Planned](#whats-implemented-vs-whats-planned-v3016) and [Security Limits](#security-limits--honest-expectations) below for exact current behavior.
 
 ---
 
@@ -80,7 +80,7 @@ gitm shelf pull fintech-api --apply
 
 ---
 
-## What's Implemented vs. What's Planned (`v3.0.15`)
+## What's Implemented vs. What's Planned (`v3.0.16`)
 
 | Status | What Actually Ships Today | Reference |
 | :--- | :--- | :--- |

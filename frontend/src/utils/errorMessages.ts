@@ -14,7 +14,32 @@ export function humanizeError(rawInput: unknown): string {
     return `Push blocked: Git tried pushing as '${deniedMatch[2]}' to '${deniedMatch[1]}'. Rebind push login or update your token for this project.`;
   }
 
-  if (/\b403\b/.test(lower) || lower.includes('forbidden')) {
+  if (lower.includes('api rate limit') || lower.includes('rate limit exceeded')) {
+    return 'GitHub API rate limit reached on your current network. Wait a few minutes or retry shortly.';
+  }
+
+  if (
+    lower.includes('github releases returned http') ||
+    lower.includes('update check failed') ||
+    lower.includes('checksums.txt returned http') ||
+    lower.includes('download failed with http') ||
+    lower.includes('github vault auth failed') ||
+    lower.includes('github token lacks') ||
+    lower.includes('github api http 403')
+  ) {
+    return raw.replace(/\s*\(exit status \d+\)$/i, '');
+  }
+
+  if (
+    (/\b403\b/.test(lower) || lower.includes('forbidden')) &&
+    (lower.includes('requested url returned error: 403') ||
+      lower.includes('push') ||
+      lower.includes('git') ||
+      lower.includes('remote') ||
+      lower.includes('credential') ||
+      lower.includes('repository') ||
+      lower.includes('write access'))
+  ) {
     return 'Push blocked (access denied): Cached OS login belongs to a different account. Use Diagnose & Fix Error or Rebind Push Login.';
   }
 

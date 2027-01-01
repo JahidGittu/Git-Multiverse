@@ -5,7 +5,7 @@
 #   2. Run from repository root:
 #        .\scripts\submit-winget-pr.ps1
 param(
-    [string]$Version = "3.0.15"
+    [string]$Version = "3.0.16"
 )
 
 $ErrorActionPreference = "Stop"

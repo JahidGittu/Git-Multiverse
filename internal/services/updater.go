@@ -891,14 +891,30 @@ func matchesPlatformDesktopAsset(lowerName, goos, goarch string) bool {
 	if strings.HasSuffix(lowerName, ".sha256") || strings.Contains(lowerName, "checksum") || strings.HasSuffix(lowerName, ".sig") {
 		return false
 	}
+	archMatches := func() bool {
+		if strings.Contains(lowerName, goarch) {
+			return true
+		}
+		if goarch == "amd64" && strings.Contains(lowerName, "x86_64") {
+			return true
+		}
+		return false
+	}
 	switch goos {
 	case "windows":
 		isBareGitm := strings.HasPrefix(lowerName, "gitm-") || strings.HasPrefix(lowerName, "gitm_") || lowerName == "gitm.exe"
 		return strings.Contains(lowerName, "windows") && strings.Contains(lowerName, goarch) && strings.HasSuffix(lowerName, ".exe") && !strings.Contains(lowerName, "cli") && !isBareGitm
 	case "darwin":
-		return (strings.Contains(lowerName, "darwin") || strings.Contains(lowerName, "macos")) && (strings.Contains(lowerName, goarch) || strings.Contains(lowerName, "universal")) && strings.HasSuffix(lowerName, ".tar.gz")
+		return (strings.Contains(lowerName, "darwin") || strings.Contains(lowerName, "macos")) &&
+			strings.Contains(lowerName, "desktop") &&
+			(archMatches() || strings.Contains(lowerName, "universal")) &&
+			strings.HasSuffix(lowerName, ".tar.gz")
 	case "linux":
-		return strings.Contains(lowerName, "linux") && strings.Contains(lowerName, goarch) && (strings.HasSuffix(lowerName, ".appimage") || strings.HasSuffix(lowerName, ".tar.gz")) && !strings.Contains(lowerName, "cli")
+		return strings.Contains(lowerName, "linux") &&
+			strings.Contains(lowerName, "desktop") &&
+			archMatches() &&
+			(strings.HasSuffix(lowerName, ".appimage") || strings.HasSuffix(lowerName, ".tar.gz")) &&
+			!strings.Contains(lowerName, "cli")
 	default:
 		return false
 	}

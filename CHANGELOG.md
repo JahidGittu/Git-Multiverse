@@ -2,6 +2,14 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.16] - 2027-01-01
+
+### Fixed
+- **Updater & Rate-Limit Error Clarity (`errorMessages.ts`):**
+  - Scoped HTTP `403` "Push blocked (access denied)" translation in `humanizeError` strictly to Git push/remote/credential errors and handled GitHub REST API rate-limit / GitHub Releases / Vault HTTP errors cleanly so Check for Updates never displays a false "Push blocked" toast.
+- **Cross-Platform Desktop Release Matching (`updater.go`, `security_regression_test.go`):**
+  - Refined `matchesPlatformDesktopAsset` on macOS (`x86_64` / `arm64`) and Linux to require `desktop` bundle names (never selecting CLI `.tar.gz` archives) and extended the 403 rate-limit fallback unit test across Windows, macOS, and Linux.
+
 ## [3.0.15] - 2027-01-01
 
 ### Fixed & Improved

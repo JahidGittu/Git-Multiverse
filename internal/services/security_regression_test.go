@@ -313,6 +313,17 @@ func TestDesktopStagedUpdater_VerifySwapAndGuards(t *testing.T) {
 	}
 
 	// Verify 403 rate-limit fallback resolves tag + asset via /releases/latest redirect + checksums.txt
+	expectedFallbackAsset := assetName
+	switch runtime.GOOS {
+	case "darwin":
+		archTok := runtime.GOARCH
+		if archTok == "amd64" {
+			archTok = "x86_64"
+		}
+		expectedFallbackAsset = "GitMultiverse-Desktop-macOS-" + archTok + "-3.0.99.tar.gz"
+	case "linux":
+		expectedFallbackAsset = "GitMultiverse-Desktop-Linux-" + runtime.GOARCH + "-3.0.99.tar.gz"
+	}
 	var webSrv *httptest.Server
 	webSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -322,7 +333,13 @@ func TestDesktopStagedUpdater_VerifySwapAndGuards(t *testing.T) {
 		case "/releases/latest":
 			http.Redirect(w, r, webSrv.URL+"/releases/tag/v3.0.99", http.StatusFound)
 		case "/releases/download/v3.0.99/checksums.txt":
-			_, _ = w.Write([]byte(expectedSHA + "  " + assetName + "\n"))
+			lines := []string{
+				expectedSHA + "  GitMultiverse-Linux-amd64-3.0.99.tar.gz",
+				expectedSHA + "  GitMultiverse-macOS-arm64-3.0.99.tar.gz",
+				expectedSHA + "  " + assetName,
+				expectedSHA + "  " + expectedFallbackAsset,
+			}
+			_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -335,7 +352,18 @@ func TestDesktopStagedUpdater_VerifySwapAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rate-limit web redirect fallback failed: %v", err)
 	}
-	if !fbInfo.UpdateAvailable || fbInfo.LatestVersion != "3.0.99" || fbInfo.AssetName != assetName || !strings.HasSuffix(fbInfo.DownloadURL, "/"+assetName) {
-		t.Fatalf("unexpected fallback result: %+v", fbInfo)
+	if !fbInfo.UpdateAvailable || fbInfo.LatestVersion != "3.0.99" || fbInfo.AssetName != expectedFallbackAsset || !strings.HasSuffix(fbInfo.DownloadURL, "/"+expectedFallbackAsset) {
+		t.Fatalf("unexpected fallback result (want %q): %+v", expectedFallbackAsset, fbInfo)
+	}
+
+	// Verify platform asset matrix across Windows, macOS (arm64 & Intel x86_64), and Linux never picks CLI bundles.
+	if !matchesPlatformDesktopAsset("gitmultiverse-windows-amd64-3.0.99.exe", "windows", "amd64") ||
+		matchesPlatformDesktopAsset("gitmultiverse-windows-amd64-3.0.99.zip", "windows", "amd64") ||
+		!matchesPlatformDesktopAsset("gitmultiverse-desktop-macos-arm64-3.0.99.tar.gz", "darwin", "arm64") ||
+		!matchesPlatformDesktopAsset("gitmultiverse-desktop-macos-x86_64-3.0.99.tar.gz", "darwin", "amd64") ||
+		matchesPlatformDesktopAsset("gitmultiverse-macos-arm64-3.0.99.tar.gz", "darwin", "arm64") ||
+		!matchesPlatformDesktopAsset("gitmultiverse-desktop-linux-amd64-3.0.99.tar.gz", "linux", "amd64") ||
+		matchesPlatformDesktopAsset("gitmultiverse-linux-amd64-3.0.99.tar.gz", "linux", "amd64") {
+		t.Fatalf("matchesPlatformDesktopAsset cross-platform regression")
 	}
 }
