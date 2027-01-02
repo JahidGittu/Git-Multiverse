@@ -15,6 +15,32 @@ if (-not (Test-Path $manifestRel)) {
     throw "WinGet manifest directory not found: $manifestRel"
 }
 
+# 0. Pre-flight WinGet Policy 1.5.1, schema 1.28.0, and live URL gate
+Write-Host "[0/5] Checking WinGet Policy 1.5.1 (PrivacyUrl, Schema 1.28.0, live URLs)..." -ForegroundColor Cyan
+$localeFile = Join-Path $manifestRel "JahidGittu.GitMultiverse.locale.en-US.yaml"
+if (-not (Test-Path $localeFile)) { throw "Locale manifest missing: $localeFile" }
+$localeText = Get-Content $localeFile -Raw
+$privacyMatch = [regex]::Match($localeText, '(?m)^PrivacyUrl:\s*(https://\S+)\s*$')
+if (-not $privacyMatch.Success) {
+    throw "Policy 1.5.1 violation: PrivacyUrl is missing from $localeFile"
+}
+$privacyUrl = $privacyMatch.Groups[1].Value.Trim()
+$privResp = Invoke-WebRequest -Uri $privacyUrl -UseBasicParsing -MaximumRedirection 5
+if ($privResp.StatusCode -ne 200) {
+    throw "PrivacyUrl did not return HTTP 200 ($($privResp.StatusCode)): $privacyUrl"
+}
+foreach ($yamlFile in (Get-ChildItem $manifestRel -Filter "*.yaml")) {
+    $yamlContent = Get-Content $yamlFile.FullName -Raw
+    if ($yamlContent -notmatch '(?m)^ManifestVersion:\s*1\.28\.0\s*$') {
+        throw "Deprecated or unexpected ManifestVersion in $($yamlFile.Name) — must declare ManifestVersion: 1.28.0"
+    }
+}
+$openPrs = gh pr list --repo microsoft/winget-pkgs --state open --search "JahidGittu.GitMultiverse in:title" --json number,title,url | ConvertFrom-Json
+if ($openPrs.Count -gt 0) {
+    $list = ($openPrs | ForEach-Object { "#$($_.number) ($($_.title))" }) -join ", "
+    Write-Warning "Open microsoft/winget-pkgs PR(s) already exist for JahidGittu.GitMultiverse: $list"
+}
+
 # 1. Validate manifests with Microsoft winget before touching GitHub
 $wingetExe = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\winget.exe"
 if (-not (Test-Path $wingetExe)) {
@@ -95,7 +121,7 @@ Adds **GitMultiverse** (``gitm`` CLI) **v$Version** (portable x64 & arm64 archiv
 - [x] Checked that there aren't other open [pull requests](https://github.com/microsoft/winget-pkgs/pulls) for the same manifest update/change
 - [x] This PR only modifies one (1) manifest
 - [x] Validated manifest locally with ``winget validate --manifest packaging\winget\manifests\j\JahidGittu\GitMultiverse\$Version``
-- [x] Manifest conforms to schema ``1.28.0`` (x64 & arm64 portable zip installers verified against ``checksums.txt``)
+- [x] Verified schema ``1.28.0`` and included ``PrivacyUrl`` ($privacyUrl) per WinGet policy 1.5.1 (x64 & arm64 portable zip installers verified against ``checksums.txt``)
 "@
     gh pr create `
         --repo microsoft/winget-pkgs `

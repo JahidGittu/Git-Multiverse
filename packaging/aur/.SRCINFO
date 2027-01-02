@@ -1,6 +1,6 @@
 pkgbase = gitmultiverse-bin
 	pkgdesc = Multi-account Git identity isolation, age-encrypted .env vault, pre-AI checkpoints, and encrypted .gmshelf handoff
-	pkgver = 3.0.3
+	pkgver = 3.0.19
 	pkgrel = 1
 	url = https://github.com/JahidGittu/Git-Multiverse
 	arch = x86_64
@@ -10,9 +10,9 @@ pkgbase = gitmultiverse-bin
 	provides = gitmultiverse
 	provides = gitm
 	conflicts = gitmultiverse
-	source_x86_64 = gitmultiverse-bin-3.0.3-x86_64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.3/GitMultiverse-Linux-amd64-3.0.3.tar.gz
-	sha256sums_x86_64 = 91c43439f6dd25d85ffa13a7d0c7b009b1cb5fe0e7bca29c305b6a76bee74ca5
-	source_aarch64 = gitmultiverse-bin-3.0.3-aarch64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.3/GitMultiverse-Linux-arm64-3.0.3.tar.gz
-	sha256sums_aarch64 = 21a5641de661a48673a694af6fe09e42205dd230fcf7b38d1b460fc5cf4f9e25
+	source_x86_64 = gitmultiverse-bin-3.0.19-x86_64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.19/GitMultiverse-Linux-amd64-3.0.19.tar.gz
+	sha256sums_x86_64 = 29fca1ce263f2d99f76c0e09fe31717b67439cd9ebaf3bb5dff4088aa974c0b9
+	source_aarch64 = gitmultiverse-bin-3.0.19-aarch64.tar.gz::https://github.com/JahidGittu/Git-Multiverse/releases/download/v3.0.19/GitMultiverse-Linux-arm64-3.0.19.tar.gz
+	sha256sums_aarch64 = 3fefdefe6d1c2bff0effcd8af1745a076bd0303c4b0c5073053bcb5e1b7890bf
 
 pkgname = gitmultiverse-bin
