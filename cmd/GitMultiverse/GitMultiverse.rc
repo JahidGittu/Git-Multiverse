@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Jahid Hossen (GitMultiverse)"
             VALUE "FileDescription", "GitMultiverse - Multi-Account Git Workbench"
-            VALUE "FileVersion", "3.0.17.0"
+            VALUE "FileVersion", "3.0.18.0"
             VALUE "InternalName", "GitMultiverse"
             VALUE "LegalCopyright", "Copyright (c) 2024-2027 Jahid Hossen"
             VALUE "OriginalFilename", "GitMultiverse.exe"
             VALUE "ProductName", "GitMultiverse"
-            VALUE "ProductVersion", "3.0.17.0"
+            VALUE "ProductVersion", "3.0.18.0"
         END
     END
     BLOCK "VarFileInfo"

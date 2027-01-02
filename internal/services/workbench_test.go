@@ -1380,3 +1380,105 @@ func TestStrictDotGitContainment_P0Hardening(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCloneArgs_DepthFilterSparseAndRevision(t *testing.T) {
+	url, target, extra := ParseCloneArgs([]string{
+		"--depth", "5",
+		"--filter=blob:none",
+		"--sparse",
+		"--revision", "main",
+		"-b", "feat/clean",
+		"https://github.com/org/repo.git",
+		"dest-dir",
+	})
+	if url != "https://github.com/org/repo.git" || target != "dest-dir" {
+		t.Fatalf("unexpected url=%q target=%q extra=%v", url, target, extra)
+	}
+	clean, err := sanitizeCloneFlags(extra)
+	if err != nil {
+		t.Fatalf("sanitizeCloneFlags rejected valid flags %v: %v", extra, err)
+	}
+	if len(clean) != 8 {
+		t.Fatalf("expected 8 sanitized clone flag tokens, got %v", clean)
+	}
+}
+
+func TestGitInterceptor_LeadingDashCCloneSetsIdentityInTargetDir(t *testing.T) {
+	db, userID, tmpHome := setupTestEnvAndDB(t)
+	if err := db.Create(&models.Account{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Name:        "solo",
+		DisplayName: "Solo Dev",
+		Username:    "solo-dev",
+		Email:       "solo@example.dev",
+		Provider:    models.ProviderGitHub,
+		AccountType: models.AccountTypePersonal,
+		IsActive:    true,
+		IsDefault:   true,
+	}).Error; err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	srcRepo := filepath.Join(tmpHome, "src-repo")
+	initSimpleGitRepoForSecurityTest(t, srcRepo)
+
+	parentDir := filepath.Join(tmpHome, "work-root")
+	if err := os.MkdirAll(parentDir, 0755); err != nil {
+		t.Fatalf("mkdir parentDir: %v", err)
+	}
+
+	gi := NewGitInterceptor(db, config.NewConfig())
+	if err := gi.InterceptCommand([]string{"-C", parentDir, "clone", "--depth", "1", "--sparse", srcRepo, "cloned-app"}); err != nil {
+		t.Fatalf("InterceptCommand -C clone failed: %v", err)
+	}
+
+	expectedRepo := filepath.Join(parentDir, "cloned-app")
+	if _, err := os.Stat(filepath.Join(expectedRepo, ".git")); err != nil {
+		t.Fatalf("expected .git inside %s: %v", expectedRepo, err)
+	}
+	emailOut, _ := HiddenCmd(resolveRealGitBinary(), "-C", expectedRepo, "config", "--local", "user.email").Output()
+	if strings.TrimSpace(string(emailOut)) != "solo@example.dev" {
+		t.Fatalf("expected local user.email solo@example.dev, got %q", strings.TrimSpace(string(emailOut)))
+	}
+}
+
+func TestShellGitWrapperConflict_DetectedAndCleanedSafely(t *testing.T) {
+	_, _, tmpHome := setupTestEnvAndDB(t)
+	psDir := filepath.Join(tmpHome, "Documents", "WindowsPowerShell")
+	if err := os.MkdirAll(psDir, 0755); err != nil {
+		t.Fatalf("mkdir psDir: %v", err)
+	}
+	psPath := filepath.Join(psDir, "Microsoft.PowerShell_profile.ps1")
+	profileBody := "$env:EDITOR = 'code'\nfunction git {\n    if ($args[0] -eq \"clone\") {\n        git.exe smart-clone @($args | Select-Object -Skip 1)\n    }\n    else {\n        git.exe @args\n    }\n}\nSet-Alias -Name ll -Value Get-ChildItem\n"
+	if err := os.WriteFile(psPath, []byte(profileBody), 0600); err != nil {
+		t.Fatalf("write ps profile: %v", err)
+	}
+	runGitTestCmd(t, "", "config", "--global", "alias.smart-clone", "!f() { git clone \"$1\" \"$2\"; }; f")
+
+	diag := checkShellGitWrapperConflict()
+	if diag.Status != "warn" || !diag.CanAutoFix {
+		t.Fatalf("expected warn + CanAutoFix=true for legacy smart-clone wrapper, got %+v", diag)
+	}
+
+	if err := fixShellGitWrapperConflict(); err != nil {
+		t.Fatalf("fixShellGitWrapperConflict failed: %v", err)
+	}
+
+	afterData, err := os.ReadFile(psPath)
+	if err != nil {
+		t.Fatalf("read cleaned ps profile: %v", err)
+	}
+	afterStr := string(afterData)
+	if strings.Contains(afterStr, "smart-clone") {
+		t.Fatalf("expected smart-clone wrapper removed from %s, still found:\n%s", psPath, afterStr)
+	}
+	if !strings.Contains(afterStr, "$env:EDITOR = 'code'") || !strings.Contains(afterStr, "Set-Alias -Name ll -Value Get-ChildItem") {
+		t.Fatalf("expected unrelated user profile settings preserved, got:\n%s", afterStr)
+	}
+
+	diagAfter := checkShellGitWrapperConflict()
+	if diagAfter.Status != "pass" {
+		t.Fatalf("expected pass after fixShellGitWrapperConflict, got %+v", diagAfter)
+	}
+}

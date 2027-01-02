@@ -2,6 +2,18 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.18] - 2027-01-02
+
+### Added & Fixed
+- **Privacy Policy & WinGet Policy 1.5.1 Compliance ([PRIVACY.md](PRIVACY.md)):**
+  - Published a comprehensive, product-applicable privacy policy covering OS-backed local credential/key storage, `.env` vault/execution boundaries, strictly opt-in multi-device GitHub sync and exports, secret-scrubbed telemetry collection and collector recipients, retention/deletion controls, and security reporting; added `PrivacyUrl` across checked-in WinGet manifests (`3.0.0`–`3.0.3`) and updated `microsoft/winget-pkgs` PR `#512444`.
+- **`git-interceptor` `-C` & Modern Clone Flags (`git_interceptor.go`):**
+  - Preserved leading `-C <dir>` directory overrides when intercepting `git clone` (fixing target repo cloning, local identity configuration, and clone history paths) and added support for `--revision <rev>`, `--remote-submodules`, `--no-remote-submodules`, `--also-filter-submodules`, `--reject-shallow`, `--no-reject-shallow`, and `--no-sparse` inside `ParseCloneArgs` / `sanitizeCloneFlags`.
+- **Legacy Shell `smart-clone` Wrapper Conflict Guard (`config_doctor.go`):**
+  - Added `shell-git-wrapper-conflict` check and auto-fix in `gitm doctor` / Settings & Health to detect and safely clean obsolete `function git { ... smart-clone ... }` shell profile wrappers and `alias.smart-clone` entries that break `git clone --depth` / `--filter` flags.
+- **CLI E2E Verification Harness (`verify-cli.ps1`):**
+  - Isolated `GITM_CONFIG_DIR` cleanly per test run and updated encrypted backup/restore steps (`--include-keys --password`) so `verify-cli.ps1` exercises all 37 CLI assertions without touching user configuration.
+
 ## [3.0.17] - 2027-01-01
 
 ### Changed & Fixed

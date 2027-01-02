@@ -43,6 +43,12 @@ if (!(Test-Path $gitm)) {
     exit 1
 }
 
+$prevConfigDir = $env:GITM_CONFIG_DIR
+$isolatedConfigDir = Join-Path $env:TEMP ("gitmultiverse-cli-e2e-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $isolatedConfigDir -Force | Out-Null
+$env:GITM_CONFIG_DIR = $isolatedConfigDir
+try {
+
 # --- Help & version ---
 Test-Step "gitm --help" { & $gitm --help 2>&1 | Out-Null }
 Test-Step "gitm --version" {
@@ -89,13 +95,13 @@ Test-Step "gitm pattern --help" { & $gitm pattern --help 2>&1 | Out-Null }
 Test-Step "gitm update --help" { & $gitm update --help 2>&1 | Out-Null }
 
 # --- Backup & Restore ---
-$backupFile = Join-Path $env:TEMP "gitmultiverse-e2e-backup.json"
+$backupFile = Join-Path $env:TEMP "gitmultiverse-e2e-backup.enc"
 Test-Step "gitm backup" {
-    & $gitm backup --output $backupFile 2>&1 | Out-Null
+    & $gitm backup --include-keys --password "E2eVerifyPassword!2027" --output $backupFile 2>&1 | Out-Null
     if (!(Test-Path $backupFile)) { throw "backup file not created" }
 }
 Test-Step "gitm restore" {
-    & $gitm restore --input $backupFile --force 2>&1 | Out-Null
+    & $gitm restore --input $backupFile --password "E2eVerifyPassword!2027" --force 2>&1 | Out-Null
 }
 
 # --- Rescue & Whoami & Credential ---
@@ -147,6 +153,14 @@ Test-Step "gitm account delete (test-e2e)" {
 Remove-Item -Force -ErrorAction SilentlyContinue $backupFile
 $testDir = Join-Path $env:TEMP "gitmultiverse-e2e-rule"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $testDir
+} finally {
+    if ($null -eq $prevConfigDir -or $prevConfigDir -eq "") {
+        Remove-Item Env:GITM_CONFIG_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:GITM_CONFIG_DIR = $prevConfigDir
+    }
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $isolatedConfigDir
+}
 
 # --- Summary ---
 Write-Host ""

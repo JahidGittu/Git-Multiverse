@@ -42,6 +42,7 @@ func RunDiagnostics(db *gorm.DB, ctx context.Context) []Diagnostic {
 	results = append(results, checkGitCredentialHelper())
 	results = append(results, checkGlobalHookStatus())
 	results = append(results, checkWindowsLongPaths())
+	results = append(results, checkShellGitWrapperConflict())
 	results = append(results, checkProxyAndCA())
 	results = append(results, checkLegacyCheckpoints())
 
@@ -66,6 +67,8 @@ func FixDiagnostic(db *gorm.DB, ctx context.Context, name string) error {
 	case "windows-longpaths":
 		_, err := HiddenCmd("git", "config", "--global", "core.longpaths", "true").CombinedOutput()
 		return err
+	case "shell-git-wrapper-conflict":
+		return fixShellGitWrapperConflict()
 	default:
 		return fmt.Errorf("no auto-fix available for: %s", name)
 	}
@@ -616,5 +619,166 @@ func fixGitCredentialHelper() error {
 	if out, err := HiddenCmd(gitBin, "config", "--global", "credential.useHttpPath", "true").CombinedOutput(); err != nil {
 		return fmt.Errorf("set credential.useHttpPath: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
+	return nil
+}
+
+func findConflictingShellGitWrappers() []string {
+	var hits []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
+			psPath := filepath.Join(home, "Documents", subDir, "Microsoft.PowerShell_profile.ps1")
+			if data, rErr := os.ReadFile(psPath); rErr == nil && hasPowerShellGitCloneWrapper(string(data)) {
+				hits = append(hits, psPath)
+			}
+		}
+		for _, rc := range []string{".bashrc", ".zshrc", ".bash_profile", ".profile"} {
+			rcPath := filepath.Join(home, rc)
+			if data, rErr := os.ReadFile(rcPath); rErr == nil && hasUnixSmartCloneWrapper(string(data)) {
+				hits = append(hits, rcPath)
+			}
+		}
+	}
+	gitBin := resolveRealGitBinary()
+	if out, err := HiddenCmd(gitBin, "config", "--global", "--get", "alias.smart-clone").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		hits = append(hits, "git config --global alias.smart-clone")
+	}
+	return hits
+}
+
+func hasPowerShellGitCloneWrapper(content string) bool {
+	norm := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	inFn := false
+	depth := 0
+	var fnBuf strings.Builder
+	for _, line := range lines {
+		low := strings.ToLower(strings.TrimSpace(line))
+		if !inFn && strings.HasPrefix(low, "function git") && (low == "function git" || strings.HasPrefix(low, "function git ") || strings.HasPrefix(low, "function git{") || strings.HasPrefix(low, "function git(")) {
+			inFn = true
+			depth = 0
+			fnBuf.Reset()
+		}
+		if inFn {
+			fnBuf.WriteString(low)
+			fnBuf.WriteByte('\n')
+			depth += strings.Count(line, "{") - strings.Count(line, "}")
+			if depth <= 0 && strings.Contains(fnBuf.String(), "{") {
+				block := fnBuf.String()
+				if strings.Contains(block, "smart-clone") && !strings.Contains(block, "gitmultiverse") {
+					return true
+				}
+				inFn = false
+			}
+		}
+	}
+	return false
+}
+
+func hasUnixSmartCloneWrapper(content string) bool {
+	low := strings.ToLower(content)
+	return (strings.Contains(low, "git()") || strings.Contains(low, "alias git=")) &&
+		strings.Contains(low, "smart-clone") &&
+		!strings.Contains(low, "gitmultiverse")
+}
+
+func removeConflictingPowerShellGitWrapper(profilePath string) (bool, error) {
+	data, err := os.ReadFile(profilePath)
+	if err != nil || !hasPowerShellGitCloneWrapper(string(data)) {
+		return false, nil
+	}
+	norm := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	var kept []string
+	var pending []string
+	inFn := false
+	sawBrace := false
+	depth := 0
+	changed := false
+
+	for _, line := range lines {
+		low := strings.ToLower(strings.TrimSpace(line))
+		if !inFn && strings.HasPrefix(low, "function git") && (low == "function git" || strings.HasPrefix(low, "function git ") || strings.HasPrefix(low, "function git{") || strings.HasPrefix(low, "function git(")) {
+			inFn = true
+			sawBrace = false
+			depth = 0
+			pending = []string{line}
+			if strings.Contains(line, "{") {
+				sawBrace = true
+			}
+			depth += strings.Count(line, "{") - strings.Count(line, "}")
+			if sawBrace && depth <= 0 {
+				if strings.Contains(strings.ToLower(strings.Join(pending, "\n")), "smart-clone") {
+					changed = true
+				} else {
+					kept = append(kept, pending...)
+				}
+				inFn = false
+				pending = nil
+			}
+			continue
+		}
+		if inFn {
+			pending = append(pending, line)
+			if strings.Contains(line, "{") {
+				sawBrace = true
+			}
+			depth += strings.Count(line, "{") - strings.Count(line, "}")
+			if sawBrace && depth <= 0 {
+				block := strings.ToLower(strings.Join(pending, "\n"))
+				if strings.Contains(block, "smart-clone") && !strings.Contains(block, "gitmultiverse") {
+					changed = true
+				} else {
+					kept = append(kept, pending...)
+				}
+				inFn = false
+				pending = nil
+			}
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if inFn && len(pending) > 0 {
+		kept = append(kept, pending...)
+	}
+	if !changed {
+		return false, nil
+	}
+	cleaned := strings.TrimSpace(strings.Join(kept, "\n"))
+	if cleaned == "" {
+		if rmErr := os.Remove(profilePath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return false, rmErr
+		}
+		return true, nil
+	}
+	if wErr := os.WriteFile(profilePath, []byte(cleaned+"\n"), 0600); wErr != nil {
+		return false, wErr
+	}
+	return true, nil
+}
+
+func checkShellGitWrapperConflict() Diagnostic {
+	d := Diagnostic{Name: "shell-git-wrapper-conflict", Severity: "warning", CanAutoFix: true}
+	hits := findConflictingShellGitWrappers()
+	if len(hits) == 0 {
+		d.Status = "pass"
+		d.Message = "No conflicting shell git wrapper or smart-clone alias detected"
+		return d
+	}
+	d.Status = "warn"
+	d.Message = fmt.Sprintf("Legacy 'smart-clone' git wrapper detected (%s) — breaks 'git clone' flags like --depth/--filter and overrides per-repo identity", strings.Join(hits, "; "))
+	return d
+}
+
+func fixShellGitWrapperConflict() error {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, subDir := range []string{"WindowsPowerShell", "PowerShell"} {
+			psPath := filepath.Join(home, "Documents", subDir, "Microsoft.PowerShell_profile.ps1")
+			if _, fixErr := removeConflictingPowerShellGitWrapper(psPath); fixErr != nil {
+				return fmt.Errorf("clean PowerShell profile %s: %w", psPath, fixErr)
+			}
+		}
+	}
+	gitBin := resolveRealGitBinary()
+	_ = HiddenCmd(gitBin, "config", "--global", "--unset-all", "alias.smart-clone").Run()
 	return nil
 }

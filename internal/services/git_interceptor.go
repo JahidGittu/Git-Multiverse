@@ -88,7 +88,7 @@ func (gi *GitInterceptor) InterceptCommand(args []string) error {
 				return gi.passthroughCommand(args)
 			}
 		}
-		return gi.handleCloneCommand(rest)
+		return gi.handleCloneCommandWithFullArgs(args, rest)
 	case "init":
 		for _, a := range rest {
 			if a == "--help" || a == "-h" {
@@ -128,6 +128,7 @@ func ParseCloneArgs(args []string) (repoURL string, targetPath string, otherArgs
 		"--bundle-uri": true,
 		"-j": true, "--jobs": true,
 		"--depth":            true,
+		"--revision":         true,
 		"--shallow-since":    true,
 		"--shallow-exclude":  true,
 		"--separate-git-dir": true,
@@ -173,14 +174,17 @@ func sanitizeCloneFlags(otherArgs []string) ([]string, error) {
 		"--single-branch": true, "--no-single-branch": true,
 		"--recurse-submodules": true, "--recursive": true,
 		"--shallow-submodules": true, "--no-shallow-submodules": true,
+		"--remote-submodules": true, "--no-remote-submodules": true,
+		"--also-filter-submodules": true, "--reject-shallow": true, "--no-reject-shallow": true,
 		"--no-tags": true, "--mirror": true, "--bare": true,
 		"--quiet": true, "-q": true, "--verbose": true, "-v": true,
 		"--progress": true, "--no-checkout": true, "-n": true,
-		"--sparse": true, "--dissociate": true, "--no-hardlinks": true,
+		"--sparse": true, "--no-sparse": true,
+		"--dissociate": true, "--no-hardlinks": true,
 		"--shared": true, "-s": true, "--local": true, "-l": true,
 	}
 	allowedWithValue := map[string]bool{
-		"--depth": true, "--branch": true, "-b": true,
+		"--depth": true, "--revision": true, "--branch": true, "-b": true,
 		"--filter": true, "--origin": true, "-o": true,
 		"--jobs": true, "-j": true, "--shallow-since": true,
 		"--shallow-exclude": true, "--reference": true, "--reference-if-able": true,
@@ -238,15 +242,41 @@ func (gi *GitInterceptor) handleInitCommand(fullArgs, initArgs []string) error {
 	return gi.completeInitCommand(fullArgs, initArgs)
 }
 
+func hasLeadingDashCArg(fullArgs []string) bool {
+	for i := 0; i < len(fullArgs); i++ {
+		arg := fullArgs[i]
+		if arg == "-C" || (strings.HasPrefix(arg, "-C") && len(arg) > 2) {
+			return true
+		}
+		if strings.HasPrefix(arg, "-") {
+			if !strings.Contains(arg, "=") && globalGitValueFlags[arg] && i+1 < len(fullArgs) {
+				i++
+			}
+			continue
+		}
+		break
+	}
+	return false
+}
+
 // handleCloneCommand handles the git clone command with automatic account detection
 func (gi *GitInterceptor) handleCloneCommand(args []string) error {
+	return gi.handleCloneCommandWithFullArgs(append([]string{"clone"}, args...), args)
+}
+
+func (gi *GitInterceptor) handleCloneCommandWithFullArgs(fullArgs, args []string) error {
 	url, targetPath, otherArgs := ParseCloneArgs(args)
 
 	if url == "" {
-		return gi.passthroughCommand(append([]string{"clone"}, args...))
+		return gi.passthroughCommand(fullArgs)
 	}
 	if gi.db == nil {
 		return errors.New("GitMultiverse database unavailable for account detection")
+	}
+
+	baseDir := ""
+	if hasLeadingDashCArg(fullArgs) {
+		baseDir = resolveGitRepoDirFromArgs(fullArgs)
 	}
 
 	account, pattern, confidence, err := gi.DetectAccountStrict(url)
@@ -262,16 +292,16 @@ func (gi *GitInterceptor) handleCloneCommand(args []string) error {
 		if useExternal {
 			parsed := pkgGit.ParseURL(url)
 			fmt.Fprintf(os.Stderr, "\n  [GitMultiverse] Owner '@%s' does not match your saved account — cloning as External / Unassigned (no personal identity locked). Run 'gitm use <account>' later if needed.\n\n", parsed.Owner)
-			return gi.CloneUnassigned(url, targetPath, otherArgs)
+			return gi.cloneUnassignedInDir(baseDir, url, targetPath, otherArgs)
 		}
 	}
 
-	err = gi.executeGitCloneForAccount(url, targetPath, otherArgs, account)
+	err = gi.executeGitCloneInDir(baseDir, url, targetPath, otherArgs, account)
 	if err != nil {
 		return err
 	}
 
-	repoPath, err := gi.getRepoPath(url, targetPath, otherArgs)
+	repoPath, err := gi.resolveClonedRepoPath(baseDir, url, targetPath, otherArgs)
 	if err != nil {
 		return err
 	}
@@ -423,6 +453,10 @@ func (gi *GitInterceptor) detectAccountInternalForUser(userID uuid.UUID, url str
 }
 
 func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, otherArgs []string, account *models.Account) error {
+	return gi.executeGitCloneInDir("", url, targetPath, otherArgs, account)
+}
+
+func (gi *GitInterceptor) executeGitCloneInDir(baseDir, url, targetPath string, otherArgs []string, account *models.Account) error {
 	parsed := pkgGit.ParseURL(url)
 	if !parsed.IsValid {
 		if parsed.Error != nil {
@@ -467,7 +501,7 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 		cmdArgs = append(cmdArgs, targetPath)
 	}
 
-	cmd := pkgGit.SafeWithBinary(resolveRealGitBinary(), "", cmdArgs...)
+	cmd := pkgGit.SafeWithBinary(resolveRealGitBinary(), baseDir, cmdArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -477,8 +511,18 @@ func (gi *GitInterceptor) executeGitCloneForAccount(url, targetPath string, othe
 
 // getRepoPath determines the repository path from URL and target path.
 func (gi *GitInterceptor) getRepoPath(url, targetPath string, otherArgs ...[]string) (string, error) {
+	return gi.resolveClonedRepoPath("", url, targetPath, otherArgs...)
+}
+
+func (gi *GitInterceptor) resolveClonedRepoPath(baseDir, url, targetPath string, otherArgs ...[]string) (string, error) {
+	resolveTarget := func(p string) (string, error) {
+		if strings.TrimSpace(baseDir) != "" && !filepath.IsAbs(p) {
+			return joinRepoDir(baseDir, p), nil
+		}
+		return filepath.Abs(p)
+	}
 	if targetPath != "" {
-		return filepath.Abs(targetPath)
+		return resolveTarget(targetPath)
 	}
 
 	isBareOrMirror := false
@@ -497,14 +541,14 @@ func (gi *GitInterceptor) getRepoPath(url, targetPath string, otherArgs ...[]str
 		if isBareOrMirror && !strings.HasSuffix(name, ".git") {
 			name += ".git"
 		}
-		return filepath.Abs(name)
+		return resolveTarget(name)
 	}
 	trimmed := strings.TrimRight(url, "/")
 	if !isBareOrMirror {
 		trimmed = strings.TrimSuffix(trimmed, ".git")
 	}
 	repoName := filepath.Base(trimmed)
-	return filepath.Abs(repoName)
+	return resolveTarget(repoName)
 }
 
 // configureGitRepo configures local git config for the repository
@@ -699,11 +743,15 @@ func (gi *GitInterceptor) CloneWithAccount(url, targetPath string, otherArgs []s
 // CloneUnassigned clones a third-party/external repository without locking any personal account identity.
 // Sets only the local marker gitmultiverse.external=true so Workspace & Overview show it under External / Cloned.
 func (gi *GitInterceptor) CloneUnassigned(url, targetPath string, otherArgs []string) error {
-	if err := gi.executeGitCloneForAccount(url, targetPath, otherArgs, nil); err != nil {
+	return gi.cloneUnassignedInDir("", url, targetPath, otherArgs)
+}
+
+func (gi *GitInterceptor) cloneUnassignedInDir(baseDir, url, targetPath string, otherArgs []string) error {
+	if err := gi.executeGitCloneInDir(baseDir, url, targetPath, otherArgs, nil); err != nil {
 		return err
 	}
 
-	repoPath, err := gi.getRepoPath(url, targetPath, otherArgs)
+	repoPath, err := gi.resolveClonedRepoPath(baseDir, url, targetPath, otherArgs)
 	if err != nil {
 		return err
 	}
