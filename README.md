@@ -229,8 +229,8 @@ Git-Multiverse/
 - **CLI Reference & Exit Codes:** [docs/cli-reference.md](docs/cli-reference.md) · [docs/exit-codes.md](docs/exit-codes.md)
 - **Desktop & CLI Parity:** [docs/SOFTWARE_CLI_PARITY.md](docs/SOFTWARE_CLI_PARITY.md)
 - **Distribution & Packaging:** [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)
-- **Security & Architecture:** [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
+- **Security, Privacy & Architecture:** [PRIVACY.md](PRIVACY.md) · [SECURITY.md](SECURITY.md) · [docs/ARCHITECTURE_SPEC_V1.md](docs/ARCHITECTURE_SPEC_V1.md) · [docs/design/env-vault-crypto.md](docs/design/env-vault-crypto.md)
 - **Changelog & Open-Core Notes:** [CHANGELOG.md](CHANGELOG.md) · [docs/OPEN_CORE_SPLIT.md](docs/OPEN_CORE_SPLIT.md)
 
 Built and maintained by **Jahid Hossen** ([@JahidGittu](https://github.com/JahidGittu)).  
-Bug reports, UX feedback, and focused pull requests are always welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under [MIT](LICENSE).
+Bug reports, UX feedback, and focused pull requests are always welcome—see [CONTRIBUTING.md](CONTRIBUTING.md), [PRIVACY.md](PRIVACY.md), and [SECURITY.md](SECURITY.md). Licensed under [MIT](LICENSE).
