@@ -2,6 +2,12 @@
 
 All notable security, reliability, UI, and CLI updates to **GitMultiverse** are recorded here.
 
+## [3.0.19] - 2027-01-02
+
+### Fixed
+- **CI Lint Cleanup (`git_interceptor.go`):**
+  - Removed the superseded `handleCloneCommand` wrapper after switching clone interception to `handleCloneCommandWithFullArgs`, keeping `golangci-lint` (`unused`) clean alongside all `-C` and modern `git clone` flag fixes from `v3.0.18`.
+
 ## [3.0.18] - 2027-01-02
 
 ### Added & Fixed

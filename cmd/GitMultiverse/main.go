@@ -36,7 +36,7 @@ var appIconPNG []byte
 
 const appName = "GitMultiverse"
 
-var appVersion = "3.0.18"
+var appVersion = "3.0.19"
 
 var postUpdateVersionNotice string
 

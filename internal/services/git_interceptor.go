@@ -259,11 +259,6 @@ func hasLeadingDashCArg(fullArgs []string) bool {
 	return false
 }
 
-// handleCloneCommand handles the git clone command with automatic account detection
-func (gi *GitInterceptor) handleCloneCommand(args []string) error {
-	return gi.handleCloneCommandWithFullArgs(append([]string{"clone"}, args...), args)
-}
-
 func (gi *GitInterceptor) handleCloneCommandWithFullArgs(fullArgs, args []string) error {
 	url, targetPath, otherArgs := ParseCloneArgs(args)
 
